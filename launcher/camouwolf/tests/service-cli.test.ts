@@ -282,7 +282,10 @@ it("opens the UI on loopback with a one-time code and no token in the URL", asyn
 	expect(target).not.toContain(service.token);
 });
 
-it("spawns the detached daemon with a cancellation channel and without debug output", async () => {
+it.each([
+	"published",
+	"failed",
+] as const)("spawns without debug output and accepts the %s IPC answer", async (answer) => {
 	const child = Object.assign(new EventEmitter(), {
 		connected: true,
 		unref: vi.fn(),
@@ -294,6 +297,7 @@ it("spawns the detached daemon with a cancellation channel and without debug out
 	});
 	const spawn = vi
 		.spyOn(childProcess, "spawn")
+		.mockClear()
 		.mockReturnValue(child as unknown as childProcess.ChildProcess);
 	vi.spyOn(utils.utilsDeps, "environ").mockReturnValue({
 		CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
@@ -331,8 +335,8 @@ it("spawns the detached daemon with a cancellation channel and without debug out
 		"cancel",
 		expect.any(Function),
 	);
-	child.emit("message", "published");
-	await expect(cancelled).resolves.toBe("published");
+	child.emit("message", answer);
+	await expect(cancelled).resolves.toBe(answer);
 	expect(child.disconnect).toHaveBeenCalledOnce();
 	expect(child.kill).not.toHaveBeenCalled();
 });
@@ -924,7 +928,7 @@ it("cancels a delayed child so it cannot publish after the service is stopped", 
 	}
 });
 
-it("cancels every child when the start deadline expires and reports silence once", async () => {
+it("cancels every child on the start deadline and reports failed or silent cancellations", async () => {
 	const release = Promise.withResolvers<void>();
 	const children: StartedService[] = [];
 	const attempts: Promise<Service | null>[] = [];
@@ -933,7 +937,7 @@ it("cancels every child when the start deadline expires and reports silence once
 		attempts.push(
 			release.promise.then(() => fixture.start({ signal: abort.signal })),
 		);
-		const answer = children.length === 0 ? "cancelled" : "silent";
+		const answer = children.length === 0 ? "failed" : "silent";
 		const child = {
 			cancel: vi.fn(async () => {
 				abort.abort();
@@ -960,11 +964,18 @@ it("cancels every child when the start deadline expires and reports silence once
 		).toEqual([true, true]);
 		for (const child of children)
 			expect(child.cancel).toHaveBeenCalledExactlyOnceWith(2000);
-		expect(stderr).toHaveBeenCalledExactlyOnceWith(
-			expect.stringContaining(
-				"1 service process(es) did not answer a cancel within 2 s",
-			),
-		);
+		expect(stderr.mock.calls).toEqual([
+			[
+				expect.stringContaining(
+					"1 service process(es) did not answer a cancel within 2 s",
+				),
+			],
+			[
+				expect.stringContaining(
+					`1 service process(es) failed to start or to remove their files; ${fixture.logFile} has why.`,
+				),
+			],
+		]);
 		await expectServiceAbsent();
 	} finally {
 		release.resolve();
@@ -1431,5 +1442,73 @@ it("cancels on SIGTERM before taking the lock without draining the manager", asy
 		});
 	} finally {
 		await completion;
+	}
+});
+
+it("reports failure over IPC when a cancelled publish cannot clean up its files", async () => {
+	const gate = join(fixture.sandbox, "publication");
+	await mkdir(gate);
+	const actual =
+		await vi.importActual<typeof childProcess>("node:child_process");
+	const child = actual.spawn(
+		process.execPath,
+		[...cliArgs("run", true), "--client"],
+		{
+			env: { ...cliEnv(), CAMOUWOLF_TEST_PAUSE_PUBLICATION: gate },
+			stdio: ["ignore", "ignore", "ignore", "ipc"],
+		},
+	);
+	const exited = once(child, "exit");
+	const disconnected = once(child, "disconnect");
+	const finished = Promise.all([exited, disconnected]);
+	void finished.catch(() => undefined);
+	const answers: unknown[] = [];
+	child.on("message", (answer) => answers.push(answer));
+	try {
+		await expect
+			.poll(
+				async () =>
+					(await lstat(join(gate, "recorded")).catch(() => null))?.isFile(),
+				{ timeout: 3000 },
+			)
+			.toBe(true);
+		await chmod(fixture.root, 0o500);
+		await new Promise<void>((resolve, reject) =>
+			child.send("cancel", (error) => (error ? reject(error) : resolve())),
+		);
+		await expect
+			.poll(
+				async () =>
+					(
+						await lstat(join(gate, "cancel-received")).catch(() => null)
+					)?.isFile(),
+				{ timeout: 3000 },
+			)
+			.toBe(true);
+		await writeFile(join(gate, "resume"), "");
+		const [exit] = await deadline(
+			finished,
+			"failed cancellation exit and IPC disconnect",
+		);
+		expect.soft(exit).toEqual([1, null]);
+		expect.soft(answers).toEqual(["failed"]);
+		const log = await readFile(fixture.logFile, "utf8");
+		for (const file of [SERVICE_FILE, LOCK_FILE]) {
+			const path = join(fixture.root, file);
+			expect(log).toContain(`service: could not remove ${path}: EACCES`);
+			await expect(lstat(path)).resolves.toBeDefined();
+		}
+		expect
+			.soft(log)
+			.toContain(
+				"The start was cancelled, and the service's files could not all be removed.",
+			);
+		expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(false);
+	} finally {
+		await chmod(fixture.root, 0o700);
+		await writeFile(join(gate, "resume"), "");
+		if (child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+		await finished;
 	}
 });

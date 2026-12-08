@@ -4,14 +4,16 @@ import * as fsSync from "node:fs";
 import { lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import * as http from "node:http";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { type BrowserContext, chromium } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	EnvironmentError,
 	type EnvironmentEvent,
+	EnvironmentManager,
 } from "../src/environment-manager.js";
-import { storeDeps } from "../src/environment-store.js";
+import { EnvironmentStore, storeDeps } from "../src/environment-store.js";
 import * as localBrowser from "../src/local-browser.js";
 import {
 	LOCK_FILE,
@@ -952,6 +954,18 @@ it.each([
 		const health = await ask(staged, "/api/health");
 		expect(health.status).toBe(503);
 		expect(JSON.parse(health.body).error.code).toBe("starting");
+		const anonymous = await ask(staged, "/api/environments", { token: false });
+		expect(anonymous.status).toBe(401);
+		const list = await ask(staged, "/api/environments");
+		expect.soft(list.status).toBe(503);
+		expect.soft(JSON.parse(list.body).error?.code).toBe("starting");
+		expect.soft(fixture.manager.list).not.toHaveBeenCalled();
+		const issue = await ask(staged, "/api/session/code", {
+			method: "POST",
+			chunks: [Buffer.from("{")],
+		});
+		expect(issue.status).toBe(503);
+		expect(JSON.parse(issue.body).error.code).toBe("starting");
 		if (outcome === "cancels") abort.abort();
 		release.resolve();
 		const service = await starting;
@@ -967,5 +981,182 @@ it.each([
 	} finally {
 		release.resolve();
 		await starting;
+	}
+});
+
+it("finishes a retiring service's list before a successor can publish a creation", async () => {
+	stubHost();
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(BUNDLE_VERSION);
+	vi.spyOn(utils.utilsDeps, "ensureModel").mockResolvedValue(undefined);
+	vi.spyOn(utils.utilsDeps, "generateFingerprint").mockImplementation(() =>
+		structuredClone(MACOS_RECORD),
+	);
+
+	const reading = Promise.withResolvers<void>();
+	const allowRead = Promise.withResolvers<void>();
+	const read =
+		Promise.withResolvers<Awaited<ReturnType<EnvironmentStore["list"]>>>();
+	const list = EnvironmentStore.prototype.list;
+	vi.spyOn(EnvironmentStore.prototype, "list").mockImplementationOnce(
+		async function (this: EnvironmentStore) {
+			reading.resolve();
+			await allowRead.promise;
+			const result = await list.call(this);
+			read.resolve(result);
+			return result;
+		},
+	);
+
+	const stopping = Promise.withResolvers<void>();
+	let managerDrained = false;
+	const stopAll = EnvironmentManager.prototype.stopAll;
+	vi.spyOn(EnvironmentManager.prototype, "stopAll").mockImplementationOnce(
+		async function (this: EnvironmentManager) {
+			stopping.resolve();
+			await stopAll.call(this);
+			managerDrained = true;
+		},
+	);
+
+	const creating = Promise.withResolvers<string>();
+	const allowCreate = Promise.withResolvers<void>();
+	const rename = storeDeps.rename;
+	let publishError: string | undefined;
+	vi.spyOn(storeDeps, "rename").mockImplementation(async (from, to) => {
+		if (!basename(String(from)).startsWith(".new-")) return rename(from, to);
+		creating.resolve(String(from));
+		await allowCreate.promise;
+		try {
+			await rename(from, to);
+		} catch (error) {
+			publishError = (error as NodeJS.ErrnoException).code;
+			throw error;
+		}
+	});
+
+	const options = { manager: undefined, executable_path: BUNDLE_EXE };
+	const retiring = await fixture.launch(options);
+	const pendingList = ask(retiring, "/api/environments").catch(() => null);
+	let stop: ReturnType<typeof ask> | undefined;
+	let create: ReturnType<typeof ask> | undefined;
+	try {
+		await deadline(
+			reading.promise,
+			"retiring list before its first store read",
+		);
+		stop = ask(retiring, "/api/service/stop", { method: "POST" });
+		void stop.catch(() => undefined);
+		await deadline(stopping.promise, "retiring manager draining");
+		await nextTurn();
+
+		create = retiring.closed.then(async () => {
+			const successor = await fixture.launch(options);
+			return ask(successor, "/api/environments", {
+				method: "POST",
+				chunks: [
+					Buffer.from(JSON.stringify({ name: "Successor", proxy: false })),
+				],
+			});
+		});
+		void create.catch(() => undefined);
+		// If the drain already escaped, reproduce the overlap before releasing the old list.
+		if (managerDrained)
+			await deadline(
+				creating.promise,
+				"successor creation overlapping the retiring list",
+			);
+		else {
+			await expect(
+				lstat(join(fixture.root, SERVICE_FILE)),
+			).resolves.toBeDefined();
+			expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(true);
+		}
+
+		allowRead.resolve();
+		const listed = await deadline(
+			read.promise,
+			"retiring list reading the store",
+		);
+		const stage = await deadline(
+			creating.promise,
+			"successor staging its creation",
+		);
+		const staged = await lstat(stage).then(
+			() => true,
+			() => false,
+		);
+		allowCreate.resolve();
+		const created = await create;
+		expect.soft(listed.unreadable).toEqual([]);
+		expect.soft(staged).toBe(true);
+		expect.soft(created.status).toBe(201);
+		expect.soft(publishError).toBeUndefined();
+		if (created.status === 201)
+			expect(JSON.parse(created.body).name).toBe("Successor");
+		expect(JSON.parse((await stop).body)).toEqual({
+			ok: true,
+			failed: [],
+			filesLeft: [],
+		});
+		await expect(retiring.closed).resolves.toBe(0);
+	} finally {
+		allowRead.resolve();
+		allowCreate.resolve();
+		await Promise.allSettled([pendingList, stop, create]);
+	}
+});
+
+it("answers stopping on non-stop routes on an existing connection before parsing a body", async () => {
+	const service = await fixture.launch();
+	const listEntered = Promise.withResolvers<void>();
+	const allowList = Promise.withResolvers<{
+		environments: [];
+		unreadable: [];
+	}>();
+	const drainEntered = Promise.withResolvers<void>();
+	const allowStop = Promise.withResolvers<void>();
+	fixture.manager.list.mockImplementationOnce(() => {
+		listEntered.resolve();
+		return allowList.promise;
+	});
+	fixture.manager.stopAll.mockImplementationOnce(() => {
+		drainEntered.resolve();
+		return allowStop.promise;
+	});
+	const socket = createConnection({ host: "127.0.0.1", port: service.port });
+	const chunks: Buffer[] = [];
+	socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+	const end = once(socket, "end");
+	void end.catch(() => undefined);
+	const headers = `Host: 127.0.0.1:${service.port}\r\n${TOKEN_HEADER}: ${service.token}\r\n`;
+	let stop: ReturnType<typeof ask> | undefined;
+	try {
+		socket.write(`GET /api/environments HTTP/1.1\r\n${headers}\r\n`);
+		await deadline(listEntered.promise, "listing on the existing connection");
+		stop = ask(service, "/api/service/stop", { method: "POST" });
+		void stop.catch(() => undefined);
+		await deadline(drainEntered.promise, "beginning shutdown");
+		socket.write(
+			`POST /api/session/code HTTP/1.1\r\n${headers}Content-Length: 1\r\n\r\n{` +
+				`GET /api/health HTTP/1.1\r\n${headers}Connection: close\r\n\r\n`,
+		);
+		allowList.resolve({ environments: [], unreadable: [] });
+		await deadline(end, "responses on the retiring connection");
+		const wire = Buffer.concat(chunks).toString("utf8");
+		expect(wire.match(/HTTP\/1\.1 \d{3}/g)).toEqual([
+			"HTTP/1.1 200",
+			"HTTP/1.1 503",
+			"HTTP/1.1 503",
+		]);
+		expect(wire.match(/"code":"stopping"/g)).toHaveLength(2);
+		expect(fixture.manager.runningCount).not.toHaveBeenCalled();
+		allowStop.resolve();
+		expect((await stop).status).toBe(200);
+		await expect(service.closed).resolves.toBe(0);
+	} finally {
+		allowList.resolve({ environments: [], unreadable: [] });
+		allowStop.resolve();
+		socket.destroy();
+		await stop?.catch(() => undefined);
 	}
 });

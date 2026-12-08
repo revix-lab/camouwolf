@@ -1044,3 +1044,30 @@ it("stores only the supported proxy fields and lists them without the password",
 	expect(summary.proxy).toEqual(shown);
 	expect((await manager.list()).environments[0].proxy).toEqual(shown);
 });
+
+it("waits for a list accepted before stopAll and refuses the next list", async () => {
+	const reading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<{ environments: []; unreadable: [] }>();
+	const list = vi.spyOn(fixture.store, "list").mockImplementationOnce(() => {
+		reading.resolve();
+		return release.promise;
+	});
+	const inFlight = manager.list();
+	await reading.promise;
+	let drained = false;
+	const stop = manager.stopAll().then(() => {
+		drained = true;
+	});
+	try {
+		await expect(manager.list()).rejects.toMatchObject({
+			code: "state",
+			message: "The manager is shutting down.",
+		});
+		expect(list).toHaveBeenCalledOnce();
+		expect(drained).toBe(false);
+	} finally {
+		release.resolve({ environments: [], unreadable: [] });
+		await inFlight;
+		await stop;
+	}
+});

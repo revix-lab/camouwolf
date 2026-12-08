@@ -7,6 +7,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [group, command] = process.argv.slice(2);
 const gate = process.env.CAMOUWOLF_TEST_SERVICE_GATE;
 
+async function waitForGate(file) {
+	const deadline = Date.now() + 8000;
+	while (!existsSync(file)) {
+		if (Date.now() >= deadline) throw new Error("Service start gate timed out");
+		await sleep(20);
+	}
+}
+
 if (group === "service" && command === "start" && gate) {
 	const spawn = childProcess.spawn;
 	childProcess.spawn = (...args) => {
@@ -19,6 +27,28 @@ if (group === "service" && command === "start" && gate) {
 }
 
 if (group === "service" && command === "run") {
+	const publication = process.env.CAMOUWOLF_TEST_PAUSE_PUBLICATION;
+	if (publication) {
+		const { storeDeps } = await import(
+			"../../dist/camouwolf/src/environment-store.js"
+		);
+		const { SERVICE_FILE } = await import(
+			"../../dist/camouwolf/src/service.js"
+		);
+		const root = process.argv[process.argv.indexOf("--root") + 1];
+		const rename = storeDeps.rename;
+		storeDeps.rename = async (from, to) => {
+			await rename(from, to);
+			if (to === join(root, SERVICE_FILE)) {
+				writeFileSync(join(publication, "recorded"), "");
+				await waitForGate(join(publication, "resume"));
+			}
+		};
+		process.on("message", (message) => {
+			if (message === "cancel")
+				writeFileSync(join(publication, "cancel-received"), "");
+		});
+	}
 	if (
 		gate &&
 		process.env.CAMOUWOLF_TEST_HOLD_SERVICE_CHANNEL === "1" &&
@@ -47,11 +77,6 @@ if (group === "service" && command === "run") {
 			if (error.code !== "EEXIST") throw error;
 			permit = "release";
 		}
-		const deadline = Date.now() + 8000;
-		while (!existsSync(join(gate, permit))) {
-			if (Date.now() >= deadline)
-				throw new Error("Service start gate timed out");
-			await sleep(20);
-		}
+		await waitForGate(join(gate, permit));
 	}
 }
