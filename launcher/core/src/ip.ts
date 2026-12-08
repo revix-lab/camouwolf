@@ -126,31 +126,32 @@ export const PROXIED_IP_TIMEOUT_MS = 15000;
 function once<T>(
 	timeoutMs: number,
 	what: string,
-	run: (resolve: (v: T) => void, reject: (e: unknown) => void) => void,
+	run: (
+		resolve: (v: T) => void,
+		reject: (e: unknown) => void,
+		signal: AbortSignal,
+	) => void,
 ): Promise<T> {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout>;
 	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(
-			() => reject(new Error(`${what} timed out after ${timeoutMs} ms`)),
-			timeoutMs,
-		);
-		run(
-			(v) => {
-				clearTimeout(timer);
-				resolve(v);
-			},
-			(e) => {
-				clearTimeout(timer);
-				reject(e);
-			},
-		);
-	});
+		timer = setTimeout(() => {
+			reject(new Error(`${what} timed out after ${timeoutMs} ms`));
+			controller.abort();
+		}, timeoutMs);
+		run(resolve, reject, controller.signal);
+	}).finally(() => clearTimeout(timer));
 }
 
-function proxyEndpoint({ host, port }: ParsedProxy): {
-	host: string;
-	port: number;
-} {
-	return { host: host.replace(/^\[(.*)\]$/, "$1"), port };
+function proxyEndpoint(proxy: ParsedProxy) {
+	const { scheme, port } = proxy;
+	const host = proxy.host.replace(/^\[(.*)\]$/, "$1");
+	return {
+		host,
+		port,
+		// Node otherwise takes SNI from the destination's Host header.
+		...(scheme === "https" ? { servername: net.isIP(host) ? "" : host } : {}),
+	};
 }
 
 function proxyAuthorization({
@@ -173,9 +174,10 @@ function connectTunnel(
 	port: number,
 	timeoutMs: number,
 ): Promise<net.Socket> {
-	return once(timeoutMs, "proxy CONNECT", (resolve, reject) => {
+	return once(timeoutMs, "proxy CONNECT", (resolve, reject, signal) => {
 		const request = (proxy.scheme === "https" ? https : http).request({
 			...proxyEndpoint(proxy),
+			signal,
 			method: "CONNECT",
 			path: `${host}:${port}`,
 			headers: { Host: `${host}:${port}`, ...proxyAuthorization(proxy) },
@@ -203,10 +205,10 @@ function connectSocks5(
 	port: number,
 	timeoutMs: number,
 ): Promise<net.Socket> {
-	return once(timeoutMs, "SOCKS5 handshake", (resolve, reject) => {
+	return once(timeoutMs, "SOCKS5 handshake", (resolve, reject, signal) => {
 		const { username, password } = proxy;
 		const hasAccount = Boolean(username || password);
-		const socket = net.connect(proxyEndpoint(proxy));
+		const socket = net.connect({ ...proxyEndpoint(proxy), signal });
 		let buffered = Buffer.alloc(0);
 		let step: "greeting" | "auth" | "connect" = "greeting";
 		const fail = (message: string) => {
@@ -316,7 +318,8 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 		options.agent = undefined;
 		options.createConnection = () => stream;
 	}
-	return once<string>(timeoutMs, `GET ${url}`, (resolve, reject) => {
+	return once<string>(timeoutMs, `GET ${url}`, (resolve, reject, signal) => {
+		options.signal = signal;
 		const onResponse = (response: http.IncomingMessage) => {
 			const chunks: Buffer[] = [];
 			response.on("data", (chunk: Buffer) => chunks.push(chunk));

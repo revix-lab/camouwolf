@@ -1057,13 +1057,29 @@ export function playwrightContextProxy(parsed: ParsedProxy): ProxyConfig {
 	return options;
 }
 
-/**
- * A context's options with its proxy's credentials taken off. The browser
- * answers proxy auth itself, for every context, from the launch's
- * proxy:credentials (`launched`), so a context may name credentials only for
- * a launch proxy and only the launch's. Playwright would answer every
- * origin's challenge with any it saw.
- */
+export function validateContextProxyAccount(
+	parsed: ParsedProxy,
+	launched: Config,
+): void {
+	const { username, password } = parsed;
+	if (!username && !password) return;
+	const ours = launched["proxy:credentials"]?.[proxyServer(parsed)];
+	if (!ours) {
+		throw new ValueError(
+			"The browser answers proxy authentication only for the launch's proxy. Give this " +
+				"proxy to a launch (proxy=), or use one without a username and password here.",
+		);
+	}
+	if (ours.username !== username || ours.password !== password) {
+		throw new ValueError(
+			"This proxy is the launch's, and the browser answers it with the launch's username " +
+				"and password: one account per proxy per launch. Leave them off this context, or " +
+				"use another launch for the other account.",
+		);
+	}
+}
+
+/** Keep context proxy credentials out of Playwright, which would answer origin challenges with them. */
 export function contextProxyOptions(
 	options: Config | undefined,
 	launched: Config,
@@ -1071,23 +1087,7 @@ export function contextProxyOptions(
 	if (options?.proxy == null) return options;
 	const parsed =
 		parsedContextProxies.get(options.proxy) ?? parseProxy(options.proxy);
-	const { username, password } = parsed;
-	if (username || password) {
-		const ours = launched[proxyServer(parsed)];
-		if (!ours) {
-			throw new ValueError(
-				"The browser answers proxy authentication only for the launch's proxy. Give this " +
-					"proxy to a launch (proxy=), or use one without a username and password here.",
-			);
-		}
-		if (ours.username !== username || ours.password !== password) {
-			throw new ValueError(
-				"This proxy is the launch's, and the browser answers it with the launch's username " +
-					"and password: one account per proxy per launch. Leave them off this context, or " +
-					"use another launch for the other account.",
-			);
-		}
-	}
+	validateContextProxyAccount(parsed, launched);
 	return { ...options, proxy: playwrightContextProxy(parsed) };
 }
 
@@ -1101,7 +1101,7 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 		launchGeolocation(fromOptions),
 		launchIsPassthrough(fromOptions),
 	);
-	const launched: Config = launchConfig(fromOptions)["proxy:credentials"] ?? {};
+	const launched = launchConfig(fromOptions);
 	for (const name of ["newPage", "newContext"] as const) {
 		const original = (browser as any)[name];
 		if (typeof original !== "function") continue;
@@ -1610,11 +1610,13 @@ export interface LaunchOptions {
 	/** Proxy to use for the browser: http, https or socks5 (socks5h is read as
 	 * socks5; names resolve at the proxy either way). host:port alone is http.
 	 * Without one the browser connects directly, never through the system
-	 * proxy; hosts to reach directly go in `bypass`. The browser receives a
-	 * canonical `scheme://host:port`, with the scheme's default port if omitted.
-	 * Supply credentials in `username` and `password`; credentials in `server`
-	 * are refused. The browser answers that proxy's
-	 * challenge with them, and no other. They travel in the config's
+	 * proxy. Hosts to reach directly go in `bypass`. The launcher hands
+	 * Playwright a canonical `scheme://host:port` with an explicit port.
+	 * Playwright can omit a default port when it normalizes the URL. The
+	 * browser's effective port still matches the launcher credential key.
+	 * Supply credentials in `username` and `password`. The launcher refuses
+	 * credentials embedded in `server`. The browser uses the credentials to
+	 * answer challenges from that proxy. They travel in the config's
 	 * environment variables, never on the command line or to Playwright, so
 	 * Playwright's own Node-side requests (page.request, context.request,
 	 * route.fetch, the clientCertificates relay) do not authenticate to it;

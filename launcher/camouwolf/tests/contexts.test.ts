@@ -660,6 +660,23 @@ describe("NewContext behind a proxy", () => {
 		expect(browser.calls).toEqual([]);
 	});
 
+	it("refuses a password-only context account before the exit lookup", async () => {
+		const browser = await berlin();
+		const lookup = vi.fn(async (_proxy?: ParsedProxy) => {
+			throw new InvalidIP("Failed to get IP address");
+		});
+		utils.utilsDeps.publicIp = lookup;
+		const error = await NewContext(browser as any, {
+			proxy: { ...proxy, password: "fixture-password" },
+		}).catch((error) => error);
+
+		expect([
+			lookup.mock.calls.length,
+			error.name,
+			browser.calls.length,
+		]).toEqual([0, "ValueError", 0]);
+	});
+
 	it("reads the context's proxy scheme as a launch's", async () => {
 		const browser = await berlin();
 		await NewContext(browser as any, {

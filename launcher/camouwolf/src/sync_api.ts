@@ -16,6 +16,7 @@ import {
 	contextIdentity,
 	createdContextId,
 	type GeolocationOption,
+	launchConfig,
 	type LaunchOptions,
 	launchDefaults,
 	launchOptions,
@@ -27,6 +28,7 @@ import {
 	refuseContextOptions,
 	setContextIdentityParams,
 	utilsDeps,
+	validateContextProxyAccount,
 	warnAddonsWithoutProfile,
 } from "./utils.js";
 
@@ -215,22 +217,22 @@ export async function NewContext(
 	}
 	refuseContextOptions(contextOptions);
 	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
-	const { identity, languages } = await contextIdentity(
-		launchOptionsOf(browser),
-		{
-			proxy: parsedProxy,
-			os,
-			fingerprint,
-			config,
-			webgl_config,
-			webrtc_ip,
-			fonts,
-			custom_fonts_only,
-			locale,
-			timezoneId,
-			i_know_what_im_doing,
-		},
-	);
+	const fromOptions = launchOptionsOf(browser);
+	if (parsedProxy)
+		validateContextProxyAccount(parsedProxy, launchConfig(fromOptions));
+	const { identity, languages } = await contextIdentity(fromOptions, {
+		proxy: parsedProxy,
+		os,
+		fingerprint,
+		config,
+		webgl_config,
+		webrtc_ip,
+		fonts,
+		custom_fonts_only,
+		locale,
+		timezoneId,
+		i_know_what_im_doing,
+	});
 	const options = newContextOptions(
 		contextOptions,
 		identity,
