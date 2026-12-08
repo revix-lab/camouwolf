@@ -289,37 +289,26 @@ function connectSocks5(
 }
 
 /**
- * GET a URL's body, directly or through `proxy`, as requests.get() sends it:
- * https is tunnelled and its certificate verified; plain http goes to an
- * HTTP(S) proxy in absolute form, and through a SOCKS5 tunnel otherwise.
+ * GET an https URL's body, directly or tunnelled through `proxy` (an HTTP(S)
+ * CONNECT or SOCKS5), its certificate verified as requests.get() does.
  */
 async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	const timeoutMs = proxy ? PROXIED_IP_TIMEOUT_MS : DIRECT_IP_TIMEOUT_MS;
 	const target = new URL(url);
-	const secure = target.protocol === "https:";
 	const options: https.RequestOptions = {
 		agent: false,
 		headers: { Connection: "close" },
 	};
-	let client: typeof http | typeof https = secure ? https : http;
 	let socket: net.Socket | undefined;
-	if (proxy && !secure && proxy.scheme !== "socks5") {
-		client = proxy.scheme === "https" ? https : http;
-		Object.assign(options, proxyEndpoint(proxy), {
-			path: url,
-			headers: {
-				...options.headers,
-				Host: target.host,
-				...proxyAuthorization(proxy),
-			},
-		});
-	} else if (proxy) {
-		const port = Number(target.port || (secure ? 443 : 80));
+	if (proxy) {
 		const connect = proxy.scheme === "socks5" ? connectSocks5 : connectTunnel;
-		const raw = await connect(proxy, target.hostname, port, timeoutMs);
-		const stream = secure
-			? tls.connect({ socket: raw, servername: target.hostname })
-			: raw;
+		const raw = await connect(
+			proxy,
+			target.hostname,
+			Number(target.port || 443),
+			timeoutMs,
+		);
+		const stream = tls.connect({ socket: raw, servername: target.hostname });
 		socket = stream;
 		// Node ignores createConnection when an agent is given, `false`
 		// included, and would connect to the target itself, around the proxy.
@@ -328,7 +317,7 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	}
 	return once<string>(timeoutMs, `GET ${url}`, (resolve, reject, signal) => {
 		options.signal = signal;
-		const onResponse = (response: http.IncomingMessage) => {
+		const request = https.get(url, options, (response) => {
 			const chunks: Buffer[] = [];
 			response.on("data", (chunk: Buffer) => chunks.push(chunk));
 			response.on("error", reject);
@@ -338,10 +327,7 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 					reject(new LookupResponseError(`HTTP status ${status} from ${url}`));
 				} else resolve(Buffer.concat(chunks).toString("utf8"));
 			});
-		};
-		const request = options.path
-			? client.get(options, onResponse)
-			: client.get(url, options, onResponse);
+		});
 		request.on("error", reject);
 	}).finally(() => socket?.destroy());
 }
