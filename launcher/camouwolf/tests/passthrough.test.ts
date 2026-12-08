@@ -100,6 +100,8 @@ describe("passthrough", () => {
 		expect(caught).toEqual([]);
 		expect(calls[0].viewport).toBeNull();
 		expect(calls[0]).not.toHaveProperty("geolocation");
+		// Where NewContext runs at all.
+		utils.utilsDeps.osName = () => "lin";
 		await expect(NewContext(launched)).rejects.toThrow(ValueError);
 	});
 });

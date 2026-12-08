@@ -7,6 +7,7 @@ import {
 import type { ProxyConfig } from "../../core/src/ip.js";
 import { attach } from "./_humanize_playwright.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
+import { NotImplementedError } from "./exceptions.js";
 import { normalize } from "./humanize.js";
 import {
 	attachContextDefaults,
@@ -24,6 +25,7 @@ import {
 	refuseContextOptions,
 	setContextIdentityParams,
 	startTelemetry,
+	utilsDeps,
 	warnAddonsWithoutProfile,
 } from "./utils.js";
 
@@ -161,6 +163,10 @@ export function camelCase(snake: string): string {
  * which one browser process cannot vary. A plain browser.newContext() keeps
  * the launch's identity.
  *
+ * Linux only: the browser hands a renderer its context's identity through a
+ * file only Linux provides. On another host this throws NotImplementedError
+ * before any context is created.
+ *
  * A `proxy` places the context where it exits: its timezone, locale, position
  * and WebRTC address are the exit IP's, looked up through the proxy (needs the
  * geoip database); InvalidIP is thrown if the lookup fails. Without one, the
@@ -192,6 +198,13 @@ export async function NewContext(
 		...contextOptions
 	}: NewContextOptions = {},
 ): Promise<BrowserContext> {
+	// Refused before any context exists: a created one has already started its
+	// HAR, and closing it would overwrite the caller's file with an empty one.
+	if (utilsDeps.osName() !== "lin") {
+		throw new NotImplementedError(
+			"A context identity is supported only on Linux. Use browser.newContext() for a context with the launch's identity.",
+		);
+	}
 	refuseContextOptions(contextOptions);
 	const { identity, languages } = await contextIdentity(
 		launchOptionsOf(browser),
