@@ -1,7 +1,8 @@
 /**
  * The service: one EnvironmentManager over HTTP on 127.0.0.1, for the
- * management page. Every request takes one path, Host, Origin, token, body,
- * then the manager (docs/SERVICE.md has the threat table it answers).
+ * management page. Every request takes one path: duplicate headers, Host,
+ * Origin, Sec-Fetch-Site, the route, its token, its body, then the manager
+ * (docs/SERVICE.md has the threat table it answers).
  */
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -14,6 +15,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
@@ -25,6 +27,7 @@ import {
 } from "./environment-manager.js";
 import { EnvironmentStore, writeAtomic } from "./environment-store.js";
 import { LOCAL_DATA } from "./paths.js";
+import { Camouwolf } from "./sync_api.js";
 import { browserExecutable } from "./utils.js";
 
 export const SERVICE_FILE = "service.json";
@@ -38,6 +41,17 @@ export interface ServiceState {
 	token: string;
 	startedAt: string;
 }
+
+/** `GET /api/health`: which service this is, and how many environments run. */
+export interface ServiceHealth {
+	ok: true;
+	pid: number;
+	startedAt: string;
+	environments: number;
+}
+
+/** What stopping the environments came to: the ids of those that did not stop. */
+export type StopOutcome = { ok: true } | { ok: false; failed: string[] };
 
 export interface SystemProxy {
 	/** A proxy's own protocol: macOS's web and secure web proxies are both HTTP. */
@@ -56,6 +70,7 @@ export type ServiceManager = Pick<
 	| "launch"
 	| "stop"
 	| "stopAll"
+	| "runningCount"
 	| "on"
 	| "off"
 >;
@@ -74,6 +89,8 @@ export interface ServiceOptions {
 	/** Gets state changes and failures by class, never a secret. */
 	logger?: (line: string) => void;
 	systemProxy?: () => Promise<SystemProxy[]>;
+	/** How long a starting service waits for the lock a client is probing. */
+	lockWaitMs?: number;
 }
 
 export interface Service {
@@ -87,9 +104,21 @@ export interface Service {
 
 const BODY_LIMIT = 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
+// A reader that stops reading is dropped once this much waits for it.
+const STREAM_LIMIT = 64 * 1024;
+const CODE_TTL_MS = 60_000;
+const MAX_CODES = 16;
 // macOS opens and flocks in one call with it; Node does not name it.
 const O_EXLOCK = 0x20;
 const ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+
+// Playwright's own handlers would exit on a signal before the service's
+// shutdown removes its files: the service handles every signal itself.
+const OWN_SIGNALS = {
+	handleSIGINT: false,
+	handleSIGTERM: false,
+	handleSIGHUP: false,
+};
 
 const CONTENT_TYPES: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
@@ -111,7 +140,17 @@ const STATUS: Record<EnvironmentError["code"], number> = {
 };
 
 const empty = z.object({}).strict();
-const proxyBody = z.union([z.literal(false), z.record(z.unknown())]);
+const proxyBody = z.union([
+	z.literal(false),
+	z
+		.object({
+			server: z.string(),
+			username: z.string().optional(),
+			password: z.string().optional(),
+			bypass: z.string().optional(),
+		})
+		.strict(),
+]);
 const createBody = z
 	.object({
 		name: z.string(),
@@ -132,6 +171,7 @@ const updateBody = z
 const launchBody = z
 	.object({ confirmDrift: z.array(z.string()).optional() })
 	.strict();
+const sessionBody = z.object({ code: z.string() }).strict();
 
 class HttpError extends Error {
 	constructor(
@@ -148,6 +188,8 @@ type Reply = { status: number; body?: unknown } | "streaming";
 interface Route {
 	method: string;
 	path: RegExp;
+	/** Taken without the token: only the exchange of a one-time code for it. */
+	public?: true;
 	body?: z.ZodTypeAny;
 	run(request: {
 		id: string;
@@ -174,14 +216,15 @@ export async function startService(
 	await fs.mkdir(store.root, { recursive: true, mode: 0o700 });
 	const lockFile = path.join(store.root, LOCK_FILE);
 	const stateFile = path.join(store.root, SERVICE_FILE);
-	const lock = acquireLock(lockFile);
+	const lock = await acquireLock(lockFile, options.lockWaitMs ?? 2000);
 	if (lock === null) return null;
 	const logger = options.logger ?? (() => undefined);
+	const launch = options.launch ?? (Camouwolf as LaunchEnvironment);
 	const manager =
 		options.manager ??
 		new EnvironmentManager({
 			store,
-			launch: options.launch,
+			launch: (launchOptions) => launch({ ...launchOptions, ...OWN_SIGNALS }),
 			executable_path: executable,
 			logger,
 		});
@@ -192,8 +235,47 @@ export async function startService(
 	const startedAt = new Date().toISOString();
 	const expected = Buffer.from(token);
 	const streams = new Set<ServerResponse>();
+	const codes: { code: Buffer; expires: number }[] = [];
 	let host = "";
 
+	/** A one-time code for the token, which the page redeems at /api/session. */
+	const issueCode = (): string => {
+		const code = randomBytes(32).toString("base64url");
+		codes.push({ code: Buffer.from(code), expires: Date.now() + CODE_TTL_MS });
+		if (codes.length > MAX_CODES) codes.shift();
+		return code;
+	};
+	const redeemCode = (given: string): boolean => {
+		const now = Date.now();
+		for (let i = codes.length - 1; i >= 0; i--)
+			if (codes[i].expires <= now) codes.splice(i, 1);
+		const at = codes.findIndex(({ code }) => tokenMatches(given, code));
+		if (at < 0) return false;
+		codes.splice(at, 1);
+		return true;
+	};
+
+	// Stopping the environments, answered to a stop request before shutdown ends.
+	let draining: Promise<StopOutcome> | undefined;
+	const drain = () => {
+		draining ??= (async (): Promise<StopOutcome> => {
+			logger("service: stopping");
+			server.close();
+			try {
+				await manager.stopAll();
+				return { ok: true };
+			} catch (error) {
+				logger(
+					`service: ${error instanceof EnvironmentError ? error.message : `stopping failed: ${errorClass(error)}`}`,
+				);
+				return {
+					ok: false,
+					failed: error instanceof EnvironmentError ? error.ids : [],
+				};
+			}
+		})();
+		return draining;
+	};
 	let shuttingDown: Promise<number> | undefined;
 	let finish: (code: number) => void = () => undefined;
 	const closed = new Promise<number>((resolve) => {
@@ -201,17 +283,7 @@ export async function startService(
 	});
 	const shutdown = () => {
 		shuttingDown ??= (async () => {
-			logger("service: stopping");
-			server.close();
-			let code = 0;
-			try {
-				await manager.stopAll();
-			} catch (error) {
-				code = 1;
-				logger(
-					`service: ${error instanceof EnvironmentError ? error.message : `stopping failed: ${errorClass(error)}`}`,
-				);
-			}
+			const outcome = await drain();
 			for (const stream of streams) stream.end();
 			server.closeAllConnections();
 			// Unlinked while still held, so the next service locks a new file.
@@ -219,6 +291,7 @@ export async function startService(
 			await fs.unlink(lockFile).catch(() => undefined);
 			fsSync.closeSync(lock);
 			logger("service: stopped");
+			const code = outcome.ok ? 0 : 1;
 			finish(code);
 			return code;
 		})();
@@ -230,7 +303,29 @@ export async function startService(
 			method: "GET",
 			path: /^\/api\/health$/,
 			// Names this service, so a client can tell it from another server on a reused port.
-			run: () => ok({ ok: true, pid: process.pid, startedAt }),
+			run: () =>
+				ok({
+					ok: true,
+					pid: process.pid,
+					startedAt,
+					environments: manager.runningCount(),
+				} satisfies ServiceHealth),
+		},
+		{
+			method: "POST",
+			path: /^\/api\/session\/code$/,
+			run: () => ok({ code: issueCode() }),
+		},
+		{
+			method: "POST",
+			path: /^\/api\/session$/,
+			public: true,
+			body: sessionBody,
+			run: ({ body }) => {
+				if (!redeemCode(body.code))
+					throw new HttpError(401, "code", "The code is not valid.");
+				return ok({ token });
+			},
 		},
 		{
 			method: "GET",
@@ -290,10 +385,14 @@ export async function startService(
 			path: /^\/api\/events$/,
 			run: ({ response }) => {
 				response.writeHead(200, { "Content-Type": "text/event-stream" });
+				const push = (text: string) => {
+					response.write(text);
+					if (response.writableLength > STREAM_LIMIT) response.destroy();
+				};
 				const send = (event: EnvironmentEvent) =>
-					response.write(`data: ${JSON.stringify(event)}\n\n`);
+					push(`data: ${JSON.stringify(event)}\n\n`);
 				const heartbeat = setInterval(
-					() => response.write(": heartbeat\n\n"),
+					() => push(": heartbeat\n\n"),
 					HEARTBEAT_MS,
 				);
 				streams.add(response);
@@ -303,18 +402,19 @@ export async function startService(
 					manager.off("environment", send);
 					streams.delete(response);
 				});
-				response.write(": events\n\n");
+				push(": events\n\n");
 				return "streaming";
 			},
 		},
 		{
 			method: "POST",
 			path: /^\/api\/service\/stop$/,
-			run: ({ response }) => {
-				// Answered first: the server stops accepting once shutdown starts.
-				// "close" also comes when the client has gone before the answer.
+			run: async ({ response }) => {
+				const outcome = await drain();
+				// Answered with the outcome, then shut down; "close" also comes
+				// when the client has gone before the answer.
 				response.once("close", () => void shutdown());
-				return { status: 202 };
+				return ok(outcome);
 			},
 		},
 	];
@@ -328,23 +428,38 @@ export async function startService(
 			"default-src 'self'; frame-ancestors 'none'",
 		);
 		response.setHeader("X-Content-Type-Options", "nosniff");
+		response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		response.setHeader("Cache-Control", "no-store");
+		// Node keeps the first of a repeated header: two are refused, not read as one.
+		const names = request.rawHeaders
+			.filter((_, i) => i % 2 === 0)
+			.map((name) => name.toLowerCase());
+		for (const name of ["host", "origin"])
+			if (names.filter((other) => other === name).length > 1)
+				throw new HttpError(400, "duplicate", `The request has two ${name}s.`);
 		if (request.headers.host !== host)
 			throw new HttpError(403, "host", "Requests must be for this service.");
 		const origin = request.headers.origin;
 		if (origin !== undefined && origin !== `http://${host}`)
 			throw new HttpError(403, "origin", "Requests must come from this page.");
+		// A site open in an environment must not learn the service is here.
+		const site = request.headers["sec-fetch-site"];
+		if (site === "cross-site" || site === "same-site")
+			throw new HttpError(403, "site", "Requests must come from this page.");
 		const url = new URL(request.url ?? "/", `http://${host}`);
 		if (!url.pathname.startsWith("/api/"))
 			return serveStatic(staticDir, request, response, url.pathname);
-		if (!tokenMatches(request.headers[TOKEN_HEADER.toLowerCase()], expected))
-			throw new HttpError(401, "token", "A valid service token is required.");
 		const matching = routes.filter((route) => route.path.test(url.pathname));
 		const route = matching.find((route) => route.method === request.method);
 		if (!route)
 			throw matching.length
 				? new HttpError(405, "method", "That method is not allowed here.")
 				: new HttpError(404, "route", "There is no such endpoint.");
+		if (
+			!route.public &&
+			!tokenMatches(request.headers[TOKEN_HEADER.toLowerCase()], expected)
+		)
+			throw new HttpError(401, "token", "A valid service token is required.");
 		const body = parseBody(await readBody(request), route.body ?? empty);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
 		const reply = await route.run({ id, body, response });
@@ -408,10 +523,16 @@ export async function startService(
 }
 
 /**
- * Lock `file` for this process, or null when another holds it. A lock taken
- * on a file a stopping service has just unlinked is dropped and taken again.
+ * Lock `file` for this process, or null when another holds it past
+ * `waitMs`: a client probing the lock holds it for a moment, and must not
+ * make a starting service give up. A lock taken on a file a stopping service
+ * has just unlinked is dropped and taken again.
  */
-function acquireLock(file: string): number | null {
+async function acquireLock(
+	file: string,
+	waitMs: number,
+): Promise<number | null> {
+	const deadline = Date.now() + waitMs;
 	for (;;) {
 		let fd: number;
 		try {
@@ -424,8 +545,10 @@ function acquireLock(file: string): number | null {
 				0o600,
 			);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "EAGAIN") return null;
-			throw error;
+			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+			if (Date.now() > deadline) return null;
+			await sleep(50);
+			continue;
 		}
 		const held = fsSync.fstatSync(fd);
 		const current = fsSync.statSync(file, { throwIfNoEntry: false });
@@ -434,7 +557,28 @@ function acquireLock(file: string): number | null {
 	}
 }
 
-/** The one comparison of a request's token: lengths, then constant time. */
+/**
+ * Whether a service holds `file`'s lock. The probe takes a free lock for a
+ * moment, which a starting service waits out (acquireLock's `waitMs`).
+ */
+export function lockHeld(file: string): boolean {
+	let fd: number;
+	try {
+		fd = fsSync.openSync(
+			file,
+			fsSync.constants.O_RDONLY | fsSync.constants.O_NONBLOCK | O_EXLOCK,
+		);
+	} catch (error) {
+		const { code } = error as NodeJS.ErrnoException;
+		if (code === "EAGAIN") return true;
+		if (code === "ENOENT") return false;
+		throw error;
+	}
+	fsSync.closeSync(fd);
+	return false;
+}
+
+/** The one comparison of a secret, the token or a code: lengths, then constant time. */
 function tokenMatches(given: unknown, expected: Buffer): boolean {
 	if (typeof given !== "string") return false;
 	const bytes = Buffer.from(given);

@@ -170,11 +170,17 @@ serviceCommand(service, "stop")
 	.description("Stop every environment, then the service")
 	.action(async ({ root }) => {
 		const { stopService } = await serviceModule();
-		console.log(
-			(await stopService({ root }))
-				? "The service has stopped."
-				: "The service is not running.",
-		);
+		const outcome = await stopService({ root });
+		if (!outcome) console.log("The service is not running.");
+		else if (outcome.ok) console.log("The service has stopped.");
+		else {
+			console.error(
+				outcome.failed.length
+					? `The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`
+					: "The service has stopped, but stopping its environments failed; its log has why.",
+			);
+			process.exitCode = 1;
+		}
 	});
 
 serviceCommand(service, "status")
@@ -183,9 +189,11 @@ serviceCommand(service, "status")
 		const { serviceStatus } = await serviceModule();
 		const status = await serviceStatus(root);
 		console.log(
-			status.running
-				? `Running on port ${status.port} (pid ${status.pid}), ${status.environments} environment(s) running.`
-				: "The service is not running.",
+			status.state === "running"
+				? `Running on port ${status.service.port} (pid ${status.health.pid}), ${status.health.environments} environment(s) running.`
+				: status.state === "unresponsive"
+					? `A service holds the lock but does not answer${status.pid ? ` (pid ${status.pid})` : ""}: it is stopping, or stuck.`
+					: "The service is not running.",
 		);
 	});
 

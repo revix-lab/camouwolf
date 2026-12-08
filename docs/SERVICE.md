@@ -10,11 +10,11 @@ process and its clients.
 
 | Command | |
 |---|---|
-| `camouwolf ui` | Uses the running service, or starts one in the background and waits for it, then opens `http://127.0.0.1:<port>/#token=<token>` in the default browser. The token is in the fragment, which is never sent to a server. |
+| `camouwolf ui` | Uses the running service, or starts one in the background and waits for it. Then it opens `http://127.0.0.1:<port>/#code=<code>` in the default browser, with a one-time code. The page exchanges the code for the token; the token is in no URL and no command line. |
 | `camouwolf service start` | The same, without opening the page. |
-| `camouwolf service stop` | Asks the service to stop through its API, then waits until it has. It never signals a pid. |
-| `camouwolf service status` | Whether it runs, its port and pid, and how many environments are running. Never the token. |
-| `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. |
+| `camouwolf service stop` | Asks the service to stop through its API and prints the outcome, non-zero when an environment did not stop. It waits until that service is gone and never signals a pid. |
+| `camouwolf service status` | One of three states, as below; when running, its port and pid and how many environments run. Never the token. |
+| `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` is set. |
 
 Each takes `--root <dir>`, for a store other than the default, and `--log
 <file>`. The browser is `CAMOUWOLF_EXECUTABLE_PATH`, resolved once when the
@@ -28,66 +28,98 @@ store root (~/Library/Application Support/camouwolf/)
   service.json    0600, {pid, port, token, startedAt}
 ```
 
-- **One service per store.** A service takes `service.lock` with `O_EXLOCK`,
-  a lock the kernel holds for its process and releases when that process ends,
-  even by SIGKILL. A service that finds it locked exits. Pid reuse cannot make
-  the lock wrong, and no lock is ever stale or broken. A service that took a
-  lock on a file a stopping service had just unlinked takes it again on the
-  file at the path.
-- **Clients use the service once it answers.** A client reads
-  `service.json` and uses the service only when `GET /api/health` answers that
-  file's token and names the file's pid and `startedAt`, so another server that
-  has the port since is not taken for it. If none answers, `ui` and `start` start one and wait up
-  to 15 s for it. When several start at once, one service takes the lock and
-  every client uses it. A service that holds the lock but does not answer is
-  not replaced, since two managers would run on one store: the client fails
-  and names the log.
+- **One service per store.** A service takes `service.lock` with `O_EXLOCK`, a
+  lock the kernel holds for its process and releases when that process ends,
+  even by SIGKILL. Pid reuse cannot make the lock wrong, and no lock is ever
+  stale or broken. A starting service that finds the lock held tries again for
+  2 s, since a client's probe holds it for a moment, then exits. A service
+  that took a lock on a file a stopping service had just unlinked takes it
+  again on the file at the path.
+- **The lock says whether a service exists; health says whether it can be
+  used.** A client sees one of three states:
+  - **running**: the lock is held, and `GET /api/health`, sent with
+    `service.json`'s token, names that file's pid and `startedAt`, so another
+    server that has the port since is not taken for it;
+  - **stopping or stuck**: the lock is held and nothing answers as that service;
+  - **absent**: the lock is free.
+
+  `ui` and `start` use a running service. While one is stopping they wait, up
+  to 30 s, until the lock is free, then start one. They fail with "a service
+  holds the lock and does not answer" only when that is so at the deadline. A
+  service that holds the lock is never replaced, since two managers would run
+  on one store. When several start at once, one service takes the lock and
+  every client uses it.
 - **`service.json`** is written after the service listens, through the
   store's `writeAtomic`
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
   The token is 32 random bytes, new each start.
-- **Shutdown.** `POST /api/service/stop`, SIGTERM and SIGINT take one path:
+- **Shutdown.** `POST /api/service/stop`, SIGTERM, SIGINT and SIGHUP take one
+  path:
   1. stop accepting connections;
-  2. `stopAll()`;
+  2. `stopAll()`, whose outcome a stop request gets as its answer;
   3. end the event streams;
   4. remove `service.json` and the lock;
   5. exit, non-zero if an environment did not stop.
 
-  A service killed outright leaves its files. Its browsers end with it, and
-  the next service takes the lock and rewrites `service.json`.
+  Environments are launched with Playwright's own signal handlers off, so a
+  signal reaches this path and not a Playwright exit that leaves the files. A
+  service killed outright leaves its files. Its browsers end with it, and the
+  next service takes the lock and rewrites `service.json`.
 - **Windows.** Environments the service launches open a window. The tests
   launch them headless.
-- **Log.** `~/Library/Logs/camouwolf/service.log`. It gets the manager's state
-  lines and the service's own: start, stop, and failures by class name. It
-  never gets a secret. The detached service gets no `DEBUG` from the
-  environment, because Playwright's `DEBUG=pw:*` tracing prints the browser's
-  proxy switch.
+- **Log.** `~/Library/Logs/camouwolf/service.log`. It gets:
+  - the manager's state lines;
+  - the service's start and stop;
+  - a failure to start, with its reason, which has no proxy data;
+  - a failed request or stop, by class name only.
+
+  It never gets a secret. A log that cannot be written, as on a full disk, is
+  reported once on stderr and stops; the service keeps serving. Playwright's
+  `DEBUG=pw:*` tracing prints the browser's proxy switch, and Playwright reads
+  `DEBUG` as it loads. So the detached service is started without `DEBUG`, and
+  `service run` refuses to start with it.
+- **Clients** send requests through `node:http` straight to 127.0.0.1: through
+  no proxy (`NODE_USE_ENV_PROXY` is not followed), never following a redirect,
+  and reading at most 64 KB of answer.
 
 ## Requests
 
-Every request takes one path, in order: Host, then Origin, then, under
-`/api/`, the token, the body and the manager. No route adds or skips a check.
+Every request takes one path, in order:
+
+1. a repeated `Host` or `Origin`;
+2. `Host`;
+3. `Origin`;
+4. `Sec-Fetch-Site`;
+5. then for `/api/`, the route, its token, its body and the manager.
+
+No route adds or skips a check. The one route without the token is
+`POST /api/session`, which exchanges a one-time code for it.
 
 | Threat | Answer |
 |---|---|
 | Another machine on the network | Listens on 127.0.0.1 only, on a random port. |
 | A web page calling the API | Every `/api/` request needs `X-Camouwolf-Token`. No response has an `Access-Control-*` header, preflights included, so a browser never sends that header from another origin ([`the-service-sends-no-cors-headers`](../ci/tribal-rules.yml)). |
-| DNS rebinding | `Host` must be `127.0.0.1:<port>`, for static files too. |
+| DNS rebinding | `Host` must be `127.0.0.1:<port>`, for static files too. A request with two `Host` or two `Origin` headers is refused (400), not read as its first. |
 | A cross-origin form or fetch | An `Origin`, when present, must be `http://127.0.0.1:<port>`. |
-| Guessing the token by timing | Compared only in `tokenMatches`: the lengths, then `timingSafeEqual` ([`the-service-token-is-compared-in-constant-time`](../ci/tribal-rules.yml)). |
-| The token leaking | It is never in a query, a response or the log. |
+| A site in an environment finding the service | A request whose `Sec-Fetch-Site` is `cross-site` or `same-site` is refused (403). Every response has `Cross-Origin-Resource-Policy: same-origin`, so another site cannot load the page's files to learn Camouwolf runs here. |
+| Guessing the token by timing | The token and the codes are compared only in `tokenMatches`: the lengths, then `timingSafeEqual` ([`the-service-token-is-compared-in-constant-time`](../ci/tribal-rules.yml)). |
+| The token leaking | `ui` opens a one-time code: 32 random bytes, good once and for 60 s. The page exchanges it at `POST /api/session` for the token, keeps the token in `sessionStorage` and drops the fragment from the address bar and the history. An unknown, used or expired code gets the same 401. A failed opener reports a fixed message, not its command line. The token is never in a URL, an argument list or the log. |
+| A client's token going elsewhere | Clients use `node:http` to 127.0.0.1 through no proxy and follow no redirect. |
 | Reading files through the page | Static files come only from inside the page's directory: `..` and links out of it are 404. Every response has `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. |
 | A large body | A body over 1 MB is refused (413), by its length or as it arrives. |
-| A malformed body | Each route's body is checked against its shape at the entry. The proxy is parsed by the manager. |
+| A malformed body | Each route's body is checked against its shape at the entry; a proxy has `server` and optionally `username`, `password` and `bypass`, all strings, and nothing else. The proxy is parsed by the manager, which saves and shows only those fields. |
+| An event reader that stops reading | Once 64 KB of events wait for it, its stream is closed. |
 | Secrets in answers | No response or event has a password (`list` shows the proxy without it). An `EnvironmentError` keeps its message, which has none; any other error is a fixed 500. |
 
 ## API
 
-Every endpoint needs the token. Bodies are JSON.
+Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 
 | Method and path | Calls | Answer |
 |---|---|---|
-| `GET /api/health` | | `{ok: true, pid, startedAt}` |
+| `GET /api/health` | | `{ok: true, pid, startedAt, environments}`, the running count from memory. |
+| `POST /api/session/code` | | `{code}`: a one-time code for the token. |
+| `POST /api/session` | | Body `{code}`. `{token}` once per code; 401 `code` otherwise. No token needed. |
 | `GET /api/environments` | `list()` | `{environments, unreadable}` |
 | `POST /api/environments` | `create` | 201, the environment. Body `{name, proxy, memo?, os?, locale?, window?}`; `proxy` is a proxy or `false`. |
 | `PATCH /api/environments/:id` | `update` | The environment. Body `{name?, memo?, proxy?}`. |
@@ -97,15 +129,15 @@ Every endpoint needs the token. Bodies are JSON.
 | `POST /api/environments/:id/stop` | `stop` | 204 |
 | `GET /api/system-proxy` | `scutil --proxy` | `{proxies: [{scheme, host, port}]}`: the web and secure web proxies (both `http`) and SOCKS (`socks5`) that are on. Their passwords stay in the Keychain. |
 | `GET /api/events` | manager events | A `text/event-stream`, each event as `data: {type, id, state, exit?, warning?}`, plus a heartbeat comment every 15 s. Read it with `fetch()`, not `EventSource`, which cannot send the token header. |
-| `POST /api/service/stop` | shutdown | 202, answered before shutdown starts. |
+| `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to: `{ok: true}`, or `{ok: false, failed: ids}`. The service then shuts down. |
 
 An error is `{error: {code, message}}`:
 
 | Status | Codes |
 |---|---|
-| 400 | `invalid`: the body, or a proxy that is not one. |
-| 401 | `token` |
-| 403 | `host`, `origin` |
+| 400 | `invalid`: the body, or a proxy that is not one; `duplicate`: a repeated `Host` or `Origin`. |
+| 401 | `token`, `code` |
+| 403 | `host`, `origin`, `site` |
 | 404, 405 | `route`, `method` |
 | 409 | `state`, `in-use`, `moved` |
 | 413 | `too-large` |
