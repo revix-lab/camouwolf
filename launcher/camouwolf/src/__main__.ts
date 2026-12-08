@@ -172,14 +172,15 @@ serviceCommand(service, "stop")
 		const { stopService } = await serviceModule();
 		const outcome = await stopService({ root });
 		if (!outcome) console.log("The service is not running.");
-		else if (outcome.stopped && !outcome.filesLeft.length)
-			console.log("The service has stopped.");
+		else if (outcome.ok) console.log("The service has stopped.");
 		else {
-			if (!outcome.stopped)
+			if (outcome.failed.length)
 				console.error(
-					outcome.failed.length
-						? `The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`
-						: "The service has stopped, but stopping its environments failed; its log has why.",
+					`The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`,
+				);
+			else if (!outcome.filesLeft.length)
+				console.error(
+					"The service has stopped, but stopping its environments failed; its log has why.",
 				);
 			if (outcome.filesLeft.length)
 				console.error(

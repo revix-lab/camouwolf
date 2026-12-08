@@ -79,8 +79,9 @@ store root (~/Library/Application Support/camouwolf/)
      service locks a new file. A file left is logged with its path and error
      code;
   4. answer every stop request with what steps 2 and 3 came to,
-     `{stopped, failed, filesLeft}`: whether every environment stopped, the
-     ids of those that did not, the names of the files left;
+     `{ok, failed, filesLeft}`: `ok` when every environment stopped and
+     both files were removed, else the ids of the environments that did
+     not stop and the names of the files left;
   5. wait for the answers to be sent, or their clients to go, up to 2 s for
      all of them together: an answer queued behind an event stream on its
      connection would never be;
@@ -173,7 +174,7 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 | `POST /api/environments/:id/stop` | `stop` | 204 |
 | `GET /api/system-proxy` | `scutil --proxy` | `{proxies: [{scheme, host, port}]}`: the web and secure web proxies (both `http`) and SOCKS (`socks5`) that are on. Their passwords stay in the Keychain. |
 | `GET /api/events` | manager events | A `text/event-stream`, each event as `data: {type, id, state, exit?, warning?}`, plus a heartbeat comment every 15 s. Read it with `fetch()`, not `EventSource`, which cannot send the token header. |
-| `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to and the service's files are removed or not: `{stopped, failed: ids, filesLeft: names}`. The service then shuts down. |
+| `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to and the service's files are removed or not: `{ok, failed: ids, filesLeft: names}`. The service then shuts down. |
 
 An error is `{error: {code, message}}`:
 

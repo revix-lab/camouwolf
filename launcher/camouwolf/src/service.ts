@@ -45,11 +45,12 @@ export {
 export const LOCK_FILE = "service.lock";
 
 /**
- * What a stop came to: whether every environment stopped, the ids of those
- * known not to, and the service files that could not be removed.
+ * What a stop came to: `ok` when every environment stopped and both files
+ * were removed, else the ids of environments known not to have stopped and
+ * the names of the files left.
  */
 export interface StopOutcome {
-	stopped: boolean;
+	ok: boolean;
 	failed: string[];
 	filesLeft: string[];
 }
@@ -283,14 +284,14 @@ export async function startService(
 		draining ??= (async (): Promise<StopOutcome> => {
 			logger("service: stopping");
 			server.close();
-			const outcome: StopOutcome = { stopped: true, failed: [], filesLeft: [] };
+			const outcome: StopOutcome = { ok: true, failed: [], filesLeft: [] };
 			try {
 				await manager.stopAll();
 			} catch (error) {
 				logger(
 					`service: ${error instanceof EnvironmentError ? error.message : `stopping failed: ${errorClass(error)}`}`,
 				);
-				outcome.stopped = false;
+				outcome.ok = false;
 				if (error instanceof EnvironmentError) outcome.failed = error.ids;
 			}
 			// Unlinked while still held, so the next service locks a new file.
@@ -300,6 +301,7 @@ export async function startService(
 				} catch (error) {
 					const { code } = error as NodeJS.ErrnoException;
 					if (code === "ENOENT") continue;
+					outcome.ok = false;
 					outcome.filesLeft.push(path.basename(file));
 					logger(
 						`service: could not remove ${file}: ${code ?? errorClass(error)}`,
@@ -332,7 +334,7 @@ export async function startService(
 			server.closeAllConnections();
 			fsSync.closeSync(lock);
 			logger("service: stopped");
-			const code = outcome.stopped && !outcome.filesLeft.length ? 0 : 1;
+			const code = outcome.ok ? 0 : 1;
 			finish(code);
 			return code;
 		})();
