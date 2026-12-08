@@ -4,7 +4,7 @@ import {
 	type BrowserType,
 	chromium,
 } from "playwright-core";
-import type { ProxyConfig } from "../../core/src/ip.js";
+import { type ProxyConfig, ProxyHelper } from "../../core/src/ip.js";
 import { launchWithCrashpad } from "./crashpad.js";
 import { attach } from "./_humanize_playwright.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
@@ -213,6 +213,7 @@ export async function NewContext(
 		);
 	}
 	refuseContextOptions(contextOptions);
+	if (proxy) proxy = ProxyHelper.normalize(proxy);
 	const { identity, languages } = await contextIdentity(
 		launchOptionsOf(browser),
 		{

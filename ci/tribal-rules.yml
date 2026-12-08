@@ -178,3 +178,28 @@ rules:
     forbidden:
       paths: ["launcher/*/src/**/*.ts"]
       pattern: 'permissions\.(?:push|includes)\(["''`]geolocation["''`]\)|permissions\s*:\s*\[[^\]]*["''`]geolocation["''`]'
+
+  - id: no-proxy-means-direct
+    decision: Without a `proxy` option the browser runs with --no-proxy-server.
+    why: >-
+      Chromium would otherwise use the macOS system proxy, which the launcher's
+      geoip lookup does not, so the identity's place would describe a different
+      exit from the one websites see.
+    required:
+      paths: [launcher/camouwolf/src/utils.ts]
+      pattern: '^\s*if \(!hasValue\(browserProxy\)\) launchArgs\.push\("--no-proxy-server"\);'
+
+  - id: proxy-switches-belong-to-the-launcher
+    decision: >-
+      Only the launcher puts a proxy switch on the command line; callers and
+      tests use the `proxy` option.
+    why: >-
+      A switch chooses an exit the geoip lookup and the credential handling do
+      not know about.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts", "tests/**/*.ts"]
+      except:
+        - launcher/camouwolf/src/switches.ts
+        - launcher/camouwolf/src/utils.ts
+        - tests/native/network-exit.test.ts  # reads the running browser's
+      pattern: '--(?:no-proxy-server|proxy-(?:server|pac-url|auto-detect|bypass-list))'

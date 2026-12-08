@@ -47,6 +47,10 @@ describe("switches", () => {
 		["--window-position=0,0", "config"],
 		["--force-device-scale-factor=2", "screen"],
 		["--proxy-server=http://x", "proxy"],
+		["--no-proxy-server", "proxy"],
+		["--proxy-pac-url=http://x/p.pac", "proxy"],
+		["--proxy-auto-detect", "proxy"],
+		["--proxy-bypass-list=*.example", "bypass"],
 		["--headless=new", "headless"],
 		["--user-data-dir=/tmp/x", "persistent_context"],
 	])("refuses %s, naming the `%s` option", (arg, option) => {

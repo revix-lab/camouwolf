@@ -105,6 +105,10 @@ export const BEHAVIOR_CHANGING_SWITCHES: ReadonlySet<string> = new Set([
 	"--ignore-certificate-errors",
 ]);
 
+const PROXY_OPTION =
+	"The launcher owns the network exit: use the `proxy` option, which also sends the geoip " +
+	"lookup through the proxy. Without one the browser connects directly.";
+
 /**
  * Switches whose value would contradict the CAMOU_CONFIG identity, with the
  * option to use instead. Refused rather than dropped: a caller passing
@@ -130,8 +134,11 @@ export const CONFLICTING_SWITCHES: Readonly<Record<string, string>> = {
 	"--force-device-scale-factor":
 		"Setting the device scale factor here separates it from the identity's screen. " +
 		"Use the `screen` option.",
-	"--proxy-server":
-		"Use the `proxy` option, which also sends the geoip lookup through the proxy.",
+	"--proxy-server": PROXY_OPTION,
+	"--no-proxy-server": PROXY_OPTION,
+	"--proxy-pac-url": PROXY_OPTION,
+	"--proxy-auto-detect": PROXY_OPTION,
+	"--proxy-bypass-list": `${PROXY_OPTION} Hosts to leave out go in its \`bypass\` field.`,
 	"--headless":
 		"Use the `headless` option. The switch bypasses headless='virtual' and 'virtual-gpu'.",
 	"--user-data-dir": "Use `persistent_context=True` with `user_data_dir`.",

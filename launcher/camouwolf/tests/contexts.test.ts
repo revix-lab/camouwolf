@@ -579,6 +579,21 @@ describe("NewContext behind a proxy", () => {
 		}
 	});
 
+	it("reads the context's proxy scheme as a launch's", async () => {
+		const browser = await berlin();
+		await NewContext(browser as any, {
+			proxy: { server: "socks5h://203.0.113.5:1" },
+		});
+		expect(lookedUp).toEqual(["socks5://203.0.113.5:1"]);
+		expect(browser.calls[0][1].proxy.server).toBe("socks5://203.0.113.5:1");
+		await expect(
+			NewContext(browser as any, {
+				proxy: { server: "socks4://203.0.113.5:1" },
+			}),
+		).rejects.toThrow("http, https, socks5");
+		expect(browser.calls).toHaveLength(1);
+	});
+
 	it("throws when the exit lookup fails", async () => {
 		utils.utilsDeps.publicIp = (async () => {
 			throw new InvalidIP("Failed to get IP address");

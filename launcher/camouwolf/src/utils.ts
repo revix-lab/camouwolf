@@ -1585,8 +1585,11 @@ export interface LaunchOptions {
 	chromium_prefs?: Record<string, any>;
 	/** Camoufox's option; throws NotImplementedError. */
 	firefox_user_prefs?: Record<string, any>;
-	/** Proxy to use for the browser. A socks5:// proxy may carry a username
-	 * and password: the browser answers the proxy's RFC 1929 challenge with
+	/** Proxy to use for the browser: http, https or socks5 (socks5h is read as
+	 * socks5; names resolve at the proxy either way). host:port alone is http.
+	 * Without one the browser connects directly, never through the system
+	 * proxy; hosts to reach directly go in `bypass`.
+	 * A socks5:// proxy may carry a username and password: the browser answers the proxy's RFC 1929 challenge with
 	 * them. They travel in the config's environment variables, never on the
 	 * command line. */
 	proxy?: ProxyConfig;
@@ -2060,6 +2063,7 @@ async function buildLaunchOptions({
 	config = { ...config };
 	addons = [...(addons ?? [])];
 	args = [...(args ?? [])];
+	if (proxy) proxy = ProxyHelper.normalize(proxy);
 	const [browserProxy, socks5Credentials] = splitSocks5Credentials(proxy);
 	readCertificatePaths(config);
 
@@ -2219,8 +2223,12 @@ async function buildLaunchOptions({
 		}
 	}
 
+	// Without a proxy Chromium would take the macOS system proxy, which the geoip
+	// lookup does not: the identity would be placed at another exit than sites see.
+	if (!hasValue(browserProxy)) launchArgs.push("--no-proxy-server");
+
 	// The switches the audit refuses from a caller are the ones the launcher
-	// derives from the identity, so the window, the UI language and the
+	// derives itself, so the window, the UI language and the
 	// Accept-Language header cannot disagree with it.
 	// Chrome rounds the window through device pixels, so the switches carry the
 	// input it reads back as the claimed window.
