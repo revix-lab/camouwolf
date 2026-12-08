@@ -15,12 +15,12 @@ import {
 	publicIP,
 	publicIPv6,
 	validIPv4,
+	validIPv6,
 } from "../../core/src/ip.js";
 import { handleLocales } from "../../core/src/locales.js";
 import {
 	checkPassthrough,
 	IDENTITY_OPTIONS,
-	passthroughConflicts,
 	warnPassthrough,
 } from "../../core/src/passthrough.js";
 import { applyDefaults, loadDefaults } from "../../core/src/settings.js";
@@ -1130,20 +1130,27 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
  */
 
 /**
- * `options` with each one the caller left unset taken from the defaults file,
- * overlaid with the user's own. Beside a saved `identity`, an option that would
- * set what it fixes throws, and the defaults file sets none of them.
+ * The effective options: each one the caller left unset taken from the
+ * defaults file, overlaid with the user's own. Every entry resolves its
+ * caller's options through this, once. Beside a saved `identity`, an option
+ * that would set what it fixes throws, the defaults file sets none of them,
+ * and a humanize setting that is on takes the identity's seed.
  */
-export function launchDefaults<T extends Record<string, unknown>>(
-	options: T,
-): T {
+export function launchDefaults<T extends object>(options: T): T {
 	const defaults = loadDefaults(PRODUCT, DEFAULTS_FILE);
-	if (options.identity) {
-		refuseWithIdentity(options);
-		for (const name of [...IDENTITY_OPTIONS, "passthrough"])
-			delete defaults[name];
+	const identity: SavedIdentity | undefined = (options as Config).identity;
+	if (!identity) return applyDefaults(defaults, options as Config) as T;
+	refuseWithIdentity(options as LaunchOptions);
+	if (identity.version !== 1) {
+		throw new ValueError(
+			`Unknown saved identity version ${inspect(identity.version)}`,
+		);
 	}
-	return applyDefaults(defaults, options);
+	for (const name of [...IDENTITY_OPTIONS, "passthrough"])
+		delete defaults[name];
+	const resolved = applyDefaults(defaults, options as Config);
+	resolved.humanize = identityHumanize(resolved.humanize, identity);
+	return resolved as T;
 }
 
 /** The launch options a Camouwolf browser was launched with. */
@@ -1679,11 +1686,14 @@ export interface LaunchOptions {
 	 * accept it. Outside the digest, per launch: canvas:farblingToken,
 	 * webrtc:*, network:ipv4Only (PER_LAUNCH_KEYS).
 	 *
-	 * Behaviour options and `proxy` combine with it; os, locale, geoip,
-	 * fingerprint, fingerprint_preset, screen, window, webgl_config, cpu,
-	 * fonts, custom_fonts_only, canvas_noise, chrome_version, passthrough,
-	 * humanize.seed and identity keys in `config` throw ValueError. A
-	 * humanize setting that is on takes the identity's seed.
+	 * Behaviour options and `proxy` combine with it. Given at all (false
+	 * included), os, locale, geoip, fingerprint, fingerprint_preset, screen,
+	 * window, webgl_config, cpu, fonts, custom_fonts_only, canvas_noise and
+	 * chrome_version throw ValueError, as do passthrough, humanize.seed,
+	 * identity keys in `config`, and NewBrowser's from_options (the exit is
+	 * checked immediately before each launch). The defaults file sets none
+	 * of them beside an identity. A humanize setting that is on takes the
+	 * identity's seed.
 	 */
 	identity?: SavedIdentity;
 	/** Additional Playwright Chromium launch options. */
@@ -2085,7 +2095,8 @@ export async function launchOptions(
 	return buildLaunchOptions(launchDefaults(options));
 }
 
-async function buildLaunchOptions({
+/** launchOptions() for options launchDefaults() already resolved. */
+export async function buildLaunchOptions({
 	config,
 	os,
 	block_images,
@@ -2211,6 +2222,7 @@ async function buildLaunchOptions({
 			replayIdentity(identity, {
 				exit,
 				proxy: parsedProxy,
+				geoip_db,
 				block_webrtc,
 				fullVersion,
 				i_know_what_im_doing,
@@ -2405,6 +2417,7 @@ async function buildLaunchOptions({
 			inspect(maskedConfig(config), { depth: null, sorted: true }),
 		);
 	}
+	validateConfig(config);
 	// A passthrough launch keeps the host's fonts and timezone: only the
 	// behaviour keys go to the browser.
 	Object.assign(env, passthrough ? configEnvVars(config) : getEnvVars(config));
@@ -2465,6 +2478,8 @@ export interface SavedIdentity {
 	exit: { ip: string; checkedAt: string } & ExitPlace;
 	/** The `window` size given at creation, or null: the geometry repairs keep it. */
 	window: [number, number] | null;
+	/** The host display the screen was fitted to at creation, or null. */
+	display: { width: number; height: number } | null;
 	/** Config key -> SHA-256 of its value, as the launch generates it. */
 	configDigest: Record<string, string>;
 }
@@ -2508,10 +2523,10 @@ const IDENTITY_FREE_KEYS: ReadonlySet<string> = new Set([
 	"certificatePaths",
 ]);
 
-/** Throw naming every option that would set what a saved identity fixes. */
+/** Throw naming every option given that would set what a saved identity fixes, `false` included. */
 function refuseWithIdentity(options: LaunchOptions): void {
-	const conflicts: string[] = passthroughConflicts(options).filter(
-		(name) => name !== "config",
+	const conflicts: string[] = IDENTITY_OPTIONS.filter(
+		(name) => name !== "config" && options[name] != null,
 	);
 	if (options.passthrough) conflicts.push("passthrough");
 	if (isPlainObject(options.humanize) && options.humanize.seed != null)
@@ -2556,22 +2571,31 @@ function exitVerdict(
 		now.timezone !== identity.exit.timezone
 	)
 		return "moved";
-	return now.ip === identity.exit.ip ? "same" : "ip-changed";
+	return canonicalIp(now.ip) === canonicalIp(identity.exit.ip)
+		? "same"
+		: "ip-changed";
+}
+
+/** One spelling per address: an IPv6 address compressed and lowercase. */
+function canonicalIp(ip: string): string {
+	return validIPv6(ip) ? String(URL.parse(`http://[${ip}]/`)?.hostname) : ip;
 }
 
 /**
  * Where `identity`'s exit is now, through `proxy` (or direct), against where it
  * was at creation: `same`, `ip-changed` (same country and timezone), or
  * `moved`. Looks the exit up afresh; a lookup or GeoIP failure throws.
+ * `proxy` and `geoip_db` left unset come from the defaults file, as a launch's do.
  */
 export async function checkExit(
 	identity: SavedIdentity,
 	proxy?: ProxyConfig | null,
 	geoip_db?: string,
 ): Promise<ExitCheck> {
+	const resolved = launchDefaults({ proxy, geoip_db });
 	const { ip, country, timezone } = await exitNow(
-		proxy == null ? undefined : parseProxy(proxy),
-		geoip_db,
+		resolved.proxy == null ? undefined : parseProxy(resolved.proxy),
+		resolved.geoip_db ?? undefined,
 	);
 	return {
 		ip,
@@ -2587,11 +2611,6 @@ async function identityExit(
 	proxy: ParsedProxy | undefined,
 	geoip_db: string | undefined,
 ): Promise<Exit> {
-	if (identity.version !== 1) {
-		throw new ValueError(
-			`Unknown saved identity version ${inspect(identity.version)}`,
-		);
-	}
 	const exit = await exitNow(proxy, geoip_db);
 	const verdict = exitVerdict(identity, exit);
 	if (verdict === "moved") {
@@ -2615,18 +2634,20 @@ async function replayIdentity(
 	{
 		exit,
 		proxy,
+		geoip_db,
 		block_webrtc,
 		fullVersion,
 		i_know_what_im_doing,
 	}: {
 		exit?: Exit;
 		proxy?: ParsedProxy;
+		geoip_db?: string;
 		block_webrtc?: boolean | null;
 		fullVersion: string;
 		i_know_what_im_doing?: boolean;
 	},
 ): Promise<{ config: Config; languages: string[] | null }> {
-	const { timezone, geolocation } = identity;
+	const { timezone, geolocation, display } = identity;
 	const config: Config = {};
 	const { languages } = await drawIdentity(config, {
 		os: identity.os,
@@ -2643,22 +2664,42 @@ async function replayIdentity(
 		},
 		exit,
 		proxy,
+		geoip_db,
 		block_webrtc,
 		fullVersion,
 		i_know_what_im_doing,
+		displayBound: display
+			? new Screen({ maxWidth: display.width, maxHeight: display.height })
+			: null,
 	});
 	return { config, languages };
 }
 
-/** Config key -> SHA-256 of its value, for every key but the per-launch ones. */
-export function configDigest(config: Config): Record<string, string> {
+/** `value` with object keys sorted at every depth; arrays keep their order. */
+function canonical(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(canonical);
+	if (!isPlainObject(value)) return value;
+	return Object.fromEntries(
+		Object.keys(value)
+			.sort()
+			.map((key) => [key, canonical(value[key])]),
+	);
+}
+
+/**
+ * A replayed config's digest: key -> SHA-256 of its canonical value, for every
+ * key but the per-launch ones. Only replayIdentity's output is digested.
+ */
+function replayDigest(config: Config): Record<string, string> {
 	return Object.fromEntries(
 		Object.keys(config)
 			.filter((key) => !PER_LAUNCH_KEYS.includes(key))
 			.sort()
 			.map((key) => [
 				key,
-				createHash("sha256").update(configJson(config[key])).digest("hex"),
+				createHash("sha256")
+					.update(configJson(canonical(config[key])))
+					.digest("hex"),
 			]),
 	);
 }
@@ -2674,7 +2715,7 @@ async function checkDrift(
 	fullVersion: string,
 	replay: (fullVersion: string) => Promise<{ config: Config }>,
 ): Promise<void> {
-	const digest = configDigest(config);
+	const digest = replayDigest(config);
 	const saved = identity.configDigest ?? {};
 	const changed = [...new Set([...Object.keys(digest), ...Object.keys(saved)])]
 		.filter((key) => digest[key] !== saved[key])
@@ -2686,7 +2727,7 @@ async function checkDrift(
 		.join(".");
 	const { config: other } = await replay(otherVersion);
 	const isVersionKey = (key: string) =>
-		configJson(other[key]) !== configJson(config[key]);
+		configJson(canonical(other[key])) !== configJson(canonical(config[key]));
 	const drifted = changed.filter((key) => !isVersionKey(key));
 	if (drifted.length) throw new IdentityDrift(drifted, digest);
 	const keys = changed.join(", ");
@@ -2701,19 +2742,24 @@ async function checkDrift(
  * as `geoip: true` places a launch: its timezone, position and languages.
  * The fingerprint is drawn as a launch draws it, for the browser at
  * `executable_path` (or CAMOUWOLF_EXECUTABLE_PATH), on this host's display and
- * GPU. A failed exit or GeoIP lookup throws before anything is drawn.
+ * GPU. Options left unset come from the defaults file, as a launch's do. A
+ * failed exit or GeoIP lookup throws before anything is drawn.
  */
-export async function createIdentity({
-	proxy,
-	os,
-	screen,
-	window,
-	webgl_config,
-	cpu,
-	locale,
-	geoip_db,
-	executable_path,
-}: CreateIdentityOptions = {}): Promise<SavedIdentity> {
+export async function createIdentity(
+	options: CreateIdentityOptions = {},
+): Promise<SavedIdentity> {
+	const {
+		proxy,
+		os,
+		screen,
+		window,
+		webgl_config,
+		cpu,
+		locale,
+		geoip_db: db,
+		executable_path,
+	} = launchDefaults(options);
+	const geoip_db = db ?? undefined;
 	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
 	const osOption = drawOs(os, cpu, webgl_config);
 	const environ = utilsDeps.environ();
@@ -2723,39 +2769,44 @@ export async function createIdentity({
 	const fullVersion = resolveVersion(browserBinary);
 	const exit = await exitNow(parsedProxy, geoip_db);
 	const display = utilsDeps.largestDisplay();
-	const drawn: Config = {};
-	const { languages, targetOs, fingerprint } = await drawIdentity(drawn, {
-		os: osOption,
-		webgl_config,
-		cpu,
-		exit,
-		proxy: parsedProxy,
-		locale,
-		screen: screen ? toScreen(screen) : null,
-		window,
-		fullVersion,
-		displayBound: display
-			? new Screen({ maxWidth: display.width, maxHeight: display.height })
-			: null,
-		hostCanvas: () =>
-			utilsDeps.hostGpu(
-				browserBinary,
-				true,
-				rememberInheritedCrashpad({ ...environ }),
-			),
-	});
-	const geolocation = geolocationOf(drawn);
+	const { languages, targetOs, fingerprint } = await drawIdentity(
+		{},
+		{
+			os: osOption,
+			webgl_config,
+			cpu,
+			exit,
+			proxy: parsedProxy,
+			geoip_db,
+			locale,
+			screen: screen ? toScreen(screen) : null,
+			window,
+			fullVersion,
+			displayBound: display
+				? new Screen({ maxWidth: display.width, maxHeight: display.height })
+				: null,
+			hostCanvas: () =>
+				utilsDeps.hostGpu(
+					browserBinary,
+					true,
+					rememberInheritedCrashpad({ ...environ }),
+				),
+		},
+	);
+	const geolocation = geolocationOf(exit.geo);
 	if (!fingerprint || !languages?.length || !geolocation) {
 		throw new ValueError(
 			"The identity was drawn without a fingerprint, languages or position",
 		);
 	}
+	// Everything the replay needs is saved, the display bound included, so
+	// creation's own config is the replay's.
 	const identity: SavedIdentity = {
 		version: 1,
 		os: OS_NAMES[targetOs] as OsName,
 		fingerprint,
 		locale: languages,
-		timezone: drawn.timezone,
+		timezone: exit.timezone,
 		geolocation,
 		humanizeSeed: randomBytes(4).readUInt32BE(),
 		exit: {
@@ -2765,15 +2816,16 @@ export async function createIdentity({
 			checkedAt: new Date().toISOString(),
 		},
 		window: window ?? null,
+		display: display && { width: display.width, height: display.height },
 		configDigest: {},
 	};
-	// The digest is the launch's own replay, so the first launch matches it.
 	const { config } = await replayIdentity(identity, {
 		exit,
 		proxy: parsedProxy,
+		geoip_db,
 		fullVersion,
 	});
-	identity.configDigest = configDigest(config);
+	identity.configDigest = replayDigest(config);
 	return identity;
 }
 
