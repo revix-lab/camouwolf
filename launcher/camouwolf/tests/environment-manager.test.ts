@@ -7,8 +7,8 @@ import type { BrowserContext } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Geolocation, Locale } from "../../core/src/locales.js";
 import {
-	EnvironmentManager,
 	type EnvironmentEvent,
+	EnvironmentManager,
 	type LaunchEnvironment,
 } from "../src/environment-manager.js";
 import type { Environment } from "../src/environment-store.js";
