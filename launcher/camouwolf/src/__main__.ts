@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline/promises";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { ensureModel } from "fpgen-js";
 import {
 	allowGeoip,
@@ -132,6 +132,87 @@ program
 		} finally {
 			await browser.close();
 		}
+	});
+
+/** `--root` and `--log`, so a store other than the default can be served. */
+function serviceCommand(parent: Command, name: string): Command {
+	return parent
+		.command(name)
+		.option("--root <dir>", "The environment store's directory")
+		.option("--log <file>", "The service's log file");
+}
+
+async function serviceModule() {
+	return import("./service-cli.js");
+}
+
+serviceCommand(program, "ui")
+	.description("Open the environment manager, starting its service if needed")
+	.action(async ({ root, log }) => {
+		const { openUi } = await serviceModule();
+		const port = await openUi({ root, logFile: log });
+		console.log(`Opened the environment manager on port ${port}.`);
+	});
+
+const service = program
+	.command("service")
+	.description("The background service that runs saved environments");
+
+serviceCommand(service, "start")
+	.description("Start the service in the background")
+	.action(async ({ root, log }) => {
+		const { ensureService } = await serviceModule();
+		const { port } = await ensureService({ root, logFile: log });
+		console.log(`The service is running on port ${port}.`);
+	});
+
+serviceCommand(service, "stop")
+	.description("Stop every environment, then the service")
+	.action(async ({ root }) => {
+		const { stopService } = await serviceModule();
+		const outcome = await stopService({ root });
+		if (!outcome) console.log("The service is not running.");
+		else if (outcome.ok) console.log("The service has stopped.");
+		else {
+			if (outcome.failed.length)
+				console.error(
+					`The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`,
+				);
+			else if (!outcome.filesLeft.length)
+				console.error(
+					"The service has stopped, but stopping its environments failed; its log has why.",
+				);
+			if (outcome.filesLeft.length)
+				console.error(
+					`The service could not remove ${outcome.filesLeft.join(" and ")}; its log has why.`,
+				);
+			process.exitCode = 1;
+		}
+	});
+
+serviceCommand(service, "status")
+	.description("Whether the service runs, its port and running environments")
+	.action(async ({ root }) => {
+		const { serviceStatus } = await serviceModule();
+		const status = await serviceStatus(root);
+		console.log(
+			status.state === "running"
+				? `Running on port ${status.service.port} (pid ${status.health.pid}), ${status.health.environments} environment(s) running.`
+				: status.state === "unresponsive"
+					? `A service holds the lock but does not answer${status.pid ? ` (pid ${status.pid})` : ""}: it is stopping, or stuck.`
+					: "The service is not running.",
+		);
+	});
+
+serviceCommand(service, "run")
+	.description("Run the service in this process")
+	// Set by the client that starts the service, which holds its IPC channel.
+	.addOption(new Option("--client").hideHelp())
+	.action(async ({ root, log, client }) => {
+		const { DEFAULT_LOG, runService } = await serviceModule();
+		process.exit(
+			await runService({ root, logFile: log ?? DEFAULT_LOG, client }),
+		);
 	});
 
 program.command("mcp").description("Serve browser tools over MCP stdio");

@@ -143,12 +143,23 @@ export function keepProxyPassword(
 		: next;
 }
 
-/** `proxy` as it may be shown: without its password. */
+/**
+ * `proxy`'s own fields and nothing else, so a key a caller added is neither
+ * saved nor shown.
+ */
+export function proxyFields(proxy: ProxyConfig): ProxyConfig {
+	const fields: ProxyConfig = { server: proxy.server };
+	for (const key of ["username", "password", "bypass"] as const)
+		if (proxy[key] !== undefined) fields[key] = proxy[key];
+	return fields;
+}
+
+/** `proxy` as it may be shown: its own fields without the password. */
 export function shownProxy(
 	proxy: ProxyConfig | false,
 ): Omit<ProxyConfig, "password"> | false {
 	if (!proxy) return false;
-	const { password: _password, ...shown } = proxy;
+	const { password: _password, ...shown } = proxyFields(proxy);
 	return shown;
 }
 

@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { InvalidProxy, ValueError } from "../src/exceptions.js";
-import { parseProxy, type ProxyConfig, proxyServer } from "../src/ip.js";
+import {
+	type ProxyConfig,
+	parseProxy,
+	proxyServer,
+	shownProxy,
+} from "../src/ip.js";
 import { expectCredentialFree } from "./proxy-errors.js";
 
 it.each([
@@ -146,4 +151,20 @@ it.each([
 			...credentials,
 		}),
 	).toThrow(ValueError);
+});
+
+it("shows only the supported proxy fields that do not hold passwords", () => {
+	const proxy = {
+		server: "http://fixture.invalid",
+		username: "fixture-user",
+		password: "fixture-password",
+		bypass: "localhost",
+		extra: "ignored fixture value",
+	};
+	expect(shownProxy(proxy)).toEqual({
+		server: proxy.server,
+		username: proxy.username,
+		bypass: proxy.bypass,
+	});
+	expect(shownProxy(false)).toBe(false);
 });

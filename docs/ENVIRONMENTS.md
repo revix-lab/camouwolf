@@ -2,8 +2,9 @@
 
 An environment is a saved identity (`createIdentity`) with its proxy, a name
 and a memo, and a browser profile of its own. `EnvironmentManager`
-(`launcher/camouwolf/src/environment-manager.ts`) is the one writer; the UI and
-service call it and nothing else.
+(`launcher/camouwolf/src/environment-manager.ts`) is the one writer; the
+service ([SERVICE.md](SERVICE.md)) and the page through it call it and nothing
+else.
 
 ## On disk
 

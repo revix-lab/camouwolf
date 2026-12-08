@@ -9,6 +9,7 @@ import {
 	keepProxyPassword,
 	type ProxyConfig,
 	parseProxy,
+	proxyFields,
 	shownProxy,
 } from "../../core/src/ip.js";
 import {
@@ -69,6 +70,8 @@ export class EnvironmentError extends Error {
 	constructor(
 		message: string,
 		readonly code: "state" | "moved" | "in-use" | "invalid" | "failed",
+		/** For stopAll: the environments that did not stop. */
+		readonly ids: string[] = [],
 	) {
 		super(message);
 	}
@@ -140,17 +143,27 @@ export class EnvironmentManager extends EventEmitter {
 		return this.lifecycles.get(id)?.state ?? "stopped";
 	}
 
-	async list(): Promise<{
+	/** How many environments are running, from memory: the store is not read. */
+	runningCount(): number {
+		return [...this.lifecycles.values()].filter(
+			({ state }) => state === "running",
+		).length;
+	}
+
+	/** Accepted and tracked as any other: its first run recovers the store. */
+	list(): Promise<{
 		environments: EnvironmentSummary[];
 		unreadable: UnreadableEnvironment[];
 	}> {
-		const { environments, unreadable } = await this.store.list();
-		return {
-			environments: environments.map((environment) =>
-				this.summary(environment),
-			),
-			unreadable,
-		};
+		return this.accept(async () => {
+			const { environments, unreadable } = await this.store.list();
+			return {
+				environments: environments.map((environment) =>
+					this.summary(environment),
+				),
+				unreadable,
+			};
+		});
 	}
 
 	/** Draw an identity at `proxy`'s exit (`false`: direct) and save it. */
@@ -317,6 +330,7 @@ export class EnvironmentManager extends EventEmitter {
 			throw new EnvironmentError(
 				`Environments ${failed.join(", ")} did not stop.`,
 				"failed",
+				failed,
 			);
 	}
 
@@ -627,7 +641,7 @@ function acceptedProxy(
 			"invalid",
 		);
 	try {
-		const proxy = keepProxyPassword(given as ProxyConfig, stored);
+		const proxy = proxyFields(keepProxyPassword(given as ProxyConfig, stored));
 		parseProxy(proxy);
 		return proxy;
 	} catch (error) {
@@ -696,7 +710,7 @@ const ERROR_CLASSES = new Set([
 	"UnsupportedOSSpoof",
 ]);
 
-function errorClass(error: unknown): string {
+export function errorClass(error: unknown): string {
 	const name = (error as Error)?.name;
 	return typeof name === "string" && ERROR_CLASSES.has(name) ? name : "Error";
 }

@@ -1025,3 +1025,49 @@ it("never prints a proxy password injected as a lower-layer error name", async (
 		inspect([error, events, logger.mock.calls], { depth: 6 }),
 	).not.toContain(proxy.password);
 });
+
+it("stores only the supported proxy fields and lists them without the password", async () => {
+	const proxy = {
+		server: "http://fixture.invalid",
+		username: "fixture-user",
+		password: "fixture-pass",
+		bypass: "localhost",
+	};
+	const summary = await quietly(() =>
+		manager.create({
+			name: "Proxy fields",
+			proxy: { ...proxy, extra: "fixture-internal" } as typeof proxy,
+		}),
+	);
+	const { password: _password, ...shown } = proxy;
+	expect.soft((await fixture.store.read(summary.id)).proxy).toEqual(proxy);
+	expect(summary.proxy).toEqual(shown);
+	expect((await manager.list()).environments[0].proxy).toEqual(shown);
+});
+
+it("waits for a list accepted before stopAll and refuses the next list", async () => {
+	const reading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<{ environments: []; unreadable: [] }>();
+	const list = vi.spyOn(fixture.store, "list").mockImplementationOnce(() => {
+		reading.resolve();
+		return release.promise;
+	});
+	const inFlight = manager.list();
+	await reading.promise;
+	let drained = false;
+	const stop = manager.stopAll().then(() => {
+		drained = true;
+	});
+	try {
+		await expect(manager.list()).rejects.toMatchObject({
+			code: "state",
+			message: "The manager is shutting down.",
+		});
+		expect(list).toHaveBeenCalledOnce();
+		expect(drained).toBe(false);
+	} finally {
+		release.resolve({ environments: [], unreadable: [] });
+		await inFlight;
+		await stop;
+	}
+});
