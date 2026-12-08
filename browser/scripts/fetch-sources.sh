@@ -30,7 +30,7 @@ fail=0
 # tag's DEPS pins.
 deps_revision() {
   curl -sS --retry 6 --retry-max-time 300 "$BASE/DEPS?format=TEXT" | base64 -d \
-    | grep -oP "(?<='$1': ')[0-9a-f]{40}" || { echo "!! DEPS pins no $1" >&2; exit 1; }
+    | sed -nE "s/.*'$1': '([0-9a-f]{40})'.*/\1/p" | grep . || { echo "!! DEPS pins no $1" >&2; exit 1; }
 }
 grep -q '^v8/' "$FILELIST" && : "${CAMOUWOLF_V8_BASE:=https://chromium.googlesource.com/v8/v8/+/$(deps_revision v8_revision)}"
 grep -q '^third_party/skia/' "$FILELIST" && : "${CAMOUWOLF_SKIA_BASE:=https://skia.googlesource.com/skia/+/$(deps_revision skia_revision)}"

@@ -38,7 +38,8 @@ install_if_changed() {
   if [ -f "$2" ] && cmp -s "$1" "$2"; then
     return 0
   fi
-  install -Dm644 "$1" "$2"
+  mkdir -p "$(dirname "$2")"
+  install -m 644 "$1" "$2"
 }
 install_if_changed "$REPO/browser/additions/camouwolfcfg/camouwolf_config.h" "$SRC/base/camouwolf_config.h"
 install_if_changed "$REPO/browser/additions/camouwolfcfg/camouwolf_config.cc" "$SRC/base/camouwolf_config.cc"
@@ -126,7 +127,7 @@ date -u +"%Y-%m-%dT%H:%M:%SZ ${version} ${release}" > "$STAMP"
 # The files this series patched, so the next incremental run reverts a file
 # whose patch has since left the series, not only the ones still in it.
 grep -v '^#' "$REPO/browser/patches/series" | grep -v '^$' | sed "s|^|$REPO/browser/patches/|" \
-  | xargs grep -hoP '(?<=^diff --git a/)\S+' | sort -u > "$SRC/.camouwolf-patched-files"
+  | xargs sed -nE 's#^diff --git a/([^ ]+) .*#\1#p' | sort -u > "$SRC/.camouwolf-patched-files"
 grep -v '^#' "$REPO/browser/patches/series" | grep -v '^$' | sed "s|^|$REPO/browser/patches/|" \
   | xargs awk '/^diff --git a\//{f=substr($3,3)} /^new file mode/{print f}' | sort -u > "$SRC/.camouwolf-created-files"
 echo "==> $applied patches applied"
