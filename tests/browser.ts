@@ -79,9 +79,9 @@ export class BrowserRun {
 		const options = await withIdentitySeed(seed, () =>
 			launchOptions(this.options(input)),
 		);
-		const browser = await Camouwolf({
-			from_options: options,
-		});
+		const browser = await Camouwolf(
+			input.identity ? this.options(input) : { from_options: options },
+		);
 		this.running.add(browser);
 		return {
 			browser,

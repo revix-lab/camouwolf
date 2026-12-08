@@ -576,6 +576,30 @@ it("rejects a saved identity alongside precomputed launch options", async () => 
 	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
 });
 
+it("rejects reuse and shallow copies of prepared identity launch options", async () => {
+	const identity = await create({ proxy });
+	const prepared = await quietly(() =>
+		launch(identity, { proxy, env: { BREAKPAD_DUMP_LOCATION: tmpdir() } }),
+	);
+	vi.spyOn(deps, "freshPublicIp").mockRejectedValue(
+		new InvalidIP("fixture exit is unavailable"),
+	);
+	const { launch: launchStub, type } = stubBrowserType();
+	for (const [attempt, from_options] of [
+		prepared,
+		prepared,
+		{ ...prepared },
+	].entries()) {
+		const { error } = await warnings.recordWarnings(() =>
+			NewBrowser(type, { from_options }),
+		);
+		expect.soft(error, `attempt ${attempt + 1}`).toBeInstanceOf(ValueError);
+		if (error instanceof ValueError)
+			expect.soft(error.message).toMatch(/\bpass\b.*\bidentity\b/i);
+	}
+	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+});
+
 it("uses the user's proxy and GeoIP defaults to create and check an identity", async () => {
 	const geoip_db = "fixture-default.mmdb";
 	vi.spyOn(deps, "environ").mockReturnValue({
