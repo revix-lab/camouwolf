@@ -4,23 +4,24 @@ import {
 	type BrowserType,
 	chromium,
 } from "playwright-core";
-import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
-import { launchWithCrashpad } from "./crashpad.js";
+import { type ProxyConfig, parseProxy } from "../../core/src/ip.js";
 import { attach } from "./_humanize_playwright.js";
-import { oneLaunch } from "./host-facts.js";
+import { attachLaunchedBrowser } from "./browser-process.js";
+import { launchWithCrashpad } from "./crashpad.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import { NotImplementedError, ValueError } from "./exceptions.js";
+import { oneLaunch } from "./host-facts.js";
 import { normalize } from "./humanize.js";
 import {
 	attachContextDefaults,
 	attachIdentityLaunch,
+	buildLaunchOptions,
 	type ContextIdentityOptions,
 	contextIdentity,
 	createdContextId,
-	buildLaunchOptions,
 	type GeolocationOption,
-	launchConfig,
 	type LaunchOptions,
+	launchConfig,
 	launchDefaults,
 	launchOptionsOf,
 	launchOs,
@@ -136,7 +137,13 @@ async function launchWith(
 			userDataDir,
 		);
 		attachDriverDefaults(context);
-		return context;
+		if (!userDataDir) return context;
+		try {
+			return await attachLaunchedBrowser(context, userDataDir);
+		} catch (error) {
+			await context.close();
+			throw error;
+		}
 	}
 	if (userDataDir !== undefined) {
 		// Playwright-Python refuses the keyword; playwright-core would ignore

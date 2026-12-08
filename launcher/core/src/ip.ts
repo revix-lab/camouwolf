@@ -122,32 +122,24 @@ export function proxyServer({ scheme, host, port }: ParsedProxy): string {
 }
 
 /**
- * `text` with `proxy`'s endpoint and account replaced, raw and URL-encoded,
- * for an error that may quote them, as a launch error quotes the browser's argv.
+ * `next`, with `previous`'s password when `next` gives none and names the same
+ * proxy account: scheme, host, port and username. Another account never gets
+ * the saved password.
  */
-export function redactProxy(text: string, proxy: ProxyConfig | false): string {
-	if (!proxy) return text;
-	const { host, port, username, password } = parseProxy(proxy);
-	return [
-		proxy.server,
-		`${host}:${port}`,
-		host,
-		host.replace(/^\[|\]$/g, ""),
-		username,
-		password,
-	]
-		.flatMap((secret) => (secret ? [secret, encodeURIComponent(secret)] : []))
-		.sort((a, b) => b.length - a.length)
-		.reduce((out, secret) => out.replaceAll(secret, "<proxy>"), text);
-}
-
-/** `next`, with `previous`'s password when `next` gives none. */
 export function keepProxyPassword(
 	next: ProxyConfig,
 	previous: ProxyConfig | false,
 ): ProxyConfig {
-	return next.password === undefined && previous && previous.password
-		? { ...next, password: previous.password }
+	if (next.password !== undefined || !previous || !previous.password)
+		return next;
+	const merged = { ...next, password: previous.password };
+	const a = parseProxy(merged);
+	const b = parseProxy(previous);
+	return a.scheme === b.scheme &&
+		a.host === b.host &&
+		a.port === b.port &&
+		a.username === b.username
+		? merged
 		: next;
 }
 

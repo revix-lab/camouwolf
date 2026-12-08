@@ -26,9 +26,15 @@ service call it and nothing else.
 | `proxy` | A proxy with its password, or `false` for direct. `null` is refused: the defaults file fills an unset proxy, and `false` is the value it cannot override. |
 | `identity` | The `SavedIdentity`. |
 
-- **Permissions.** A file or directory from `environments/` down that others
-  can read is refused on read, naming it and the `chmod` that fixes it. The root
-  is not checked, because it also holds the defaults file.
+- **Permissions.** On read, `environments/`, the environment's directory, its
+  `environment.json` and its `user-data/` are refused when others can read
+  them, naming the path and the `chmod` that fixes it. The root is not checked:
+  it also holds the defaults file.
+- **Profile.** `user-data/` is made at creation and must stay a real directory.
+  A missing one, or a link (to another environment's profile, say), makes the
+  environment unreadable; it is never made again empty.
+- **Create.** A new environment is built in a hidden `.new-<id>` directory and
+  renamed into place, so a failed creation leaves no environment.
 - **Writes.** The file is written only by `writeAtomic`: a new 0600 file
   beside it, synced, renamed over it, and the directory synced
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
@@ -48,17 +54,26 @@ stopped -> starting -> running -> stopping -> stopped
 ```
 
 States live in memory: every environment is `stopped` when a manager starts.
-Each environment has one queue, so launch, stop, check, update and delete run
-one at a time. Two launches of the same environment give one browser.
+Each environment has one record, its state and its queue, dropped when idle and
+stopped. An operation's state check runs when it is accepted, and a launch is
+`starting` from that moment, so a second launch is refused and there is one
+browser. Accepted operations run one at a time, in order.
 
-| Operation | Allowed when | |
+| Operation | Accepted when | |
 |---|---|---|
-| `launch` | any | Running already: returned as it is. A live browser holding the profile's `SingletonLock`: refused (`in-use`). |
-| `stop` | any | Closes gracefully, then SIGKILLs every process left on the profile. |
+| `launch` | stopped, and the manager not shutting down | A Camouwolf browser on this host holding the profile's `SingletonLock` refuses it (`in-use`); a stale lock does not. |
+| `stop` | any | Closes gracefully, then SIGKILLs the browser's process group. A group that did not end leaves it `stopping`, and stop can be run again. |
+| `stopAll` | any | For shutting down: stops every environment with work queued or running, then refuses launches. |
 | `update` name, memo | any | |
-| `update` proxy | stopped | An absent password keeps the saved one. The new exit is checked first; `moved` is refused. |
+| `update` proxy | stopped | A missing password keeps the saved one only for the same scheme, host, port and username. The new exit is checked first; `moved` is refused. |
 | `check` | any | `checkExit` through the environment's proxy. |
-| `delete` | stopped | |
+| `delete` | stopped | Refused (`in-use`) while a browser holds the profile. |
+
+**Processes.** The browser is the manager process's child: it is the pid in
+the profile's `SingletonLock`, and it leads a process group holding its helpers.
+The launch fails when that does not hold. Stop kills that group and nothing
+else. The Crashpad handlers double-fork out of the group and exit once the
+browser is gone; the native tests prove none outlives a stop.
 
 **Launch outcomes:**
 
@@ -76,9 +91,10 @@ one at a time. Two launches of the same environment give one browser.
 state, exit?, warning?}`.
 
 **Secrets.** No event, error or log line carries the proxy endpoint, username
-or password. A launch error quotes the browser's argv, so it is passed on with
-them replaced.
+or password. Behind a proxy, a failure from below is reported with a fixed
+message and the error's class only, since a launch error quotes the browser's
+argv. The launcher's debug output masks the proxy endpoint too.
 
 **Ending the manager's process.** When the process that owns the manager ends,
 even by SIGKILL, the browser, its helpers and its Crashpad handlers end with
-it, within a second (`tests/native/environments.test.ts`).
+it; `tests/native/environments.test.ts` checks it within a bound.

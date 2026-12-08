@@ -175,7 +175,7 @@ describe("proxy schemes", () => {
 			"http://proxy.example:80": { username: "", password: "fixture-password" },
 		});
 		expect(utils.maskedConfig(config)["proxy:credentials"]).toEqual({
-			"http://proxy.example:80": { username: "***", password: "***" },
+			"proxy 1": { username: "***", password: "***" },
 		});
 	});
 

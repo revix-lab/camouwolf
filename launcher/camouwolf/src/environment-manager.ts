@@ -3,33 +3,35 @@
  * and delete, one at a time per environment. A state lives in memory only, so
  * every environment is stopped when a manager starts.
  */
-import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
-import { promisify } from "node:util";
 import type { BrowserContext } from "playwright-core";
 import {
 	keepProxyPassword,
 	type ProxyConfig,
 	parseProxy,
-	redactProxy,
 	shownProxy,
 } from "../../core/src/ip.js";
+import {
+	browserPidOf,
+	endProcessGroup,
+	profileHolder,
+} from "./browser-process.js";
 import {
 	type Environment,
 	EnvironmentStore,
 	type UnreadableEnvironment,
 } from "./environment-store.js";
-import { ExitMoved, IdentityDrift } from "./exceptions.js";
+import { ExitMoved, IdentityDrift, InvalidProxy } from "./exceptions.js";
 import { Camouwolf, type NewBrowserOptions } from "./sync_api.js";
 import {
 	type CreateIdentityOptions,
+	canonicalIp,
 	checkExit,
 	createIdentity,
 	type IdentityLaunch,
 	identityLaunchOf,
 } from "./utils.js";
+import { isPlainObject } from "./values.js";
 
 export type EnvironmentState = "stopped" | "starting" | "running" | "stopping";
 
@@ -51,13 +53,14 @@ export interface EnvironmentSummary
 }
 
 export type LaunchResult =
-	| { state: "running"; exit: IdentityLaunch["exit"] }
+	| { state: EnvironmentState; exit: IdentityLaunch["exit"] }
 	| { needsConfirm: string[] };
 
 /**
- * `state`: the environment is not in a state that allows it. `moved`: its
- * exit left its region. `in-use`: another browser holds its profile.
- * `failed`: anything else, its message cleared of proxy data.
+ * `state`: the environment's state does not allow it. `moved`: its exit left
+ * its region. `in-use`: a browser this manager did not launch holds its
+ * profile. `invalid`: the proxy given is not one. `failed`: anything else;
+ * behind a proxy, the message is fixed and names only the error's class.
  */
 export class EnvironmentError extends Error {
 	name = "EnvironmentError";
@@ -76,23 +79,38 @@ export type LaunchEnvironment = (
 export interface EnvironmentManagerOptions {
 	store?: EnvironmentStore;
 	launch?: LaunchEnvironment;
-	/** Gets state changes and errors, never proxy data. */
+	/** Gets state changes, never proxy data. */
 	logger?: (line: string) => void;
 	/** How long stop() waits for a graceful close before ending the processes. */
 	closeTimeoutMs?: number;
 }
 
-const execFileAsync = promisify(execFile);
+interface Browser {
+	context: BrowserContext;
+	/** Leads the process group of the browser and its helpers. */
+	pid: number;
+	exit: IdentityLaunch["exit"];
+	closed: boolean;
+}
+
+/**
+ * One environment's lifecycle: its state, set when an operation is accepted,
+ * and its queue. Dropped once idle and stopped.
+ */
+interface Lifecycle {
+	state: EnvironmentState;
+	tail: Promise<unknown>;
+	pending: number;
+	browser?: Browser;
+}
 
 export class EnvironmentManager extends EventEmitter {
 	readonly store: EnvironmentStore;
 	private readonly launchEnvironment: LaunchEnvironment;
 	private readonly logger: (line: string) => void;
 	private readonly closeTimeoutMs: number;
-	private readonly states = new Map<string, EnvironmentState>();
-	private readonly contexts = new Map<string, BrowserContext>();
-	private readonly exits = new Map<string, IdentityLaunch["exit"]>();
-	private readonly queues = new Map<string, Promise<unknown>>();
+	private readonly lifecycles = new Map<string, Lifecycle>();
+	private closing = false;
 
 	constructor({
 		store = new EnvironmentStore(),
@@ -108,7 +126,7 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	state(id: string): EnvironmentState {
-		return this.states.get(id) ?? "stopped";
+		return this.lifecycles.get(id)?.state ?? "stopped";
 	}
 
 	async list(): Promise<{
@@ -128,14 +146,14 @@ export class EnvironmentManager extends EventEmitter {
 	async create({
 		name,
 		memo = "",
-		proxy,
+		proxy: given,
 		...identityOptions
 	}: { name: string; memo?: string; proxy: ProxyConfig | false } & Omit<
 		CreateIdentityOptions,
 		"proxy"
 	>): Promise<EnvironmentSummary> {
-		checkProxyOption(proxy);
-		const identity = await redacting(proxy, () =>
+		const proxy = acceptedProxy(given, false);
+		const identity = await guarded(proxy, "Could not create the identity", () =>
 			createIdentity({ ...identityOptions, proxy }),
 		);
 		const environment = await this.store.create({
@@ -148,24 +166,24 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/**
-	 * Change the name or memo at any time, and the proxy only when stopped: an
-	 * absent password keeps the saved one, `false` is direct, and an exit in
-	 * another region is refused.
+	 * Change the name or memo at any time, and the proxy only when stopped: a
+	 * missing password keeps the saved one for the same account, `false` is
+	 * direct, and an exit in another region is refused.
 	 */
-	update(
+	async update(
 		id: string,
 		patch: { name?: string; memo?: string; proxy?: ProxyConfig | false },
 	): Promise<EnvironmentSummary> {
-		return this.serial(id, async () => {
+		const lifecycle = this.lifecycle(id);
+		if (patch.proxy !== undefined)
+			this.requireStopped(id, lifecycle, "change its proxy");
+		return this.queue(id, lifecycle, async () => {
 			const environment = await this.store.read(id);
 			if (patch.name !== undefined) environment.name = patch.name;
 			if (patch.memo !== undefined) environment.memo = patch.memo;
 			if (patch.proxy !== undefined) {
-				checkProxyOption(patch.proxy);
-				this.require(id, "stopped", "change its proxy");
-				const proxy =
-					patch.proxy && keepProxyPassword(patch.proxy, environment.proxy);
-				const exit = await redacting(proxy, () =>
+				const proxy = acceptedProxy(patch.proxy, environment.proxy);
+				const exit = await guarded(proxy, "Could not look up the exit", () =>
 					checkExit(environment.identity, proxy),
 				);
 				if (exit.verdict === "moved") {
@@ -184,222 +202,293 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/** Where the environment's exit is now, through its proxy. */
-	check(id: string) {
-		return this.serial(id, async () => {
+	async check(id: string) {
+		return this.queue(id, this.lifecycle(id), async () => {
 			const { identity, proxy } = await this.store.read(id);
-			return redacting(proxy, () => checkExit(identity, proxy));
+			return guarded(proxy, "Could not look up the exit", () =>
+				checkExit(identity, proxy),
+			);
 		});
 	}
 
 	/**
-	 * Start the environment's browser. A changed host fact is launched only
-	 * when `confirmDrift` names exactly the changed keys; otherwise they come
-	 * back in `needsConfirm`. Launching a running environment returns it as it is.
+	 * Start a stopped environment's browser. A changed host fact is launched
+	 * only when `confirmDrift` names exactly the changed keys; otherwise they
+	 * come back in `needsConfirm`.
 	 */
-	launch(
+	async launch(
 		id: string,
 		{
 			confirmDrift,
 			headless,
 		}: { confirmDrift?: string[]; headless?: boolean } = {},
 	): Promise<LaunchResult> {
-		return this.serial(id, async () => {
-			const running = this.exits.get(id);
-			if (this.state(id) === "running" && running)
-				return { state: "running" as const, exit: running };
-			const environment = await this.store.read(id);
-			const userDataDir = await this.store.userDataDir(id);
-			const holder = await profileHolder(userDataDir);
-			if (holder !== null) {
-				throw new EnvironmentError(
-					`Another browser process (pid ${holder}) has this environment's profile open. ` +
-						"Close it, then launch again.",
-					"in-use",
-				);
-			}
-			this.set(id, "starting");
-			let context: BrowserContext;
+		if (this.closing)
+			throw new EnvironmentError("The manager is shutting down.", "state");
+		const lifecycle = this.lifecycle(id);
+		this.requireStopped(id, lifecycle, "launch it");
+		this.set(id, lifecycle, "starting");
+		return this.queue(id, lifecycle, async () => {
 			try {
-				const started = await this.start(
-					environment,
-					userDataDir,
-					confirmDrift,
-					headless,
-				);
-				if ("needsConfirm" in started) {
-					this.set(id, "stopped");
-					return started;
-				}
-				context = started.context;
+				return await this.start(id, lifecycle, confirmDrift, headless);
 			} catch (error) {
-				this.set(id, "stopped");
+				if (lifecycle.state === "starting") this.set(id, lifecycle, "stopped");
 				throw error;
 			}
-			const outcome = identityLaunchOf(context);
-			if (!outcome) {
-				await context.close().catch(() => undefined);
-				this.set(id, "stopped");
-				throw new EnvironmentError(
-					"The launch did not report its identity's exit",
-					"failed",
-				);
-			}
-			this.contexts.set(id, context);
-			this.exits.set(id, outcome.exit);
-			// A person closing the window is a normal stop.
-			context.on("close", () => {
-				if (this.contexts.get(id) !== context) return;
-				this.contexts.delete(id);
-				this.exits.delete(id);
-				if (this.state(id) === "running") this.set(id, "stopped");
-			});
-			this.set(id, "running", outcome.exit, this.sameExit(id, outcome.exit));
-			// Saved only once the browser has started.
-			environment.lastUsedAt = new Date().toISOString();
-			if (outcome.digest)
-				environment.identity = {
-					...environment.identity,
-					configDigest: outcome.digest,
-				};
+		});
+	}
+
+	/**
+	 * Close the browser, then SIGKILL its process group. A stop whose group
+	 * did not end stays stopping and can be run again.
+	 */
+	async stop(id: string): Promise<void> {
+		const lifecycle = this.lifecycles.get(id);
+		if (!lifecycle) return;
+		return this.queue(id, lifecycle, async () => {
+			const browser = lifecycle.browser;
+			if (!browser) return;
+			this.set(id, lifecycle, "stopping");
+			let timer: NodeJS.Timeout | undefined;
 			try {
-				await this.store.write(environment);
+				await Promise.race([
+					browser.context.close(),
+					new Promise((resolve) => {
+						timer = setTimeout(resolve, this.closeTimeoutMs);
+					}),
+				]);
 			} catch (error) {
-				// The browser is up; only the record of the launch is missing.
-				this.set(
-					id,
-					"running",
-					outcome.exit,
-					`The launch was not saved: ${(error as Error).message}`,
+				this.logger(
+					`environment ${id}: close failed, ending its processes: ${(error as Error).name}`,
 				);
+			} finally {
+				clearTimeout(timer);
 			}
-			return { state: "running" as const, exit: outcome.exit };
+			try {
+				await endProcessGroup(browser.pid, 5000);
+			} catch (error) {
+				throw new EnvironmentError((error as Error).message, "failed");
+			}
+			lifecycle.browser = undefined;
+			this.set(id, lifecycle, "stopped");
 		});
 	}
 
-	/** Close the browser, then end every process left on its profile. */
-	stop(id: string): Promise<void> {
-		return this.serial(id, async () => {
-			const context = this.contexts.get(id);
-			// A stop whose processes did not end stays stopping, and is retried.
-			if (!context && this.state(id) !== "stopping") return;
-			if (context) {
-				this.set(id, "stopping");
-				let timer: NodeJS.Timeout | undefined;
-				try {
-					await Promise.race([
-						context.close(),
-						new Promise((resolve) => {
-							timer = setTimeout(resolve, this.closeTimeoutMs);
-						}),
-					]);
-				} catch (error) {
-					this.logger(
-						`environment ${id}: close failed, ending its processes: ${(error as Error).name}`,
-					);
-				} finally {
-					clearTimeout(timer);
-				}
-			}
-			this.contexts.delete(id);
-			this.exits.delete(id);
-			await endProfileProcesses(await this.store.userDataDir(id));
-			this.set(id, "stopped");
-		});
-	}
-
-	/** Stop every environment not stopped, a launch still starting included. */
+	/**
+	 * Stop every environment with an operation queued or running, then refuse
+	 * new launches: for shutting down.
+	 */
 	async stopAll(): Promise<void> {
-		const ids = [...this.states]
-			.filter(([, state]) => state !== "stopped")
+		this.closing = true;
+		const ids = [...this.lifecycles]
+			.filter(([, { state, pending }]) => state !== "stopped" || pending > 0)
 			.map(([id]) => id);
-		await Promise.all(ids.map((id) => this.stop(id)));
+		const results = await Promise.allSettled(ids.map((id) => this.stop(id)));
+		const failed = ids.filter((_, i) => results[i].status === "rejected");
+		if (failed.length)
+			throw new EnvironmentError(
+				`Environments ${failed.join(", ")} did not stop.`,
+				"failed",
+			);
 	}
 
-	/** Move a stopped environment into the Trash. */
-	delete(id: string): Promise<string> {
-		return this.serial(id, async () => {
-			this.require(id, "stopped", "delete it");
+	/** Move a stopped environment, whose profile no browser holds, into the Trash. */
+	async delete(id: string): Promise<string> {
+		const lifecycle = this.lifecycle(id);
+		this.requireStopped(id, lifecycle, "delete it");
+		return this.queue(id, lifecycle, async () => {
+			await refuseHolder(this.store.profilePath(id));
 			let name = "environment";
 			try {
 				({ name } = await this.store.read(id));
 			} catch {
 				// An unreadable environment is deleted under its id alone.
 			}
-			const target = await this.store.moveToTrash(id, name);
-			this.states.delete(id);
-			return target;
+			return this.store.moveToTrash(id, name);
 		});
 	}
 
 	private async start(
-		environment: Environment,
-		userDataDir: string,
+		id: string,
+		lifecycle: Lifecycle,
 		confirmDrift: string[] | undefined,
 		headless: boolean | undefined,
-	): Promise<{ context: BrowserContext } | { needsConfirm: string[] }> {
+	): Promise<LaunchResult> {
+		const environment = await this.store.read(id);
+		const userDataDir = await this.store.userDataDir(id);
+		await refuseHolder(userDataDir);
 		const launchOnce = () =>
-			redacting(environment.proxy, async () => ({
-				context: await this.launchEnvironment({
+			guarded(environment.proxy, "The browser did not start", () =>
+				this.launchEnvironment({
 					identity: environment.identity,
 					proxy: environment.proxy,
 					persistent_context: true,
 					user_data_dir: userDataDir,
 					...(headless === undefined ? {} : { headless }),
 				}),
-			}));
+			);
+		let context: BrowserContext;
 		try {
-			return await launchOnce();
+			context = await launchOnce();
 		} catch (error) {
 			if (!(error instanceof IdentityDrift)) throw error;
-			if (!sameKeys(confirmDrift, error.keys))
+			if (!sameKeys(confirmDrift, error.keys)) {
+				this.set(id, lifecycle, "stopped");
 				return { needsConfirm: error.keys };
+			}
 			environment.identity = {
 				...environment.identity,
 				configDigest: error.digest,
 			};
 			await this.store.write(environment);
 			try {
-				return await launchOnce();
+				context = await launchOnce();
 			} catch (again) {
 				// A host fact changed again in between: ask again.
-				if (again instanceof IdentityDrift) return { needsConfirm: again.keys };
-				throw again;
+				if (!(again instanceof IdentityDrift)) throw again;
+				this.set(id, lifecycle, "stopped");
+				return { needsConfirm: again.keys };
 			}
 		}
+		const outcome = identityLaunchOf(context);
+		const pid = browserPidOf(context);
+		if (!outcome || pid === undefined) {
+			await context.close().catch(() => undefined);
+			throw new EnvironmentError(
+				"The launch did not report its browser process or its identity's exit",
+				"failed",
+			);
+		}
+		const browser: Browser = {
+			context,
+			pid,
+			exit: outcome.exit,
+			closed: false,
+		};
+		lifecycle.browser = browser;
+		// A person closing the window is a normal stop, and nothing sets
+		// running after it; a stop in progress finishes on its own.
+		context.on("close", () => {
+			browser.closed = true;
+			if (lifecycle.browser !== browser || lifecycle.state === "stopping")
+				return;
+			lifecycle.browser = undefined;
+			this.set(id, lifecycle, "stopped");
+		});
+		if (!browser.closed)
+			this.set(
+				id,
+				lifecycle,
+				"running",
+				outcome.exit,
+				this.sameExit(id, outcome.exit),
+			);
+		// Saved only once the browser has started.
+		environment.lastUsedAt = new Date().toISOString();
+		if (outcome.digest)
+			environment.identity = {
+				...environment.identity,
+				configDigest: outcome.digest,
+			};
+		try {
+			await this.store.write(environment);
+		} catch (error) {
+			// The browser is up; only the record of the launch is missing.
+			this.set(
+				id,
+				lifecycle,
+				lifecycle.state,
+				undefined,
+				`The launch was not saved: ${(error as Error).message}`,
+			);
+		}
+		return { state: lifecycle.state, exit: outcome.exit };
 	}
 
 	private sameExit(
 		id: string,
 		exit: IdentityLaunch["exit"],
 	): string | undefined {
-		const others = [...this.exits]
-			.filter(([other, { ip }]) => other !== id && ip === exit.ip)
+		const ip = canonicalIp(exit.ip);
+		const others = [...this.lifecycles]
+			.filter(
+				([other, { state, browser }]) =>
+					other !== id &&
+					state === "running" &&
+					browser &&
+					canonicalIp(browser.exit.ip) === ip,
+			)
 			.map(([other]) => other);
 		if (!others.length) return undefined;
 		return `Environment ${id} leaves from the same IP as ${others.join(", ")}: a site can link them.`;
 	}
 
-	private require(id: string, state: EnvironmentState, action: string): void {
-		const now = this.state(id);
-		if (now !== state)
-			throw new EnvironmentError(
-				`Environment ${id} is ${now}: stop it to ${action}.`,
-				"state",
-			);
+	private lifecycle(id: string): Lifecycle {
+		let lifecycle = this.lifecycles.get(id);
+		if (!lifecycle) {
+			lifecycle = { state: "stopped", tail: Promise.resolve(), pending: 0 };
+			this.lifecycles.set(id, lifecycle);
+		}
+		return lifecycle;
+	}
+
+	/** Run `task` after every operation already accepted for `id`. */
+	private queue<T>(
+		id: string,
+		lifecycle: Lifecycle,
+		task: () => Promise<T>,
+	): Promise<T> {
+		lifecycle.pending++;
+		const run = lifecycle.tail.then(task);
+		lifecycle.tail = run
+			.then(
+				() => undefined,
+				() => undefined,
+			)
+			.finally(() => {
+				lifecycle.pending--;
+				this.release(id, lifecycle);
+			});
+		return run;
+	}
+
+	private release(id: string, lifecycle: Lifecycle): void {
+		if (
+			lifecycle.pending === 0 &&
+			lifecycle.state === "stopped" &&
+			!lifecycle.browser &&
+			this.lifecycles.get(id) === lifecycle
+		)
+			this.lifecycles.delete(id);
+	}
+
+	private requireStopped(
+		id: string,
+		lifecycle: Lifecycle,
+		action: string,
+	): void {
+		if (lifecycle.state === "stopped") return;
+		this.release(id, lifecycle);
+		throw new EnvironmentError(
+			`Environment ${id} is ${lifecycle.state}: it must be stopped to ${action}.`,
+			"state",
+		);
 	}
 
 	private set(
 		id: string,
+		lifecycle: Lifecycle,
 		state: EnvironmentState,
 		exit?: IdentityLaunch["exit"],
 		warning?: string,
 	): void {
-		this.states.set(id, state);
+		lifecycle.state = state;
 		const event: EnvironmentEvent = { type: "environment", id, state };
 		if (exit) event.exit = exit;
 		if (warning) event.warning = warning;
 		this.logger(`environment ${id}: ${state}${warning ? `; ${warning}` : ""}`);
 		this.emit("environment", event);
+		this.release(id, lifecycle);
 	}
 
 	private summary(environment: Environment): EnvironmentSummary {
@@ -412,30 +501,29 @@ export class EnvironmentManager extends EventEmitter {
 			state: this.state(environment.id),
 		};
 	}
-
-	/** Run `task` after every earlier one queued for `id`. */
-	private serial<T>(id: string, task: () => Promise<T>): Promise<T> {
-		const run = (this.queues.get(id) ?? Promise.resolve()).then(task, task);
-		this.queues.set(
-			id,
-			run.catch(() => undefined),
-		);
-		return run;
-	}
 }
 
-/** Refuse a proxy before anything looks it up; InvalidProxy never quotes one. */
-function checkProxyOption(proxy: ProxyConfig | false | null | undefined): void {
-	if (proxy === null || proxy === undefined)
+/** The proxy to save: `false` for direct, or a proxy that parses after a kept password. */
+function acceptedProxy(
+	given: unknown,
+	stored: ProxyConfig | false,
+): ProxyConfig | false {
+	if (given === false) return false;
+	if (!isPlainObject(given))
 		throw new EnvironmentError(
 			"An environment's proxy is a proxy, or false for a direct connection.",
 			"invalid",
 		);
-	if (proxy === false) return;
 	try {
+		const proxy = keepProxyPassword(given as ProxyConfig, stored);
 		parseProxy(proxy);
+		return proxy;
 	} catch (error) {
-		throw new EnvironmentError((error as Error).message, "invalid");
+		// InvalidProxy's messages are fixed: they never quote the proxy.
+		throw new EnvironmentError(
+			error instanceof InvalidProxy ? error.message : "The proxy is not valid.",
+			"invalid",
+		);
 	}
 }
 
@@ -445,12 +533,24 @@ function sameKeys(confirmed: string[] | undefined, keys: string[]): boolean {
 	return set.size === new Set(keys).size && keys.every((key) => set.has(key));
 }
 
+async function refuseHolder(profile: string): Promise<void> {
+	const holder = await profileHolder(profile);
+	if (holder !== null)
+		throw new EnvironmentError(
+			`Another browser process (pid ${holder}) has this environment's profile open. ` +
+				"Close it, then try again.",
+			"in-use",
+		);
+}
+
 /**
- * `task`, its error cleared of `proxy`'s endpoint and account: a launch error
- * quotes the browser's argv, and a lookup error its address.
+ * `task`, its failures as EnvironmentErrors. Behind a proxy the lower error's
+ * message is dropped for a fixed one: its endpoint and account can be anywhere
+ * in it, as a launch error quotes the browser's argv.
  */
-async function redacting<T>(
+async function guarded<T>(
 	proxy: ProxyConfig | false,
+	failure: string,
 	task: () => Promise<T>,
 ): Promise<T> {
 	try {
@@ -469,69 +569,8 @@ async function redacting<T>(
 		const { name, message } =
 			error instanceof Error ? error : new Error(String(error));
 		throw new EnvironmentError(
-			redactProxy(`${name}: ${message}`, proxy),
+			proxy ? `${failure} (${name}).` : `${failure}: ${name}: ${message}`,
 			"failed",
 		);
-	}
-}
-
-/**
- * The browser's processes on `profile`: each has `--user-data-dir=<profile>`,
- * and its Crashpad handlers `--database=<real path>/Crashpad`.
- */
-async function profileProcesses(profile: string): Promise<number[]> {
-	const flags = [...new Set([profile, await fs.realpath(profile)])].flatMap(
-		(dir) => [`--user-data-dir=${dir}`, `--database=${dir}/Crashpad`],
-	);
-	const holds = (command: string) =>
-		flags.some((flag) => {
-			const at = command.indexOf(flag);
-			return at >= 0 && /^(?: |$)/.test(command.slice(at + flag.length));
-		});
-	const { stdout } = await execFileAsync("/bin/ps", [
-		"-axww",
-		"-o",
-		"pid=,command=",
-	]);
-	return stdout
-		.split("\n")
-		.map((line) => line.trim().match(/^(\d+) (.*)$/))
-		.filter((match) => match && holds(match[2]))
-		.map((match) => Number(match?.[1]));
-}
-
-/** The live browser process holding `profile`'s SingletonLock, if any. */
-async function profileHolder(profile: string): Promise<number | null> {
-	let lock: string;
-	try {
-		lock = await fs.readlink(path.join(profile, "SingletonLock"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-		throw error;
-	}
-	// Chromium's lock names `<hostname>-<pid>`.
-	const pid = Number(lock.slice(lock.lastIndexOf("-") + 1));
-	return (await profileProcesses(profile)).includes(pid) ? pid : null;
-}
-
-/** SIGKILL every process on `profile`, and prove none is left. */
-async function endProfileProcesses(profile: string): Promise<void> {
-	const deadline = Date.now() + 5000;
-	for (;;) {
-		const pids = await profileProcesses(profile);
-		if (!pids.length) return;
-		if (Date.now() > deadline)
-			throw new EnvironmentError(
-				`Browser processes ${pids.join(", ")} did not end`,
-				"failed",
-			);
-		for (const pid of pids) {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-			}
-		}
-		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 }

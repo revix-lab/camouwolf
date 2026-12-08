@@ -5,6 +5,7 @@
  * (ci/tribal-rules.yml: environments-are-never-deleted-in-place).
  */
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -104,10 +105,16 @@ export class EnvironmentStore {
 				throw new Error(`${file} is not valid JSON`);
 			throw error;
 		}
-		return checkEnvironment(value, id);
+		const environment = checkEnvironment(value, id);
+		await profileOf(dir);
+		return environment;
 	}
 
-	/** A new environment, with a new id and an empty profile. */
+	/**
+	 * A new environment, with a new id and an empty profile. It is built in a
+	 * hidden directory and renamed into place, so a failure leaves no
+	 * environment, only a hidden directory list() skips.
+	 */
 	async create(
 		fields: Pick<Environment, "name" | "memo" | "proxy" | "identity">,
 	): Promise<Environment> {
@@ -124,13 +131,15 @@ export class EnvironmentStore {
 		checkEnvironment(environment, environment.id);
 		await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
 		await ownDir(this.environments);
-		const dir = this.dir(environment.id);
-		await fs.mkdir(dir, { mode: 0o700 });
-		await fs.mkdir(path.join(dir, "user-data"), { mode: 0o700 });
+		const building = path.join(this.environments, `.new-${environment.id}`);
+		await fs.mkdir(building, { mode: 0o700 });
+		await fs.mkdir(path.join(building, "user-data"), { mode: 0o700 });
 		await writeAtomic(
-			path.join(dir, ENVIRONMENT_FILE),
+			path.join(building, ENVIRONMENT_FILE),
 			environmentJson(environment),
 		);
+		await storeDeps.rename(building, this.dir(environment.id));
+		await syncDirectory(this.environments);
 		return environment;
 	}
 
@@ -145,11 +154,14 @@ export class EnvironmentStore {
 		);
 	}
 
-	/** The environment's browser profile, the owner's alone. */
-	async userDataDir(id: string): Promise<string> {
-		const dir = path.join(this.dir(id), "user-data");
-		await ownDir(dir);
-		return dir;
+	/** Where the environment's profile is, unchecked: for its SingletonLock. */
+	profilePath(id: string): string {
+		return path.join(this.dir(id), "user-data");
+	}
+
+	/** The environment's browser profile: its own directory, the owner's alone. */
+	userDataDir(id: string): Promise<string> {
+		return profileOf(this.dir(id));
 	}
 
 	/**
@@ -201,12 +213,37 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 		await fs.unlink(temp).catch(() => undefined);
 		throw error;
 	}
+	await syncDirectory(dir);
+}
+
+async function syncDirectory(dir: string): Promise<void> {
 	const directory = await fs.open(dir, "r");
 	try {
 		await directory.sync();
 	} finally {
 		await directory.close();
 	}
+}
+
+/**
+ * The environment's `user-data/`, made at creation: a real directory, never
+ * a link to another profile, the owner's alone. A missing one is not made
+ * again, which would launch the identity with an empty profile.
+ */
+async function profileOf(dir: string): Promise<string> {
+	const profile = path.join(dir, "user-data");
+	let stat: Stats;
+	try {
+		stat = await fs.lstat(profile);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+			throw new Error(`${profile} is missing`);
+		throw error;
+	}
+	if (!stat.isDirectory())
+		throw new Error(`${profile} is not a directory of its own`);
+	await ownersAlone(profile, "directory");
+	return profile;
 }
 
 function environmentJson(environment: Environment): string {

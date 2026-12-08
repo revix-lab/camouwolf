@@ -1326,10 +1326,10 @@ export function maskedConfig(config: Config): Config {
 	if (!hasValue(credentials)) return config;
 	return {
 		...config,
+		// The key is the proxy's endpoint, and a username is often its access token.
 		"proxy:credentials": Object.fromEntries(
-			Object.entries(credentials as Config).map(([key, entry]) => [
-				key,
-				// A proxy's username is often its access token.
+			Object.keys(credentials as Config).map((_, index) => [
+				`proxy ${index + 1}`,
 				{ username: "***", password: "***" },
 			]),
 		),
@@ -2662,7 +2662,7 @@ function exitVerdict(
 }
 
 /** One spelling per address: an IPv6 address compressed and lowercase. */
-function canonicalIp(ip: string): string {
+export function canonicalIp(ip: string): string {
 	return validIPv6(ip) ? String(URL.parse(`http://[${ip}]/`)?.hostname) : ip;
 }
 
