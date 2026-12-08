@@ -141,7 +141,14 @@ async function launchWith(
 		try {
 			return await attachLaunchedBrowser(context, userDataDir);
 		} catch (error) {
-			await context.close();
+			// The attach error is the one to report; a failed close only warns.
+			await context
+				.close()
+				.catch((closing: unknown) =>
+					process.emitWarning(
+						`Closing the browser after a failed launch failed: ${(closing as Error)?.name}`,
+					),
+				);
 			throw error;
 		}
 	}

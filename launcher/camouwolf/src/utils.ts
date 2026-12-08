@@ -1,19 +1,19 @@
-import { hasValue, isPlainObject } from "./values.js";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { inspect } from "node:util";
 import { ensureModel, ValueError as FpgenValueError } from "fpgen-js";
+import { LAUNCHER_ROOT } from "../../core/src/data.js";
 import { largestDisplay } from "../../core/src/display.js";
 import { geoipAllowed, getGeolocation } from "../../core/src/geolocation.js";
 import {
 	freshPublicIP,
+	type IpFamily,
 	ipFamily,
 	launchProxy,
-	parseProxy,
 	type ParsedProxy,
-	type IpFamily,
 	type ProxyConfig,
+	parseProxy,
 	proxyServer,
 	publicIP,
 	publicIPv6,
@@ -31,8 +31,6 @@ import { addDefaultAddons, confirmPaths, type DefaultAddon } from "./addons.js";
 import * as clienthints from "./clienthints.js";
 import * as coherence from "./coherence.js";
 import { rememberInheritedCrashpad } from "./crashpad.js";
-import { hostFact, oneLaunch } from "./host-facts.js";
-import { filterInstalledFonts } from "./host-fonts.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import {
 	ExitMoved,
@@ -71,10 +69,11 @@ import {
 	windowSwitchBounds,
 } from "./fingerprints.js";
 import { hostGpu } from "./host_rendering.js";
+import { hostFact, oneLaunch } from "./host-facts.js";
+import { filterInstalledFonts } from "./host-fonts.js";
 import { type HumanizeSetting, normalize } from "./humanize.js";
-import { DEFAULTS_FILE, loadDataFile, OS_NAME } from "./paths.js";
-import { LAUNCHER_ROOT } from "../../core/src/data.js";
 import { launchPath, resolveVersion } from "./local-browser.js";
+import { DEFAULTS_FILE, loadDataFile, OS_NAME } from "./paths.js";
 import { PRODUCT } from "./product.js";
 import {
 	auditSwitches,
@@ -84,6 +83,7 @@ import {
 	PLAYWRIGHT_DISABLED_FEATURES,
 	PLAYWRIGHT_HEADLESS_BLINK_SETTINGS,
 } from "./switches.js";
+import { hasValue, isPlainObject } from "./values.js";
 import { LeakWarning, loadWarnings, warn } from "./warnings.js";
 import { chromeGpus, readoutNames, usableGpu } from "./webgl.js";
 
@@ -2864,9 +2864,7 @@ async function drawSavedIdentity(
 	const parsedProxy = launchProxy(proxy);
 	const osOption = drawOs(os, cpu, webgl_config);
 	const environ = utilsDeps.environ();
-	const browserBinary = launchPath(
-		executable_path ?? environ.CAMOUWOLF_EXECUTABLE_PATH?.trim(),
-	);
+	const browserBinary = browserExecutable(executable_path);
 	const fullVersion = resolveVersion(browserBinary);
 	const exit = await exitNow(parsedProxy, geoip_db);
 	const display = utilsDeps.largestDisplay();
@@ -2928,6 +2926,13 @@ async function drawSavedIdentity(
 	});
 	identity.configDigest = replayDigest(config);
 	return identity;
+}
+
+/** The browser binary `executable_path` (or CAMOUWOLF_EXECUTABLE_PATH) names. */
+export function browserExecutable(executable_path?: string | null): string {
+	return launchPath(
+		executable_path ?? utilsDeps.environ().CAMOUWOLF_EXECUTABLE_PATH?.trim(),
+	);
 }
 
 /** `humanize` with a saved identity's seed, when it turns humanize on. */

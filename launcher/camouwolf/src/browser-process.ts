@@ -14,7 +14,11 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 const BROWSER_PID = Symbol("camouwolfBrowserPid");
 
-/** `profile`'s SingletonLock, which Chromium points at `<hostname>-<pid>`. */
+/**
+ * `profile`'s SingletonLock, which Chromium points at `<hostname>-<pid>`; null
+ * when there is none that parses: no lock, a file in its place, or a profile
+ * that is not a directory.
+ */
 async function profileLock(
 	profile: string,
 ): Promise<{ host: string; pid: number } | null> {
@@ -22,7 +26,9 @@ async function profileLock(
 	try {
 		target = await fs.readlink(path.join(profile, "SingletonLock"));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		const { code } = error as NodeJS.ErrnoException;
+		if (code === "ENOENT" || code === "EINVAL" || code === "ENOTDIR")
+			return null;
 		throw error;
 	}
 	const at = target.lastIndexOf("-");
@@ -52,11 +58,14 @@ async function processFields(
 }
 
 /**
- * The live Camouwolf browser holding `profile`, or null when its lock is
- * absent or stale: another host's, a dead pid's, or a pid another program has
- * since been given. Chromium takes over a stale lock itself.
+ * The live browser holding `profile`, or null when its lock is absent or
+ * stale: another host's, a dead pid's, or a pid since given to a program other
+ * than `executable`. Chromium takes over a stale lock itself.
  */
-export async function profileHolder(profile: string): Promise<number | null> {
+export async function profileHolder(
+	profile: string,
+	executable: string,
+): Promise<number | null> {
 	const lock = await profileLock(profile);
 	if (!lock || lock.host !== os.hostname()) return null;
 	try {
@@ -64,8 +73,8 @@ export async function profileHolder(profile: string): Promise<number | null> {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EPERM") return null;
 	}
-	const executable = await processFields(lock.pid, "comm=");
-	return executable && path.basename(executable) === "Camouwolf"
+	const command = await processFields(lock.pid, "comm=");
+	return command && path.basename(command) === path.basename(executable)
 		? lock.pid
 		: null;
 }

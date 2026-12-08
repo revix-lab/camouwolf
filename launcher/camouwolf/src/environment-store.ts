@@ -40,10 +40,14 @@ export const storeDeps = { rename: fs.rename };
 
 const ENVIRONMENT_FILE = "environment.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const STAGING =
+	/^\.new-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export class EnvironmentStore {
 	readonly root: string;
 	readonly trash: string;
+	private readonly creating = new Set<string>();
+	private interrupted?: Promise<UnreadableEnvironment[]>;
 
 	/** `root` holds `environments/`; `trash` is where a deleted one goes. */
 	constructor({
@@ -63,13 +67,19 @@ export class EnvironmentStore {
 		return path.join(this.environments, id);
 	}
 
-	/** Every environment; one that cannot be read is listed apart, with why. */
+	/**
+	 * Every environment; one that cannot be read is listed apart, with why. The
+	 * first list after the store is made also removes and reports creations a
+	 * crash interrupted.
+	 */
 	async list(): Promise<{
 		environments: Environment[];
 		unreadable: UnreadableEnvironment[];
 	}> {
 		const environments: Environment[] = [];
-		const unreadable: UnreadableEnvironment[] = [];
+		const first = !this.interrupted;
+		this.interrupted ??= this.removeInterrupted();
+		const unreadable = first ? [...(await this.interrupted)] : [];
 		let ids: string[];
 		try {
 			ids = await fs.readdir(this.environments);
@@ -112,12 +122,12 @@ export class EnvironmentStore {
 
 	/**
 	 * A new environment, with a new id and an empty profile. It is built in a
-	 * hidden directory and renamed into place, so a failure leaves no
-	 * environment, only a hidden directory list() skips.
+	 * hidden `.new-<id>` directory and renamed into place, so a failure leaves
+	 * no environment; the staging directory is removed.
 	 */
 	async create(
 		fields: Pick<Environment, "name" | "memo" | "proxy" | "identity">,
-	): Promise<Environment> {
+	): Promise<{ environment: Environment; warning?: string }> {
 		const environment: Environment = {
 			version: 1,
 			id: randomUUID(),
@@ -131,16 +141,70 @@ export class EnvironmentStore {
 		checkEnvironment(environment, environment.id);
 		await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
 		await ownDir(this.environments);
-		const building = path.join(this.environments, `.new-${environment.id}`);
-		await fs.mkdir(building, { mode: 0o700 });
-		await fs.mkdir(path.join(building, "user-data"), { mode: 0o700 });
-		await writeAtomic(
-			path.join(building, ENVIRONMENT_FILE),
-			environmentJson(environment),
-		);
-		await storeDeps.rename(building, this.dir(environment.id));
-		await syncDirectory(this.environments);
-		return environment;
+		const staging = path.join(this.environments, `.new-${environment.id}`);
+		this.creating.add(staging);
+		try {
+			await fs.mkdir(staging, { mode: 0o700 });
+			await fs.mkdir(path.join(staging, "user-data"), { mode: 0o700 });
+			await writeAtomic(
+				path.join(staging, ENVIRONMENT_FILE),
+				environmentJson(environment),
+			);
+			await storeDeps.rename(staging, this.dir(environment.id));
+		} catch (error) {
+			// The staged file holds the password. One left behind by a failed
+			// removal goes when the store is next opened.
+			await this.removeStaging(staging).catch(() => undefined);
+			throw error;
+		} finally {
+			this.creating.delete(staging);
+		}
+		// Renamed into place, the environment exists: a failed sync is a warning.
+		try {
+			await syncDirectory(this.environments);
+			return { environment };
+		} catch (error) {
+			return {
+				environment,
+				warning: `The new environment may not survive a power loss: ${(error as Error).message}`,
+			};
+		}
+	}
+
+	/** Remove the staging directories of creations a crash interrupted, and report them. */
+	private async removeInterrupted(): Promise<UnreadableEnvironment[]> {
+		let names: string[];
+		try {
+			names = await fs.readdir(this.environments);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+			throw error;
+		}
+		const removed: UnreadableEnvironment[] = [];
+		for (const name of names.filter((name) => STAGING.test(name))) {
+			const staging = path.join(this.environments, name);
+			if (this.creating.has(staging)) continue;
+			await this.removeStaging(staging);
+			removed.push({
+				id: name,
+				error: "An interrupted creation was removed.",
+			});
+		}
+		return removed;
+	}
+
+	/**
+	 * Remove a creation's own unpublished directory, and nothing else: the one
+	 * removal the store makes (ci/tribal-rules.yml:
+	 * environments-are-never-deleted-in-place).
+	 */
+	private async removeStaging(staging: string): Promise<void> {
+		if (
+			path.dirname(staging) !== this.environments ||
+			!STAGING.test(path.basename(staging))
+		)
+			throw new Error(`${staging} is not a creation's staging directory`);
+		await fs.rm(staging, { recursive: true, force: true });
 	}
 
 	/** Replace an environment's file; its id names the directory. */

@@ -276,14 +276,15 @@ rules:
   - id: environments-are-never-deleted-in-place
     decision: >-
       A saved environment is deleted by moving its directory into the Trash;
-      when the move fails, nothing is deleted.
+      when the move fails, nothing is deleted. The one removal is the store's
+      removeStaging, of a creation's own unpublished `.new-<id>` directory.
     why: >-
       An environment holds a person's logins and history, and its identity
       cannot be drawn again. A delete that falls back to removing it on a
       failed move loses both for good.
     forbidden:
       paths: ["launcher/camouwolf/src/environment-*.ts"]
-      pattern: '\b(?:rm|rmSync|rmdir|rmdirSync)\s*\('
+      pattern: '\b(?:rmSync|rmdir|rmdirSync)\s*\(|(?<![.\w])rm\s*\(|\bfs\.rm\((?!staging, )'
 
   - id: a-browser-is-owned-by-its-launch
     decision: >-

@@ -34,7 +34,10 @@ service call it and nothing else.
   A missing one, or a link (to another environment's profile, say), makes the
   environment unreadable; it is never made again empty.
 - **Create.** A new environment is built in a hidden `.new-<id>` directory and
-  renamed into place, so a failed creation leaves no environment.
+  renamed into place. A creation that fails removes its own staging directory,
+  which holds the password; one left by a crash is removed and reported by the
+  store's first `list()`. That removal is the store's only one. Once renamed,
+  the environment exists: a failed sync after it is a warning, not a failure.
 - **Writes.** The file is written only by `writeAtomic`: a new 0600 file
   beside it, synced, renamed over it, and the directory synced
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
@@ -48,12 +51,14 @@ service call it and nothing else.
 
 ```
 stopped -> starting -> running -> stopping -> stopped
-              |           |
-              v           v (the window closed, or the browser ended)
-           stopped     stopped
+              |                       ^
+              v                       | (the window closed, or the browser ended)
+           stopped              running
 ```
 
 States live in memory: every environment is `stopped` when a manager starts.
+`stopped` means the browser's process group is gone: a stop, a failed launch
+and a browser that closed on its own all end the group before it.
 Each environment has one record, its state and its queue, dropped when idle and
 stopped. An operation's state check runs when it is accepted, and a launch is
 `starting` from that moment, so a second launch is refused and there is one
@@ -61,9 +66,9 @@ browser. Accepted operations run one at a time, in order.
 
 | Operation | Accepted when | |
 |---|---|---|
-| `launch` | stopped, and the manager not shutting down | A Camouwolf browser on this host holding the profile's `SingletonLock` refuses it (`in-use`); a stale lock does not. |
+| `launch` | stopped | A live browser holding the profile's `SingletonLock` refuses it (`in-use`): the lock names this host and a live pid running the configured executable. Any other lock, or one that does not parse, is stale. |
 | `stop` | any | Closes gracefully, then SIGKILLs the browser's process group. A group that did not end leaves it `stopping`, and stop can be run again. |
-| `stopAll` | any | For shutting down: stops every environment with work queued or running, then refuses launches. |
+| `stopAll` | any | For shutting down: refuses every new operation but stop, stops every environment not stopped, and waits for every operation accepted before it, `create` included. |
 | `update` name, memo | any | |
 | `update` proxy | stopped | A missing password keeps the saved one only for the same scheme, host, port and username. The new exit is checked first; `moved` is refused. |
 | `check` | any | `checkExit` through the environment's proxy. |
