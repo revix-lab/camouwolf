@@ -7,20 +7,21 @@
 # would invalidate the objdir and turn a 15-minute rebuild into a cold one.
 #
 # Usage:  bash scripts/build-camouwolf-incremental.sh
-# Env:    CAMOUWOLF_BUILD_DIR (default .camouwolf-build), and CAMOUWOLF_TARGET,
-#         CAMOUWOLF_ARCH, CAMOUWOLF_OUT as browser/scripts/build.sh reads them
+#   then  bash scripts/package-camouwolf.sh
+# Env:    CAMOUWOLF_BUILD_DIR, CAMOUWOLF_OUT, DEVELOPER_DIR, CAMOUWOLF_NINJA_JOBS
+#         and CAMOUWOLF_NICE, as browser/scripts/build.sh reads them
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$ROOT/browser/upstream.sh"
+# shellcheck source=/dev/null
+source "$ROOT/browser/scripts/mac-env.sh"
 
-BUILD_DIR="${CAMOUWOLF_BUILD_DIR:-$ROOT/.camouwolf-build}"
+BUILD_DIR="$CAMOUWOLF_BUILD_DIR"
 SRC="$BUILD_DIR/chromium/src"
-OUT_NAME="${CAMOUWOLF_OUT:-Camouwolf}"
+OUT_NAME="$CAMOUWOLF_OUT"
 OUT="$SRC/out/$OUT_NAME"
-TARGET="${CAMOUWOLF_TARGET:-linux}"
-ARCH="${CAMOUWOLF_ARCH:-x86_64}"
 
 [ -d "$SRC" ] || {
   echo "!! no warm tree at $SRC — run browser/scripts/build.sh first." >&2
@@ -33,14 +34,13 @@ cd "$SRC"
 # Revert ONLY the files the series touches. `git checkout -f .` across the whole
 # tree would also discard gclient's DEPS-managed files and force a resync.
 echo "==> reverting patched files"
-# -h is load-bearing: without it grep prefixes each match with "<file>:", so the
-# `^` in the lookbehind no longer anchors to the diff line and the list comes
-# back EMPTY. Nothing gets reverted, the series is then re-applied on top of an
-# already-patched tree, and the first patch fails with "does not apply" — which
-# reads like patch drift rather than a scripting bug.
+# An empty list here means nothing gets reverted, the series is re-applied on
+# top of an already-patched tree, and the first patch fails with "does not
+# apply" — which reads like patch drift rather than a scripting bug — so an
+# empty parse is refused below.
 # .camouwolf-patched-files is what the last apply patched; a patch removed since
 # then is reverted through it.
-mapfile -t FILES < <({ grep -hoP '(?<=^diff --git a/)\S+' "$ROOT"/browser/patches/*.patch; cat .camouwolf-patched-files 2>/dev/null; } | sort -u)
+mapfile -t FILES < <({ sed -nE 's#^diff --git a/([^ ]+) .*#\1#p' "$ROOT"/browser/patches/*.patch; cat .camouwolf-patched-files 2>/dev/null; } | sort -u)
 if [ "${#FILES[@]}" -eq 0 ]; then
   echo "!! no patched files parsed out of browser/patches/ — refusing to continue" >&2
   exit 1
@@ -95,9 +95,10 @@ echo "    ${kept}/${#FILES[@]} file(s) unchanged — mtime restored, ninja will 
 
 # gn gen only when the args moved. Re-running it needlessly rewrites build.ninja
 # and can cascade into a much larger rebuild than the edit justified.
+show_xcode
 ARGS_STAMP="$OUT/.camouwolf-args-sha"
-GN_ARGS="$(bash "$ROOT/browser/scripts/gn-args.sh" "$TARGET" "$ARCH")"
-NEW_SHA="$(sha256sum <<<"$GN_ARGS" | cut -d' ' -f1)"
+GN_ARGS="$(bash "$ROOT/browser/scripts/gn-args.sh" macos arm64)"
+NEW_SHA="$(shasum -a 256 <<<"$GN_ARGS" | cut -d' ' -f1)"
 if [ ! -f "$ARGS_STAMP" ] || [ "$(cat "$ARGS_STAMP")" != "$NEW_SHA" ]; then
   echo "==> the GN args changed — regenerating"
   gn gen "out/$OUT_NAME" --args="$GN_ARGS"
@@ -112,17 +113,13 @@ fi
 # machine and silently overrides the cap. Observed once: a run that was
 # supposed to hold 24 of 64 cores spawned 54 concurrent clang processes and
 # drove CPU pressure to 85%.
-NPROC="$(nproc)"
+NPROC="$(sysctl -n hw.ncpu)"
 JOBS="${CAMOUWOLF_NINJA_JOBS:-$NPROC}"
 NICE=()
-if [ "${CAMOUWOLF_NICE:-0}" = 1 ]; then
-  NICE=(nice -n 19)
-  command -v ionice >/dev/null && NICE+=(ionice -c3)
-fi
+[ "${CAMOUWOLF_NICE:-0}" = 1 ] && NICE=(nice -n 19)
 
 echo "==> ninja (${JOBS}/${NPROC} jobs${NICE:+, niced})"
 "${NICE[@]}" ninja -C "out/$OUT_NAME" -j "$JOBS" chrome
 
-[ "$TARGET" = linux ] || { echo "==> built $OUT ($TARGET $ARCH)"; exit 0; }
-echo "==> $OUT/chrome"
-"$OUT/chrome" --version
+echo "==> built $OUT/Camouwolf.app"
+echo "    package and smoke-test it: bash scripts/package-camouwolf.sh"

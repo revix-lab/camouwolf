@@ -1,9 +1,9 @@
 target_os = "mac"
 
-# Built on a Linux host: read the SDK from build/mac_files/xcode_binaries
-# (CAMOUWOLF_MAC_SDK_DIR, see browser/scripts/build.sh), not from xcrun.
-use_system_xcode = false
+# Built on the Mac it runs on, with the Xcode xcode-select names
+# (browser/scripts/mac-env.sh).
+use_system_xcode = true
 
-# dSYMs need Apple's dsymutil, which Chromium fetches only for a mac host, and
-# a release ships no debug symbols (symbol_level = 0) to put in one.
+# A build ships no debug symbols (symbol_level = 0) to put in a dSYM, and
+# running dsymutil over the whole framework only costs link time.
 enable_dsyms = false
