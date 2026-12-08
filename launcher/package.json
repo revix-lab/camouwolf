@@ -1,0 +1,69 @@
+{
+  "name": "camouwolf",
+  "version": "0.6.4",
+  "description": "Local TypeScript launcher and MCP server for Camouwolf on Apple Silicon",
+  "type": "module",
+  "main": "dist/camouwolf/src/index.js",
+  "types": "dist/camouwolf/src/index.d.ts",
+  "exports": {
+    ".": "./dist/camouwolf/src/index.js",
+    "./camouwolf": "./dist/camouwolf/src/index.js",
+    "./mcp": "./dist/core/src/mcp/index.js",
+    "./package.json": "./package.json",
+    "./camouwolf/*.js": "./dist/camouwolf/src/*.js",
+    "./mcp/*.js": "./dist/core/src/mcp/*.js",
+    "./*.js": "./dist/core/src/*.js"
+  },
+  "scripts": {
+    "build": "rimraf dist && tsc",
+    "test": "pnpm build && vitest run --project core --project camouwolf --project mcp",
+    "typecheck": "tsc --noEmit",
+    "test:browser": "pnpm build && vitest run --project browser"
+  },
+  "author": "JWriter20",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "dependencies": {
+    "@jwriter20/myuri": "5.1.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "adm-zip": "^0.6.1",
+    "cli-progress": "^3.12.0",
+    "commander": "^14.0.0",
+    "fpgen-js": "1.3.0",
+    "impit": "^0.14.1",
+    "language-tags": "^2.0.1",
+    "maxmind": "^5.0.0",
+    "pretty-bytes": "^7.1.0",
+    "ua-parser-js": "^2.0.2",
+    "xml2js": "^0.6.2",
+    "yaml": "^2.9.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.10",
+    "@types/cli-progress": "^3.11.6",
+    "@types/language-tags": "^1.0.4",
+    "@types/node": "^24.0.0",
+    "@types/xml2js": "^0.4.14",
+    "playwright-core": "1.62.0",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.8.3",
+    "vite": "8.3.8",
+    "vitest": "^4.0.0"
+  },
+  "peerDependencies": {
+    "playwright-core": "<1.63"
+  },
+  "private": true,
+  "bin": {
+    "camouwolf": "dist/camouwolf/src/cli.js"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+	"compilerOptions": {
+		"module": "Node16",
+		"moduleResolution": "node16",
+		"preserveConstEnums": true,
+		"sourceMap": false,
+		"removeComments": false,
+		"rootDir": ".",
+		"outDir": "./dist",
+		"declaration": true,
+		"strict": true,
+		"resolveJsonModule": true
+	},
+	"include": ["core/src/**/*.ts", "camouwolf/src/**/*.ts"]
+}
