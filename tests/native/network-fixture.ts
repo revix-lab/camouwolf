@@ -1,7 +1,27 @@
+import { execFileSync } from "node:child_process";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { once } from "node:events";
-import { createServer, type AddressInfo, type Socket } from "node:net";
+import { readFileSync, writeFileSync } from "node:fs";
+import {
+	createServer as createHttpServer,
+	type IncomingHttpHeaders,
+	type IncomingMessage,
+	request as httpRequest,
+	type RequestListener,
+	type Server,
+} from "node:http";
+import {
+	createServer as createHttpsServer,
+	type Server as HttpsServer,
+} from "node:https";
+import {
+	connect,
+	createServer,
+	type AddressInfo,
+	type Socket,
+} from "node:net";
 import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 
 export const exitAddress = "203.0.113.9";
 export const stunAddress = "198.51.100.1";
@@ -263,5 +283,249 @@ export async function socksProxy(credentials?: Credentials) {
 			if (failures.length)
 				throw new AggregateError(failures, "Local SOCKS5 fixture failed");
 		},
+	};
+}
+
+export const tlsHost = loopback;
+
+/** A CA and a leaf certificate for tlsHost, issued into `directory`. */
+export function issueCertificate(directory: string) {
+	const ca = join(directory, "ca.pem");
+	const key = join(directory, "leaf.key");
+	const cert = join(directory, "leaf.pem");
+	const config = join(directory, "cert.cnf");
+	writeFileSync(
+		config,
+		`
+[req]
+distinguished_name = dn
+[dn]
+[ca]
+basicConstraints = critical, CA:true
+keyUsage = critical, keyCertSign
+[leaf]
+basicConstraints = critical, CA:false
+subjectAltName = IP:${tlsHost}
+`,
+	);
+	const openssl = (...args: string[]) =>
+		execFileSync("/usr/bin/openssl", args, { timeout: 10_000, stdio: "pipe" });
+	const caKey = join(directory, "ca.key");
+	const csr = join(directory, "leaf.csr");
+	openssl(
+		"req",
+		"-sha256",
+		"-new",
+		"-newkey",
+		"ec",
+		"-pkeyopt",
+		"ec_paramgen_curve:P-256",
+		"-pkeyopt",
+		"ec_param_enc:named_curve",
+		"-nodes",
+		"-subj",
+		"/CN=Test CA",
+		"-x509",
+		"-days",
+		"30",
+		"-config",
+		config,
+		"-extensions",
+		"ca",
+		"-keyout",
+		caKey,
+		"-out",
+		ca,
+	);
+	openssl(
+		"req",
+		"-sha256",
+		"-new",
+		"-newkey",
+		"ec",
+		"-pkeyopt",
+		"ec_paramgen_curve:P-256",
+		"-pkeyopt",
+		"ec_param_enc:named_curve",
+		"-nodes",
+		"-subj",
+		`/CN=${tlsHost}`,
+		"-config",
+		config,
+		"-keyout",
+		key,
+		"-out",
+		csr,
+	);
+	openssl(
+		"x509",
+		"-sha256",
+		"-req",
+		"-in",
+		csr,
+		"-CA",
+		ca,
+		"-CAkey",
+		caKey,
+		"-set_serial",
+		"1",
+		"-days",
+		"30",
+		"-extfile",
+		config,
+		"-extensions",
+		"leaf",
+		"-out",
+		cert,
+	);
+	return { ca, key: readFileSync(key), cert: readFileSync(cert) };
+}
+
+async function listen(server: Server | HttpsServer) {
+	server.listen(0, loopback);
+	await once(server, "listening");
+	return (server.address() as AddressInfo).port;
+}
+
+async function shut(server: Server | HttpsServer) {
+	const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+	server.closeAllConnections();
+	await closed;
+}
+
+export const basic = ({ username, password }: Credentials) =>
+	`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
+
+/**
+ * An HTTP proxy to this host that wants Basic `accepts`, offering
+ * `challenges`: it forwards plain
+ * requests, tunnels CONNECT, and answers anything else with a 407 that closes
+ * the connection. `requests` is what reached it, with its Proxy-Authorization.
+ * The browser's own traffic to other hosts is refused without a challenge, so
+ * it never touches the browser's auth cache.
+ */
+export async function httpProxy(credentials: Credentials) {
+	const requests: { method: string; target: string; authorization?: string }[] =
+		[];
+	const tunnels = new Set<Socket>();
+	const admit = (request: IncomingMessage) => {
+		const target = request.url ?? "";
+		const url = new URL(request.method === "CONNECT" ? `http://${target}` : target);
+		if (url.hostname !== loopback) return "refused";
+		const authorization = request.headers["proxy-authorization"];
+		requests.push({ method: request.method ?? "", target, authorization });
+		return authorization === basic(proxy.accepts) ? "authorized" : "challenged";
+	};
+	const server = createHttpServer((request, response) => {
+		const admitted = admit(request);
+		if (admitted !== "authorized") {
+			response
+				.writeHead(
+					admitted === "refused" ? 403 : 407,
+					admitted === "refused"
+						? { Connection: "close" }
+						: {
+								"Proxy-Authenticate": proxy.challenges,
+								Connection: "close",
+							},
+				)
+				.end();
+			return;
+		}
+		const { "proxy-authorization": _, ...headers } = request.headers;
+		const upstream = httpRequest(
+			request.url ?? "",
+			{ method: request.method, headers },
+			(answer) => {
+				response.writeHead(answer.statusCode ?? 502, answer.headers);
+				answer.pipe(response);
+			},
+		);
+		upstream.on("error", () => response.destroy());
+		request.pipe(upstream);
+	});
+	server.on("connect", (request: IncomingMessage, socket: Socket, head) => {
+		tunnels.add(socket);
+		socket.once("close", () => tunnels.delete(socket));
+		socket.on("error", () => socket.destroy());
+		const admitted = admit(request);
+		if (admitted !== "authorized") {
+			socket.end(
+				admitted === "refused"
+					? "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+					: `HTTP/1.1 407 Proxy Authentication Required\r\n${proxy.challenges
+							.map((challenge) => `Proxy-Authenticate: ${challenge}\r\n`)
+							.join("")}Connection: close\r\nContent-Length: 0\r\n\r\n`,
+			);
+			return;
+		}
+		const { hostname, port } = new URL(`http://${request.url}`);
+		const upstream = connect(Number(port), hostname, () => {
+			socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+			upstream.write(head);
+			upstream.pipe(socket);
+			socket.pipe(upstream);
+		});
+		upstream.on("error", () => socket.destroy());
+		socket.once("close", () => upstream.destroy());
+	});
+	const proxy = {
+		url: `http://${loopback}:${await listen(server)}`,
+		/** The credentials it accepts; replace them to revoke the old ones. */
+		accepts: credentials,
+		/** The schemes a 407 offers, in order; it accepts only Basic. */
+		challenges: ['Basic realm="proxy"'],
+		requests,
+		async close() {
+			for (const socket of tunnels) socket.destroy();
+			await shut(server);
+		},
+	};
+	return proxy;
+}
+
+// The inline icon keeps a late favicon request out of the proxy's log.
+export const siteBody =
+	'<!doctype html><title>site</title><link rel="icon" href="data:,"><script src="/cached.js"></script>';
+
+/**
+ * One site over http and https: `/` loads `/cached.js`, which may be cached
+ * for an hour, and `/private` asks for Basic credentials. `seen` is every
+ * request's path and headers.
+ */
+export async function site(directory: string) {
+	const seen: { origin: string; path: string; headers: IncomingHttpHeaders }[] =
+		[];
+	const serve: RequestListener = (request, response) => {
+		const scheme = "encrypted" in request.socket ? "https" : "http";
+		seen.push({
+			origin: `${scheme}://${request.headers.host}`,
+			path: request.url ?? "",
+			headers: request.headers,
+		});
+		if (request.url === "/cached.js") {
+			response
+				.writeHead(200, {
+					"Content-Type": "text/javascript",
+					"Cache-Control": "max-age=3600",
+				})
+				.end("window.cached = true;");
+		} else if (request.url === "/private") {
+			response
+				.writeHead(401, { "WWW-Authenticate": 'Basic realm="site"' })
+				.end();
+		} else {
+			response.writeHead(200, { "Content-Type": "text/html" }).end(siteBody);
+		}
+	};
+	const { ca, key, cert } = issueCertificate(directory);
+	const plain = createHttpServer(serve);
+	const secure = createHttpsServer({ key, cert }, serve);
+	return {
+		http: `http://${tlsHost}:${await listen(plain)}`,
+		https: `https://${tlsHost}:${await listen(secure)}`,
+		ca,
+		seen,
+		close: () => Promise.all([shut(plain), shut(secure)]),
 	};
 }

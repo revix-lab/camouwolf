@@ -1047,6 +1047,39 @@ export function warnAddonsWithoutProfile(fromOptions: Config): void {
 const LAUNCH_OPTIONS = Symbol("camouwolfLaunchOptions");
 
 /**
+ * A context's options with its proxy's credentials taken off. The browser
+ * answers proxy auth itself, for every context, from the launch's
+ * proxy:credentials (`launched`), so a context may name credentials only for
+ * a launch proxy and only the launch's. Playwright would answer every
+ * origin's challenge with any it saw.
+ */
+export function contextProxyOptions(
+	options: Config | undefined,
+	launched: Config,
+): Config | undefined {
+	if (!options?.proxy?.username && !options?.proxy?.password) return options;
+	const [stripped, credentials] = splitProxyCredentials(
+		ProxyHelper.normalize(options.proxy),
+	);
+	const [key, given] = Object.entries(credentials ?? {})[0] ?? [];
+	const ours = key === undefined ? undefined : launched[key];
+	if (!ours) {
+		throw new ValueError(
+			"The browser answers proxy authentication only for the launch's proxy. Give this " +
+				"proxy to a launch (proxy=), or use one without a username and password here.",
+		);
+	}
+	if (ours.username !== given.username || ours.password !== given.password) {
+		throw new ValueError(
+			"This proxy is the launch's, and the browser answers it with the launch's username " +
+				"and password: one account per proxy per launch. Leave them off this context, or " +
+				"use another launch for the other account.",
+		);
+	}
+	return { ...options, proxy: stripped };
+}
+
+/**
  * Give every newPage()/newContext() of `browser` Camouwolf's defaults, and keep
  * the launch options NewContext draws a context's identity to fit.
  */
@@ -1056,11 +1089,16 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 		launchGeolocation(fromOptions),
 		launchIsPassthrough(fromOptions),
 	);
+	const launched: Config = launchConfig(fromOptions)["proxy:credentials"] ?? {};
 	for (const name of ["newPage", "newContext"] as const) {
 		const original = (browser as any)[name];
 		if (typeof original !== "function") continue;
-		(browser as any)[name] = (options?: Config, ...rest: any[]) =>
-			original.call(browser, adjust(options), ...rest);
+		(browser as any)[name] = async (options?: Config, ...rest: any[]) =>
+			original.call(
+				browser,
+				adjust(contextProxyOptions(options, launched)),
+				...rest,
+			);
 	}
 	attachDriverDefaults(browser);
 	return browser;
@@ -1215,59 +1253,78 @@ export function osesForCpu(cpu: unknown, os: ListOrString): ListOrString {
 	return typeof os === "string" ? os : fits;
 }
 
-export const SOCKS5_DEFAULT_PORT = 1080;
+/** Chromium's port for a proxy scheme the browser authenticates to (net::ProxyServer); no scheme is http. */
+export const PROXY_DEFAULT_PORTS: Record<string, number> = {
+	http: 80,
+	https: 443,
+	socks5: 1080,
+};
 
 /**
- * The "host:port" the browser looks a SOCKS5 proxy's credentials up by: the
- * proxy's canonical host and port, as net::HostPortPair prints them.
+ * The "scheme://host:port" the browser looks a proxy's credentials up by: the
+ * scheme it speaks to the proxy, and the proxy's canonical host and port as
+ * net::HostPortPair prints them. With the scheme in the key, credentials given
+ * for a TLS proxy are never answered to a plaintext one at the same address.
  */
-export function socks5ProxyKey(server: string): string {
-	const { url, port } = ProxyHelper.parseServer(server);
-	let host = url.replace(/^\[|\]$/g, "").toLowerCase();
-	// The URL parser writes an IPv6 address in its one canonical form.
-	if (host.includes(":")) host = new URL(`http://[${host}]`).hostname;
-	return `${host}:${port || SOCKS5_DEFAULT_PORT}`;
+export function proxyCredentialsKey(server: string): string {
+	const scheme = proxyScheme(server);
+	const endpoint = server.replace(/^\w+:\/\//, "");
+	// As http, the URL parser canonicalizes the host as Chromium does:
+	// lowercase, IPv4 in dotted decimal, IPv6 in its one bracketed form. A
+	// scheme it does not know keeps the port as given, in decimal.
+	const host = new URL(`http://${endpoint}`).hostname;
+	const port = new URL(`proxy://${endpoint}`).port;
+	return `${scheme}://${host}:${port || PROXY_DEFAULT_PORTS[scheme]}`;
+}
+
+function proxyScheme(server: string): string {
+	return (ProxyHelper.parseServer(server).schema ?? "http").toLowerCase();
 }
 
 /**
- * A socks5 proxy without its credentials, for Playwright (which refuses them
- * for Chromium), and the credentials as proxy:socks5Credentials, which the
- * browser reads from its config rather than from argv.
+ * An http, https or socks5 proxy without its credentials, for Playwright, and
+ * the credentials as proxy:credentials, which the browser reads from its
+ * config: it answers the proxy itself, so the credentials are never in argv
+ * and Playwright never answers a challenge with them.
  */
-export function splitSocks5Credentials(
+export function splitProxyCredentials(
 	proxy: ProxyConfig | null | undefined,
 ): [ProxyConfig | null | undefined, Config | null] {
-	if (
-		!proxy?.username ||
-		ProxyHelper.parseServer(proxy.server).schema !== "socks5"
-	) {
-		return [proxy, null];
-	}
-	const username = proxy.username;
-	const password = proxy.password || "";
-	for (const [field, value] of [
-		["username", username],
-		["password", password],
-	]) {
-		const bytes = Buffer.byteLength(value, "utf-8");
-		if (bytes < 1 || bytes > 255) {
-			throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
+	if (!proxy) return [proxy, null];
+	const schema = proxyScheme(proxy.server);
+	if (!Object.hasOwn(PROXY_DEFAULT_PORTS, schema)) return [proxy, null];
+	const { username = "", password = "", ...stripped } = proxy;
+	// A password alone is an account too (Basic sends ":password"); SOCKS5
+	// refuses its empty username below.
+	if (!username && !password) return [stripped, null];
+	if (schema === "socks5") {
+		for (const [field, value] of [
+			["username", username],
+			["password", password],
+		]) {
+			const bytes = Buffer.byteLength(value, "utf-8");
+			if (bytes < 1 || bytes > 255) {
+				throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
+			}
 		}
 	}
-	const { username: _u, password: _p, ...stripped } = proxy;
-	return [stripped, { [socks5ProxyKey(proxy.server)]: { username, password } }];
+	return [
+		stripped,
+		{ [proxyCredentialsKey(proxy.server)]: { username, password } },
+	];
 }
 
 /** The config with proxy credentials masked, for printing. */
 export function maskedConfig(config: Config): Config {
-	const credentials = config["proxy:socks5Credentials"];
+	const credentials = config["proxy:credentials"];
 	if (!hasValue(credentials)) return config;
 	return {
 		...config,
-		"proxy:socks5Credentials": Object.fromEntries(
+		"proxy:credentials": Object.fromEntries(
 			Object.entries(credentials as Config).map(([key, entry]) => [
 				key,
-				{ username: entry.username, password: "***" },
+				// A proxy's username is often its access token.
+				{ username: "***", password: "***" },
 			]),
 		),
 	};
@@ -1589,9 +1646,14 @@ export interface LaunchOptions {
 	 * socks5; names resolve at the proxy either way). host:port alone is http.
 	 * Without one the browser connects directly, never through the system
 	 * proxy; hosts to reach directly go in `bypass`.
-	 * A socks5:// proxy may carry a username and password: the browser answers the proxy's RFC 1929 challenge with
-	 * them. They travel in the config's environment variables, never on the
-	 * command line. */
+	 * It may carry a username and password: the browser answers that proxy's
+	 * challenge with them, and no other. They travel in the config's
+	 * environment variables, never on the command line or to Playwright, so
+	 * Playwright's own Node-side requests (page.request, context.request,
+	 * route.fetch, the clientCertificates relay) do not authenticate to it;
+	 * pass the proxy with its credentials to request.newContext() for those.
+	 * A context's proxy may repeat the launch proxy's credentials, which it
+	 * drops; other credentials on a context's proxy throw ValueError. */
 	proxy?: ProxyConfig;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;
@@ -2064,7 +2126,7 @@ async function buildLaunchOptions({
 	addons = [...(addons ?? [])];
 	args = [...(args ?? [])];
 	if (proxy) proxy = ProxyHelper.normalize(proxy);
-	const [browserProxy, socks5Credentials] = splitSocks5Credentials(proxy);
+	const [browserProxy, proxyCredentials] = splitProxyCredentials(proxy);
 	readCertificatePaths(config);
 
 	headless ??= true;
@@ -2175,7 +2237,7 @@ async function buildLaunchOptions({
 		config.instantAnimations = true;
 	}
 	if (show_cursor) config.showcursor = true;
-	if (socks5Credentials) config["proxy:socks5Credentials"] = socks5Credentials;
+	if (proxyCredentials) config["proxy:credentials"] = proxyCredentials;
 
 	// ---- switches ----------------------------------------------------------
 	if (block_images) {

@@ -94,7 +94,7 @@ class ProxiedP2P {
   // The SOCKS5 proxy, when the context's proxy is one: the only kind that
   // carries UDP.
   std::optional<net::IPEndPoint> socks5_;
-  std::optional<net::Socks5Credentials> credentials_;
+  std::optional<net::ProxyCredentials> credentials_;
   net::ProxyInfo proxy_info_;
   std::unique_ptr<net::ProxyResolutionRequest> proxy_request_;
   std::unique_ptr<net::HostResolver::ResolveHostRequest> host_request_;
@@ -107,7 +107,7 @@ class ProxiedP2P {
 class ProxiedUdpSocket final : public net::DatagramServerSocket {
  public:
   ProxiedUdpSocket(std::optional<net::IPEndPoint> socks5,
-                   std::optional<net::Socks5Credentials> credentials,
+                   std::optional<net::ProxyCredentials> credentials,
                    net::ClientSocketFactory* client_socket_factory,
                    const net::NetworkTrafficAnnotationTag& traffic_annotation,
                    net::NetLog* net_log);
@@ -186,7 +186,7 @@ class ProxiedUdpSocket final : public net::DatagramServerSocket {
 
   const std::unique_ptr<net::UDPServerSocket> socket_;
   const std::optional<net::IPEndPoint> socks5_;
-  const std::optional<net::Socks5Credentials> credentials_;
+  const std::optional<net::ProxyCredentials> credentials_;
   const raw_ptr<net::ClientSocketFactory> client_socket_factory_;
   const net::NetworkTrafficAnnotationTag traffic_annotation_;
   // The identity's address, with the port held here.

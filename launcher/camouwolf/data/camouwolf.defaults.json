@@ -55,7 +55,7 @@
   },
   "proxy": {
     "default": null,
-    "about": "Proxy for the whole browser, in Playwright's format. A socks5:// proxy may carry a username and password.",
+    "about": "Proxy for the whole browser, in Playwright's format. An http://, https:// or socks5:// proxy may carry a username and password, which the browser answers that proxy with itself.",
     "examples": [
       {
         "server": "http://proxy.example.com:8080",

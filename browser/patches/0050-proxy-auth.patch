@@ -1,0 +1,94 @@
+diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
+--- a/net/http/http_auth_controller.cc
++++ b/net/http/http_auth_controller.cc
+@@ -14,6 +14,7 @@
+ #include "base/threading/platform_thread.h"
+ #include "base/values.h"
+ #include "net/base/auth.h"
++#include "net/base/host_port_pair.h"
+ #include "net/base/url_util.h"
+ #include "net/cert/x509_certificate.h"
+ #include "net/dns/host_resolver.h"
+@@ -28,6 +29,7 @@
+ #include "net/log/net_log_source.h"
+ #include "net/log/net_log_source_type.h"
+ #include "net/log/net_log_with_source.h"
++#include "net/socket/socks5_client_socket.h"  // CAMOUWOLF: ProxyCredentialsFor
+ #include "net/ssl/ssl_info.h"
+ #include "url/scheme_host_port.h"
+ 
+@@ -80,6 +82,24 @@
+   params.Set("target", HttpAuth::GetAuthTargetString(target));
+   params.Set("url", SanitizeUrlForNetLog(url, capture_mode));
+   return params;
++}
++
++// CAMOUWOLF: the credentials the launch gave for the proxy `challenger`
++// (proxy:credentials); a server never has any.
++std::optional<AuthCredentials> ConfiguredCredentials(
++    HttpAuth::Target target,
++    const url::SchemeHostPort& challenger) {
++  if (target != HttpAuth::AUTH_PROXY) {
++    return std::nullopt;
++  }
++  const std::optional<ProxyCredentials> configured =
++      ProxyCredentialsFor(challenger.scheme(),
++                          HostPortPair::FromSchemeHostPort(challenger));
++  if (!configured) {
++    return std::nullopt;
++  }
++  return AuthCredentials(base::UTF8ToUTF16(configured->username),
++                         base::UTF8ToUTF16(configured->password));
+ }
+ 
+ }  // namespace
+@@ -342,6 +362,13 @@
+         // choose a different auth scheme.
+         HistogramAuthEvent(AUTH_EVENT_REJECT);
+         InvalidateCurrentHandler(INVALIDATE_HANDLER_AND_DISABLE_SCHEME);
++      } else if (target_ == HttpAuth::AUTH_PROXY && embedded_identity_used_) {
++        // CAMOUWOLF: the proxy refused the launch's credentials. Fail here:
++        // passed on, the challenge would reach a login prompt.
++        net_log_.EndEventWithNetErrorCode(
++            NetLogEventType::AUTH_HANDLE_CHALLENGE,
++            ERR_INVALID_AUTH_CREDENTIALS);
++        return ERR_INVALID_AUTH_CREDENTIALS;
+       } else {
+         // Pass the challenge information back to the client.
+         PopulateAuthChallenge();
+@@ -447,6 +474,14 @@
+   http_auth_cache_->Remove(auth_scheme_host_port_, target_, handler_->realm(),
+                            handler_->auth_scheme(), network_anonymization_key_,
+                            identity_.credentials);
++
++  // CAMOUWOLF: refused credentials that are the launch's have had their one
++  // answer for this transaction, also when the cache sent them preemptively.
++  const std::optional<AuthCredentials> configured =
++      ConfiguredCredentials(target_, auth_scheme_host_port_);
++  if (configured && configured->Equals(identity_.credentials)) {
++    embedded_identity_used_ = true;
++  }
+ }
+ 
+ void HttpAuthController::PrepareIdentityForReuse() {
+@@ -491,6 +526,20 @@
+     // TODO(eroman): If the password is blank, should we also try combining
+     // with a password from the cache?
+     return true;
++  }
++
++  // CAMOUWOLF: a proxy's embedded identity is the one the launch gave for it,
++  // tried once per transaction as a URL's is, by a scheme that sends it (not
++  // Negotiate, which would spend it on the host's own ticket).
++  if (!embedded_identity_used_ && handler_->AllowsExplicitCredentials()) {
++    if (std::optional<AuthCredentials> configured =
++            ConfiguredCredentials(target_, auth_scheme_host_port_)) {
++      identity_.source = HttpAuth::IDENT_SRC_URL;
++      identity_.invalid = false;
++      identity_.credentials = *configured;
++      embedded_identity_used_ = true;
++      return true;
++    }
+   }
+ 
+   // Check the auth cache for a realm entry.

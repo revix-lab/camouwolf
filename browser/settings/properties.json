@@ -283,7 +283,7 @@
     "carriedBy": "launcher"
   },
   {
-    "property": "proxy:socks5Credentials",
+    "property": "proxy:credentials",
     "type": "dict"
   },
   {

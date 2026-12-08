@@ -34,6 +34,12 @@ export function toCamelCaseDict(
  * accepts a pre-launched Browser -- there is no way to expose a persistent
  * BrowserContext over a websocket endpoint. Reject those options up front
  * rather than accepting them and silently launching a throwaway profile.
+ *
+ * A client's connected browser is Playwright's own, so the launcher's check on
+ * a context's proxy credentials does not run there. The browser answers the
+ * launch proxy with the launch's account in every context, and Playwright
+ * answers every origin's challenge with a context proxy's credentials: give a
+ * client's context proxies no username or password.
  */
 export async function launchServer({
 	headless,

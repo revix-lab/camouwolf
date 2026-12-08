@@ -173,42 +173,85 @@ describe("the environment", () => {
 });
 
 describe("launcher-only keys", () => {
-	it("keys SOCKS5 credentials by the proxy's canonical host and port", () => {
-		expect(utils.socks5ProxyKey("socks5://Proxy.Example:1081")).toBe(
-			"proxy.example:1081",
-		);
-		expect(utils.socks5ProxyKey("socks5://127.0.0.1")).toBe("127.0.0.1:1080");
-		expect(utils.socks5ProxyKey("socks5://[0:0::1]:9050")).toBe("[::1]:9050");
+	it("keys proxy credentials by the proxy's scheme and canonical host and port", () => {
+		const key = utils.proxyCredentialsKey;
+		expect(key("socks5://Proxy.Example:1081")).toBe("socks5://proxy.example:1081");
+		expect(key("socks5://127.0.0.1")).toBe("socks5://127.0.0.1:1080");
+		expect(key("socks5://[0:0::1]:9050")).toBe("socks5://[::1]:9050");
+		expect(key("http://127.1")).toBe("http://127.0.0.1:80");
+		expect(key("HTTPS://proxy.example")).toBe("https://proxy.example:443");
+		expect(key("proxy.example")).toBe("http://proxy.example:80");
+		// Playwright accepts these and hands Chromium the normalized endpoint.
+		expect(key("http://proxy.example:8080/")).toBe("http://proxy.example:8080");
+		expect(key("http://proxy.example:08080")).toBe("http://proxy.example:8080");
+		expect(key("http://[::1]:8888/")).toBe("http://[::1]:8888");
+		expect(key("http://proxy.example:8080/path")).toBe("http://proxy.example:8080");
+		expect(key("http://u:p@proxy.example:8080")).toBe("http://proxy.example:8080");
+		// One address spoken to over TLS and in plaintext is two proxies.
+		expect(
+			new Set(["https", "http", "socks5"].map((s) => key(`${s}://proxy.example:8443`)))
+				.size,
+		).toBe(3);
 	});
 
-	it("takes SOCKS5 credentials off the proxy Playwright sees", () => {
-		const [proxy, credentials] = utils.splitSocks5Credentials({
-			server: "socks5://proxy.example:1081",
+	it.each([
+		["http://proxy.example:8080", "http://proxy.example:8080"],
+		["https://proxy.example", "https://proxy.example:443"],
+		["proxy.example", "http://proxy.example:80"],
+		["socks5://proxy.example:1081", "socks5://proxy.example:1081"],
+	])("takes %s's credentials off the proxy Playwright sees", (server, key) => {
+		const [proxy, credentials] = utils.splitProxyCredentials({
+			server,
 			username: "user",
 			password: "pass",
 		});
-		expect(proxy).toEqual({ server: "socks5://proxy.example:1081" });
+		expect(proxy).toEqual({ server });
 		expect(credentials).toEqual({
-			"proxy.example:1081": { username: "user", password: "pass" },
+			[key]: { username: "user", password: "pass" },
 		});
-		const http = {
-			server: "http://proxy.example:8080",
-			username: "u",
-			password: "p",
-		};
-		expect(utils.splitSocks5Credentials(http)).toEqual([http, null]);
+		expect(
+			utils.maskedConfig({ "proxy:credentials": credentials })[
+				"proxy:credentials"
+			],
+		).toEqual({ [key]: { username: "***", password: "***" } });
+	});
+
+	it("keeps a password given without a username", () => {
+		expect(
+			utils.splitProxyCredentials({
+				server: "http://proxy.example",
+				username: "",
+				password: "token",
+			}),
+		).toEqual([
+			{ server: "http://proxy.example" },
+			{ "http://proxy.example:80": { username: "", password: "token" } },
+		]);
 		expect(() =>
-			utils.splitSocks5Credentials({
+			utils.splitProxyCredentials({
+				server: "socks5://proxy.example",
+				password: "token",
+			}),
+		).toThrow("A SOCKS5 username is 1 to 255 bytes (RFC 1929)");
+	});
+
+	it("checks only a SOCKS5 credential's RFC 1929 length", () => {
+		expect(() =>
+			utils.splitProxyCredentials({
 				server: "socks5://proxy.example",
 				username: "u",
 				password: "x".repeat(256),
 			}),
 		).toThrow("A SOCKS5 password is 1 to 255 bytes (RFC 1929)");
 		expect(
-			utils.maskedConfig({ "proxy:socks5Credentials": credentials })[
-				"proxy:socks5Credentials"
-			],
-		).toEqual({ "proxy.example:1081": { username: "user", password: "***" } });
+			utils.splitProxyCredentials({
+				server: "http://proxy.example",
+				username: "u",
+				password: "x".repeat(256),
+			})[1],
+		).toEqual({
+			"http://proxy.example:80": { username: "u", password: "x".repeat(256) },
+		});
 	});
 
 	it("reads certificatePaths into base64 DER certificates", () => {

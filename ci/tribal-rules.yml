@@ -203,3 +203,36 @@ rules:
         - launcher/camouwolf/src/utils.ts
         - tests/native/network-exit.test.ts  # reads the running browser's
       pattern: '--(?:no-proxy-server|proxy-(?:server|pac-url|auto-detect|bypass-list))'
+
+  - id: proxy-auth-is-the-browsers
+    decision: >-
+      The browser answers a proxy's auth challenge itself, from
+      proxy:credentials, and only for a proxy challenge (AUTH_PROXY) whose
+      challenger is a configured proxy; a server's challenge never gets them.
+    why: >-
+      Credentials answered by the automation driver answer every origin's
+      challenge: Playwright's httpCredentials sent the proxy's username and
+      password to a site's 401. It also turns on Fetch interception and
+      disables the HTTP cache to do so, and a page can observe both.
+    required:
+      paths: [browser/patches/0050-proxy-auth.patch]
+      pattern: '^\+  if \(target != HttpAuth::AUTH_PROXY\) \{\n\+    return std::nullopt;'
+
+  - id: proxy-credentials-skip-playwright
+    decision: >-
+      The launch takes the username and password off an http, https or socks5
+      proxy before Playwright sees it: splitProxyCredentials, over the schemes
+      in PROXY_DEFAULT_PORTS, moves them into proxy:credentials. A context's
+      proxy, through the launcher's newContext/newPage, may only repeat the
+      launch proxy's credentials, which it drops; any other throws. So
+      Playwright's own Node-side requests (page.request, context.request,
+      route.fetch, the clientCertificates relay) do not authenticate to the
+      proxy, by decision.
+    why: >-
+      Playwright turns a proxy's username into httpCredentials, which answer
+      every origin's challenge, so the proxy's credentials reach websites
+      (proxy-auth-is-the-browsers). Only raw Playwright objects the launcher
+      never sees can still do that.
+    required:
+      paths: [launcher/camouwolf/src/utils.ts]
+      pattern: 'adjust\(contextProxyOptions\(options, launched\)\)[\s\S]*PROXY_DEFAULT_PORTS[^=]*=\s*\{\s*http: 80,\s*https: 443,\s*socks5: 1080,\s*\};[\s\S]*= splitProxyCredentials\(proxy\);'

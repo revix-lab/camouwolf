@@ -95,7 +95,7 @@ Left as stock Chromium has it, on purpose:
 | WebRTC looks like a machine at the proxy's exit: UDP through a SOCKS5 relay, the exit's address | `0030`, `0031` |
 | `http`, `https` and `socks5` proxies through the `proxy` option (`socks5h` is read as `socks5`; `host:port` alone is `http`) | launcher |
 | Direct connections without a proxy, never the system proxy, so sites see the exit the geoip lookup saw ([`no-proxy-means-direct`](ci/tribal-rules.yml)) | launcher |
-| SOCKS5 proxies with a username and password | `0041` |
+| HTTP, HTTPS and SOCKS5 proxies with a username and password, answered by the browser, never by Playwright | `0041`, `0050` |
 | IPv4-only without a proxy, so an IPv6 address cannot place the host elsewhere | `0028` |
 | CA certificates for a proxy that terminates TLS | `0045` |
 
