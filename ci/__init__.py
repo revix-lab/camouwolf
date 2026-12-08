@@ -1,4 +1,5 @@
-"""Camouwolf's static checks. A workflow only ever calls `python -m ci.<stage>`.
+"""Camouwolf's static checks. A workflow runs a suite through `python -m ci.<stage>`
+or a package.json script, never by calling the test runner.
 
   tribal-rules.yml     settled decisions, checked by run_native.py
   run_patch_guards.py  the patch series against the pinned Chromium tag

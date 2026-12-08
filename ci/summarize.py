@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Fold every result file into one verdict and one readable table.
+"""Fold the static checks' result files into one verdict and one readable table.
 
-Runs last in CI. A required suite that produced no result file is a failure, not
-a skip -- otherwise deleting a job would be the cheapest way to a green tick.
+In CI the verdict on the whole run is the `All tests passed` job's, not this
+one's. A required suite that produced no result file is a failure, not a skip
+-- otherwise deleting a job would be the cheapest way to a green tick.
 
 Run:
     python3 -m ci.summarize --results-dir .ci-work/results --require native_rules patch_guards
@@ -22,7 +23,7 @@ from ._util import RESULTS_DIR, log, read_upstream_sh, summary, write_json
 def render(records: Dict[str, dict], required: List[str], problems: List[str]) -> str:
     up = read_upstream_sh()
     lines = [
-        "## " + ("❌ Tests failed" if problems else "✅ Tests passed"),
+        "## " + ("❌ Static checks failed" if problems else "✅ Static checks passed"),
         "",
         f"Camouwolf `{up.get('version')}` (`{up.get('release')}`).",
         "",

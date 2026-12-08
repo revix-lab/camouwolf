@@ -13,6 +13,12 @@
 /browser/.work/
 /browser/**/.camouwolf-patched
 
+# --- left over from removed tooling ----------------------------------------
+# Older checkouts hold the downloaded fonts, whose licences forbid redistribution,
+/browser/bundle/fonts/
+# and packaged browser archives.
+/browser/dist/
+
 # --- test artifacts --------------------------------------------------------
 /tests/**/__pycache__/
 *.pyc
