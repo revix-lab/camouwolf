@@ -665,6 +665,7 @@ it("drops lifecycle records after operations on unknown ids", async () => {
 	await expect(manager.delete(id)).rejects.toThrow();
 	await manager.stop(id);
 	await new Promise<void>((resolve) => setImmediate(resolve));
+	// biome-ignore lint/complexity/useLiteralKeys: the records are private.
 	expect(manager["lifecycles"]?.size, "retained lifecycle records").toBe(0);
 });
 
