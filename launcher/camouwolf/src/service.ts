@@ -343,29 +343,37 @@ export async function startService(
 		if (reply !== "streaming") send(response, reply.status, reply.body);
 	};
 
-	const server = createServer((request, response) => {
-		handle(request, response).catch((error) => {
-			if (response.headersSent) {
-				response.destroy();
-				return;
-			}
-			if (error instanceof HttpError) {
-				if (error.status === 413) response.setHeader("Connection", "close");
-				send(response, error.status, failure(error.code, error.message));
-			} else if (error instanceof EnvironmentError) {
-				send(response, STATUS[error.code], failure(error.code, error.message));
-			} else {
-				logger(
-					`service: ${request.method} ${request.url?.split("?")[0]} failed: ${errorClass(error)}`,
-				);
-				send(
-					response,
-					500,
-					failure("internal", "The service failed; see its log."),
-				);
-			}
-		});
-	});
+	// The pipeline's Host check answers a missing Host too, as any wrong one.
+	const server = createServer(
+		{ requireHostHeader: false },
+		(request, response) => {
+			handle(request, response).catch((error) => {
+				if (response.headersSent) {
+					response.destroy();
+					return;
+				}
+				if (error instanceof HttpError) {
+					if (error.status === 413) response.setHeader("Connection", "close");
+					send(response, error.status, failure(error.code, error.message));
+				} else if (error instanceof EnvironmentError) {
+					send(
+						response,
+						STATUS[error.code],
+						failure(error.code, error.message),
+					);
+				} else {
+					logger(
+						`service: ${request.method} ${request.url?.split("?")[0]} failed: ${errorClass(error)}`,
+					);
+					send(
+						response,
+						500,
+						failure("internal", "The service failed; see its log."),
+					);
+				}
+			});
+		},
+	);
 
 	try {
 		server.listen(0, "127.0.0.1");
