@@ -352,7 +352,7 @@ future upstream consumer of the flag landing unnoticed.
 **This only covers layer C.** The CDP-side tells (`Runtime.enable`'s
 `executionContextCreated` leak, init-script residue, the isolated-world seam)
 are the driver's responsibility, handled in `camoucore.camouwolf.switches` (camoucore) and verified by
-the build-tester (`ci/run_build_tester.py`). No browser patch can fix a driver that announces
+the [Build Tester](../tests/README.md). No browser patch can fix a driver that announces
 itself.
 
 ### 0018 — ucrt math
@@ -392,8 +392,8 @@ instead of the host's adapter, so `getAvailability()` resolves `false` and
 `requestDevice()` rejects with `NotFoundError: Bluetooth adapter not available.`
 Answering from the host's radio would let any page see whether the machine has
 one and open a chooser listing the devices around it. A DevTools Bluetooth
-emulation still replaces the absent central. `tests/native/test_web_bluetooth.py`
-checks it against a fake BlueZ with a powered adapter. `EyeDropper` needs
+emulation still replaces the absent central. [`tests/native/web-bluetooth.test.ts`](../tests/native/web-bluetooth.test.ts)
+checks it on a Mac with a powered controller. `EyeDropper` needs
 nothing: it is already exposed on every identity, as on Linux Chrome.
 
 ### 0020 — system colors
@@ -901,7 +901,8 @@ of a canvas with antialiased text differed from read 2, on Linux GL, Vulkan and
 SwiftShader backends alike, and on no real Windows machine. The backing now reads the
 premultiplied pixels back and unpremultiplies them on the CPU, as the later
 reads do. `--disable-accelerated-2d-canvas` (the `virtual-gpu` launch) never
-had the problem. Regression test: `tests/native/test_canvas_readback.py`.
+had the problem. The macOS regression test exercises the accelerated canvas
+with Skia Graphite. See [`tests/native/canvas.test.ts`](../tests/native/canvas.test.ts).
 
 ### 0038 — protocol wheel ticks
 

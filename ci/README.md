@@ -20,7 +20,7 @@ A suite named in `--require` that left no result file is a failure, not a skip.
 
 ## The binary
 
-Browser stages take the browser from `--binary` or `$CAMOUWOLF_BINARY`. There is
+Legacy Python browser stages take the browser from `--binary` or `$CAMOUWOLF_BINARY`. There is
 no default path, and no stage builds one implicitly. Every launch goes through
 the installed Python launcher (`ci.browser.launcher_options`; see "The
 driver"), on an Xvfb the
@@ -38,8 +38,6 @@ desktop, headless or not.
 | `ci.run_build` | `build` | builds | `build.sh`, then `browser/scripts/fetch-fonts.py --extract`, then `scripts/release-camouwolf.sh --skip-build --no-release`, then the archive's checksum |
 | `ci.run_install` | `install` | yes | Unpacks the archive (or takes `--binary`), checks the layout and `version.json`, runs `--version`, launches once. Prints and outputs `binary` |
 | `ci.run_skiplist_audit` | `skiplist_audit` | yes | Runs every `ci/skiplist.yml` entry with the skiplist empty; an entry that passes is stale and fails the audit |
-| `ci.run_build_tester` | `build_tester` | yes | `tests/build-tester`: what a page reads against what the launcher claimed, over several drawn identities and locales (`ci/build-tester.yml`) |
-| `ci.run_native --subset browser` | `native_browser` | yes | `tests/native`: no process or profile directory outlives a launch; a killed browser is survivable; a canvas reads back the same pixels from its first read on; WebRTC keeps off UDP when the launcher blocks it; a SOCKS5 proxy carries page and WebRTC traffic, with a password too; each behaviour launch option does what it says |
 | `ci.run_playwright` | `playwright` (`playwright-NofM` per shard) | yes | The upstream playwright-python suite, launched through the launcher by `ci/pw_camouwolf_plugin.py`. `--shard 2/4`, `--only <path or node id>`, `--playwright-tag` |
 | `ci.run_sundial` | `sundial` | yes | The stealth scan. Off until `ci/sundial.yml` says `enabled: true`; see below |
 
@@ -63,8 +61,6 @@ python -m ci.run_patch_guards
 
 export CAMOUWOLF_BINARY=/path/to/camouwolf
 python -m ci.run_install --binary "$CAMOUWOLF_BINARY"
-python -m ci.run_build_tester
-python -m ci.run_native --subset browser
 python -m ci.run_playwright --only tests/async/test_click.py   # or the whole suite, ~10 min
 python -m ci.run_skiplist_audit
 ```
@@ -73,6 +69,9 @@ python -m ci.run_skiplist_audit
 a venv for it from the suite's own pins. `--python` (or `$CI_SUITE_PYTHON`)
 reuses an interpreter that already has Playwright and the suite's test
 dependencies.
+
+For local macOS browser tests, use `CAMOUWOLF_EXECUTABLE_PATH=/path/to/camouwolf pnpm test:browser`.
+See [the Node test instructions](../tests/README.md).
 
 ## The driver
 

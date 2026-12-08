@@ -1,19 +1,39 @@
-# tests/
+# Tests
 
-The suites that need a browser or check the repository as a whole. The
-launcher's own unit tests live with it, in camoucore.
-Every suite here is run through its stage in [`ci/`](../ci/README.md), which
-supplies the binary, the private X display and the result file; none is meant
-to be started by hand with a bare `pytest`.
+Install the root pnpm workspace on macOS arm64. Use the locally built executable
+for browser tests.
 
-| Path | Stage | What it checks |
-|---|---|---|
-| `build-tester/` | `python -m ci.run_build_tester` | Launches several drawn identities through the launcher and compares what a page reads -- navigator, client hints and their request headers, workers, timezone and locale, WebGL, screen, fonts, voices -- against what the launcher claimed. Also page-side checks for automation, tampering and headless tells. Policy in `ci/build-tester.yml`. |
-| `native/` | `python -m ci.run_native` | `test_tribal_rules.py`: the decisions in `ci/tribal-rules.yml` (no browser). `test_no_leaks.py`, `test_crash_recovery.py`: no process or profile directory outlives a launch; a killed browser is survivable. |
-| `playwright/` | `python -m ci.run_playwright` | Camouwolf's own Playwright tests. The upstream suite is fetched at run time and is not copied here. |
+```sh
+pnpm install --frozen-lockfile
+export CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app/Contents/MacOS/Camouwolf
+pnpm test:browser
+```
 
-Functionality and stealth fail independently. A patch can spoof a surface and
-break ordinary web behaviour, which the upstream Playwright suite catches; or
-it can leave every Playwright test passing and spoof nothing, most often
-because the launcher writes a config key no patch reads. The build-tester
-catches that, by comparing what the browser reports with what was claimed.
+The browser projects use Vitest and the public Camouwolf launcher. The
+executable path is required. Browsers launch headless by default. Set
+`CAMOUWOLF_TEST_HEADED=1` to open real windows during an interactive run.
+
+Each test sets Chromium’s supported `BREAKPAD_DUMP_LOCATION` to its temporary
+directory. This keeps Crashpad active for the renderer crash test and keeps its
+minidump out of the user's Chromium profile. The suite checks for leftover
+Camouwolf processes after Vitest exits.
+
+| Project | Coverage |
+| --- | --- |
+| `build-tester` | Four macOS identity draws and comparisons with the unmodified local page probes, including request headers and workers. Headless and WebGPU observations run and are reported separately. |
+| `native` | Process and profile cleanup, crash recovery, canvas readback, WebRTC, Bluetooth and launch behavior. The Bluetooth control uses Apple's controller inventory. |
+| `protocols` | macOS wheel deltas, drag buttons, trusted automation input and closed shadow roots. The native SOCKS5 fixture exercises authenticated page and WebRTC traffic for patch 0041. |
+
+To run one project after building the launcher, use
+`pnpm exec vitest run --project <project>`. Passing a test path restricts that
+project further. The launcher keeps its own entry points.
+
+```sh
+pnpm --dir launcher test
+pnpm --dir launcher test:browser
+pnpm typecheck
+python3 -m ci.run_native --subset rules
+```
+
+The static Python rules and the legacy Python CI stages still use their current
+entry points. The Node projects do not need Chromium source files or Xvfb.

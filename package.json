@@ -1,0 +1,12 @@
+{
+  "name": "camouwolf-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:browser": "pnpm --filter camouwolf build && (vitest run --project build-tester --project native --project protocols; result=$?; node tests/verify-browser-exit.mjs || exit 1; exit \"$result\")",
+    "typecheck": "pnpm --filter camouwolf build && pnpm --filter @camouwolf/browser-tests typecheck"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@camouwolf/browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "camouwolf": "workspace:*",
+    "playwright-core": "1.62.0",
+    "pngjs": "7.0.0",
+    "@types/pngjs": "6.0.5",
+    "typescript": "^5.8.3",
+    "vitest": "^4.0.0"
+  }
+}

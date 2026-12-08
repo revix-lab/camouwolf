@@ -17,35 +17,46 @@ rules:
     decision: No stage or test has a default browser path.
     why: >-
       A default path tests whatever build happens to be at it. Every browser
-      stage takes --binary or $CAMOUWOLF_BINARY and fails without one.
+      stage requires an explicit binary. Node tests read CAMOUWOLF_EXECUTABLE_PATH.
     forbidden:
-      paths: ["ci/*.py", "tests/**/*.py", ".github/workflows/*.yml"]
+      paths: ["ci/*.py", "tests/**/*.py", "tests/**/*.ts", ".github/workflows/*.yml"]
       except: ["ci/tests/*"]
-      pattern: 'browser-cache/|/home/[a-z]|\.camouwolf-build/chromium/src/out'
+      pattern: 'browser-cache/|/(?:home|Users)/[a-zA-Z]|\.camouwolf-build/chromium/src/out|camouwolf-build/dist/|/Applications/Camouwolf\.app|CAMOUWOLF_EXECUTABLE_PATH(?:\.trim\(\))?\s*(?:\|\||\?\?)'
 
   - id: no-window-on-a-desktop
-    decision: Every stage that launches a browser does it inside ci.browser.private_display().
-    why: >-
-      A CI stage run by hand on a workstation must not open a window on, or take
-      input focus from, the desktop of whoever is sitting at it.
+    decision: The Node browser test framework runs headless by default.
+    why: A test run on a workstation must leave desktop focus with its user unless they opt in.
+    required:
+      paths: [tests/browser.ts]
+      pattern: 'const headless = process\.env\.CAMOUWOLF_TEST_HEADED !== "1"[\s\S]*^\s*headless,'
+
+  - id: no-window-on-a-desktop-node-tests
+    decision: Node browser tests use the framework's launch mode.
+    why: A test file must not override the framework's headless default.
+    forbidden:
+      paths: ["tests/**/*.ts"]
+      except: ["tests/browser.ts"]
+      pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|headless|no-headless|visible)'
+
+  - id: no-window-on-a-desktop-python-stages
+    decision: Legacy Python browser stages still run in a private display.
+    why: These stages keep desktop focus with the user until they are retired.
     required:
       paths:
         - ci/run_playwright.py
         - ci/run_skiplist_audit.py
-        - ci/run_build_tester.py
         - ci/run_sundial.py
         - ci/run_install.py
-        - ci/run_native.py
       pattern: 'private_display\('
 
   - id: launches-go-through-the-launcher
-    decision: Tests launch with ci.browser.launcher_options(), never with a hand-written switch list.
+    decision: Browser tests launch through Camouwolf’s launcher API.
     why: >-
       What is tested must be the pair a user runs: this tree's launcher and the
       binary. A raw launch passes while the launcher's own switches are broken.
     forbidden:
-      paths: ["ci/run_*.py", "tests/native/*.py", "tests/build-tester/*.py"]
-      pattern: 'chromium\.launch\((?!\*\*)'
+      paths: ["ci/run_*.py", "tests/native/*.py", "tests/build-tester/*.py", "tests/**/*.ts"]
+      pattern: '\b(?:chromium|firefox|webkit)\s*\.\s*launch(?:PersistentContext|Server)?\s*\((?!\s*\*\*)'
 
   - id: workflows-call-ci-stages
     decision: A workflow step that runs a suite calls `python -m ci.<stage>`, not the suite.
@@ -154,8 +165,8 @@ rules:
       Answering from the host's adapter tells a page whether the machine has a
       radio and opens a chooser listing the devices around it. A key would be
       one more value to draw and keep coherent, for an answer a real machine
-      without a radio already gives. tests/native/test_web_bluetooth.py checks
-      it against a fake BlueZ with a powered adapter.
+      without a radio already gives. tests/native/web-bluetooth.test.ts checks it on a Mac with a
+      powered Bluetooth controller.
     required:
       paths: [browser/patches/0019-platform-web-features.patch]
       pattern: 'bluetooth::mojom::CentralState::ABSENT'
