@@ -44,8 +44,15 @@ export {
 } from "./service-client.js";
 export const LOCK_FILE = "service.lock";
 
-/** What stopping the environments came to: the ids of those that did not stop. */
-export type StopOutcome = { ok: true } | { ok: false; failed: string[] };
+/**
+ * What a stop came to: whether every environment stopped, the ids of those
+ * known not to, and the service files that could not be removed.
+ */
+export interface StopOutcome {
+	stopped: boolean;
+	failed: string[];
+	filesLeft: string[];
+}
 
 export interface SystemProxy {
 	/** A proxy's own protocol: macOS's web and secure web proxies are both HTTP. */
@@ -87,6 +94,11 @@ export interface ServiceOptions {
 	lockWaitMs?: number;
 	/** How long a one-time code is good for. */
 	codeTtlMs?: number;
+	/**
+	 * Aborted before the service is published, it gives up and leaves neither
+	 * service.json nor the lock; once published, it is ignored.
+	 */
+	signal?: AbortSignal;
 }
 
 export interface Service {
@@ -198,7 +210,8 @@ interface Route {
 
 /**
  * Start the service on a random port, or return null when another one holds
- * the lock: the kernel releases a lock with its process, so one is never stale.
+ * the lock or `signal` was aborted first: the kernel releases a lock with its
+ * process, so one is never stale.
  */
 export async function startService(
 	options: ServiceOptions = {},
@@ -214,7 +227,11 @@ export async function startService(
 	await fs.mkdir(store.root, { recursive: true, mode: 0o700 });
 	const lockFile = path.join(store.root, LOCK_FILE);
 	const stateFile = path.join(store.root, SERVICE_FILE);
-	const lock = await acquireLock(lockFile, options.lockWaitMs ?? 2000);
+	const lock = await acquireLock(
+		lockFile,
+		options.lockWaitMs ?? 2000,
+		options.signal,
+	);
 	if (lock === null) return null;
 	const logger = options.logger ?? (() => undefined);
 	const launch = options.launch ?? (Camouwolf as LaunchEnvironment);
@@ -238,6 +255,8 @@ export async function startService(
 	// Stop answers not yet sent, which the shutdown waits a moment for.
 	const answers: Promise<unknown>[] = [];
 	let host = "";
+	// Set in the step that decides the service serves; health answers only after.
+	let published = false;
 
 	/** A one-time code for the token, which the page redeems at /api/session. */
 	const issueCode = (): string => {
@@ -257,24 +276,37 @@ export async function startService(
 		return true;
 	};
 
-	// Stopping the environments, answered to a stop request before shutdown ends.
+	// Stopping the environments and removing the service's files: what a stop
+	// request is answered with, before the connections close.
 	let draining: Promise<StopOutcome> | undefined;
 	const drain = () => {
 		draining ??= (async (): Promise<StopOutcome> => {
 			logger("service: stopping");
 			server.close();
+			const outcome: StopOutcome = { stopped: true, failed: [], filesLeft: [] };
 			try {
 				await manager.stopAll();
-				return { ok: true };
 			} catch (error) {
 				logger(
 					`service: ${error instanceof EnvironmentError ? error.message : `stopping failed: ${errorClass(error)}`}`,
 				);
-				return {
-					ok: false,
-					failed: error instanceof EnvironmentError ? error.ids : [],
-				};
+				outcome.stopped = false;
+				if (error instanceof EnvironmentError) outcome.failed = error.ids;
 			}
+			// Unlinked while still held, so the next service locks a new file.
+			for (const file of [stateFile, lockFile]) {
+				try {
+					await fs.unlink(file);
+				} catch (error) {
+					const { code } = error as NodeJS.ErrnoException;
+					if (code === "ENOENT") continue;
+					outcome.filesLeft.push(path.basename(file));
+					logger(
+						`service: could not remove ${file}: ${code ?? errorClass(error)}`,
+					);
+				}
+			}
+			return outcome;
 		})();
 		return draining;
 	};
@@ -286,7 +318,7 @@ export async function startService(
 	const shutdown = () => {
 		shuttingDown ??= (async () => {
 			const outcome = await drain();
-			// Stop answers get a moment to be sent before the connections go;
+			// Stop answers share a moment to be sent before the connections go;
 			// one queued behind an event stream on its connection never would.
 			const waited = new AbortController();
 			await Promise.race([
@@ -298,21 +330,9 @@ export async function startService(
 			waited.abort();
 			for (const stream of streams) stream.end();
 			server.closeAllConnections();
-			// Unlinked while still held, so the next service locks a new file.
-			let cleaned = true;
-			for (const file of [stateFile, lockFile]) {
-				try {
-					await fs.unlink(file);
-				} catch (error) {
-					cleaned = false;
-					logger(
-						`service: could not remove ${file}: ${(error as NodeJS.ErrnoException).code ?? errorClass(error)}`,
-					);
-				}
-			}
 			fsSync.closeSync(lock);
 			logger("service: stopped");
-			const code = outcome.ok && cleaned ? 0 : 1;
+			const code = outcome.stopped && !outcome.filesLeft.length ? 0 : 1;
 			finish(code);
 			return code;
 		})();
@@ -324,13 +344,16 @@ export async function startService(
 			method: "GET",
 			path: /^\/api\/health$/,
 			// Names this service, so a client can tell it from another server on a reused port.
-			run: () =>
-				ok({
+			run: () => {
+				if (!published)
+					throw new HttpError(503, "starting", "The service is starting.");
+				return ok({
 					ok: true,
 					pid: process.pid,
 					startedAt,
 					environments: manager.runningCount(),
-				} satisfies ServiceHealth),
+				} satisfies ServiceHealth);
+			},
 		},
 		{
 			method: "POST",
@@ -533,6 +556,14 @@ export async function startService(
 			startedAt,
 		};
 		await writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+		// The one decision whether this serves, made on this event loop: a
+		// cancel or signal before it wins, and none after it.
+		if (options.signal?.aborted) {
+			logger("service: cancelled before it served");
+			await shutdown();
+			return null;
+		}
+		published = true;
 		logger(`service: listening on ${host}`);
 		return { port, token, shutdown, closed };
 	} catch (error) {
@@ -543,18 +574,19 @@ export async function startService(
 }
 
 /**
- * Lock `file` for this process, or null when another holds it past `waitMs`:
- * a client's probe holds it for a moment, and must not make this one give up.
- * Which of several starting services serves is the client's to decide
- * (ensureService ends the others). A lock taken on a file a stopping service
- * has just unlinked is dropped and taken again.
+ * Lock `file` for this process, or null when another holds it past `waitMs`
+ * or `signal` is aborted: a client's probe holds it for a moment, and must not
+ * make this one give up. A lock taken on a file a stopping service has just
+ * unlinked is dropped and taken again.
  */
 async function acquireLock(
 	file: string,
 	waitMs: number,
+	signal?: AbortSignal,
 ): Promise<number | null> {
 	const deadline = Date.now() + waitMs;
 	for (;;) {
+		if (signal?.aborted) return null;
 		let fd: number;
 		try {
 			fd = fsSync.openSync(

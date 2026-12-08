@@ -49,14 +49,24 @@ store root (~/Library/Application Support/camouwolf/)
   turn is made again. They fail with "a service holds the lock and does not
   answer" only when that is so at the deadline. A service that holds the lock
   is never replaced, since two managers would run on one store.
-- **A client owns the services it starts.** Whatever `ui` or `start` comes
-  to, success or failure, it ends with SIGTERM every service process it
-  started except the one it returns. So no starter becomes the service later
-  on its own: not after the client has given up, and not after a stop. When
-  several start at once, one service takes the lock, every client uses it,
-  and the other starters are ended by their clients. A service handles
-  SIGTERM from before it takes the lock, so one ended while starting removes
-  `service.json` and the lock as it would at any other time.
+- **A starting service decides alone whether it serves.** A client starts
+  each service process with an IPC channel. The process publishes itself in
+  one step on its own event loop: after it listens and has written
+  `service.json`, it checks whether it was cancelled; if not, it serves, and
+  only from then does health answer (503 `starting` before). A cancel, or the
+  channel closing because its client died or was interrupted, cancels it
+  only before that step. A cancelled process removes `service.json` and the
+  lock and exits. A published one tells its client `published` and closes the
+  channel; from then on no client can cancel it, and only a stop or a signal
+  ends it.
+- **A client never ends a service.** Whatever `ui` or `start` comes to,
+  success or failure, it sends a cancel to every service process it started
+  and waits up to 2 s for each to answer `published` or `cancelled`. One that
+  says nothing is reported and let go of, and the closed channel cancels it
+  if it has not published. So no starter becomes the service later on its
+  own: not after the client has given up or been interrupted, and not after a
+  stop. When several start at once, one publishes, every client uses it, and
+  the others are cancelled by their clients.
 - **`service.json`** is written after the service listens, through the
   store's `writeAtomic`
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
@@ -64,14 +74,21 @@ store root (~/Library/Application Support/camouwolf/)
 - **Shutdown.** `POST /api/service/stop`, SIGTERM, SIGINT and SIGHUP take one
   path, run once whichever starts it:
   1. stop accepting connections;
-  2. `stopAll()`, whose outcome every stop request gets as its answer;
-  3. wait up to 2 s for each stop answer to be sent, or its client to go: an
-     answer queued behind an event stream on its connection would never be;
-  4. end the event streams and close the connections;
-  5. remove `service.json` and the lock;
-  6. exit, non-zero if an environment did not stop or a file could not be
-     removed. A file left is logged with its path and error code, and
-     `service stop` reports it and exits non-zero.
+  2. `stopAll()`;
+  3. remove `service.json` and the lock, still holding it, so the next
+     service locks a new file. A file left is logged with its path and error
+     code;
+  4. answer every stop request with what steps 2 and 3 came to,
+     `{stopped, failed, filesLeft}`: whether every environment stopped, the
+     ids of those that did not, the names of the files left;
+  5. wait for the answers to be sent, or their clients to go, up to 2 s for
+     all of them together: an answer queued behind an event stream on its
+     connection would never be;
+  6. end the event streams, close the connections and release the lock;
+  7. exit, non-zero if an environment did not stop or a file was left.
+
+  `service stop` prints the answer it got and exits non-zero on either
+  failure.
 
   Environments are launched with Playwright's own signal handlers off, so a
   signal reaches this path and not a Playwright exit that leaves the files. A
@@ -144,7 +161,7 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 
 | Method and path | Calls | Answer |
 |---|---|---|
-| `GET /api/health` | | `{ok: true, pid, startedAt, environments}`, the running count from memory. |
+| `GET /api/health` | | `{ok: true, pid, startedAt, environments}`, the running count from memory; 503 `starting` until the service is published. |
 | `POST /api/session/code` | | `{code}`: a one-time code for the token. |
 | `POST /api/session` | | Body `{code}`. `{token}` once per code; 401 `code` otherwise. No token needed. |
 | `GET /api/environments` | `list()` | `{environments, unreadable}` |
@@ -156,7 +173,7 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 | `POST /api/environments/:id/stop` | `stop` | 204 |
 | `GET /api/system-proxy` | `scutil --proxy` | `{proxies: [{scheme, host, port}]}`: the web and secure web proxies (both `http`) and SOCKS (`socks5`) that are on. Their passwords stay in the Keychain. |
 | `GET /api/events` | manager events | A `text/event-stream`, each event as `data: {type, id, state, exit?, warning?}`, plus a heartbeat comment every 15 s. Read it with `fetch()`, not `EventSource`, which cannot send the token header. |
-| `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to: `{ok: true}`, or `{ok: false, failed: ids}`. The service then shuts down. |
+| `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to and the service's files are removed or not: `{stopped, failed: ids, filesLeft: names}`. The service then shuts down. |
 
 An error is `{error: {code, message}}`:
 

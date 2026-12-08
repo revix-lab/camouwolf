@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline/promises";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { ensureModel } from "fpgen-js";
 import {
 	allowGeoip,
@@ -172,19 +172,19 @@ serviceCommand(service, "stop")
 		const { stopService } = await serviceModule();
 		const outcome = await stopService({ root });
 		if (!outcome) console.log("The service is not running.");
-		else if (outcome.ok) console.log("The service has stopped.");
+		else if (outcome.stopped && !outcome.filesLeft.length)
+			console.log("The service has stopped.");
 		else {
-			console.error(
-				outcome.failed.length
-					? `The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`
-					: "The service has stopped, but stopping its environments failed; its log has why.",
-			);
-			process.exitCode = 1;
-		}
-		if (outcome?.filesLeft) {
-			console.error(
-				"The service could not remove service.json and its lock; its log has why.",
-			);
+			if (!outcome.stopped)
+				console.error(
+					outcome.failed.length
+						? `The service has stopped, but environments ${outcome.failed.join(", ")} did not: their browsers may still run.`
+						: "The service has stopped, but stopping its environments failed; its log has why.",
+				);
+			if (outcome.filesLeft.length)
+				console.error(
+					`The service could not remove ${outcome.filesLeft.join(" and ")}; its log has why.`,
+				);
 			process.exitCode = 1;
 		}
 	});
@@ -205,9 +205,13 @@ serviceCommand(service, "status")
 
 serviceCommand(service, "run")
 	.description("Run the service in this process")
-	.action(async ({ root, log }) => {
+	// Set by the client that starts the service, which holds its IPC channel.
+	.addOption(new Option("--client").hideHelp())
+	.action(async ({ root, log, client }) => {
 		const { DEFAULT_LOG, runService } = await serviceModule();
-		process.exit(await runService({ root, logFile: log ?? DEFAULT_LOG }));
+		process.exit(
+			await runService({ root, logFile: log ?? DEFAULT_LOG, client }),
+		);
 	});
 
 program.command("mcp").description("Serve browser tools over MCP stdio");

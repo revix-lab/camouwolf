@@ -41,6 +41,7 @@ export const DEFAULT_LOG = path.join(
 	PRODUCT.name,
 	"service.log",
 );
+const CANCEL_WAIT_MS = 2000;
 
 /**
  * `running`: the lock is held and health names service.json's service.
@@ -55,10 +56,11 @@ export type ServiceStatus =
 /**
  * Run the service in this process until a stop request, SIGTERM, SIGINT or
  * SIGHUP, logging to `logFile`, and return its exit code: 0 when another
- * service holds the lock.
+ * service holds the lock or the service was cancelled. `client`: started by
+ * spawnService, over whose IPC channel it can be cancelled until published.
  */
 export async function runService(
-	options: ServiceOptions & { logFile: string },
+	options: ServiceOptions & { logFile: string; client?: boolean },
 ): Promise<number> {
 	// Both are read as their modules load, before this runs, so neither can be
 	// cleared here; the detached service is started without them.
@@ -94,23 +96,54 @@ export async function runService(
 	const logger = (line: string) => {
 		if (logging) log.write(`${new Date().toISOString()} ${line}\n`);
 	};
-	// Handled from before the lock is taken: a signal while starting, as from
-	// the client that started this one, shuts down once started.
+	// A signal before the service is published cancels it; after, shuts it down.
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-	let stopping = false;
+	const cancel = new AbortController();
 	let service: Service | null = null;
 	const stop = () => {
-		stopping = true;
+		cancel.abort();
 		void service?.shutdown();
 	};
 	for (const signal of signals) process.on(signal, stop);
+	// The client that started this holds a channel to it until it is published:
+	// a cancel on it, or its closing as the client dies, cancels this.
+	const started = options.client === true;
+	if (started) {
+		process.on("message", (message) => {
+			if (message === "cancel") cancel.abort();
+		});
+		process.once("disconnect", () => cancel.abort());
+		// Closed before this listened, as by a client that has already gone.
+		if (!process.connected) cancel.abort();
+	}
 	try {
-		service = await startService({ ...options, logger });
+		const starting = startService({
+			...options,
+			logger,
+			signal: cancel.signal,
+		});
+		// The client hears once whether this serves, then lets go of it.
+		if (started)
+			void starting
+				.then(
+					(running) => running !== null,
+					() => false,
+				)
+				.then((serving) => {
+					if (process.connected)
+						process.send?.(serving ? "published" : "cancelled", () => {
+							if (process.connected) process.disconnect();
+						});
+				});
+		service = await starting;
 		if (!service) {
-			logger("service: another service holds the lock");
+			logger(
+				cancel.signal.aborted
+					? "service: cancelled"
+					: "service: another service holds the lock",
+			);
 			return 0;
 		}
-		if (stopping) void service.shutdown();
 		return await service.closed;
 	} catch (error) {
 		logger(`service: could not start: ${(error as Error).message}`);
@@ -121,15 +154,20 @@ export async function runService(
 	}
 }
 
-/** A service process a client started, which it ends unless it is the service. */
+/**
+ * A service process a client started. Only the process decides whether it
+ * serves: `cancel` asks it to give up unless it already does, waits up to
+ * `waitMs` for its answer, then lets go of it. A process let go of before it
+ * serves gives up by itself.
+ */
 export interface StartedService {
-	pid?: number;
-	end(): void;
+	cancel(waitMs: number): Promise<"published" | "cancelled" | "silent">;
 }
 
 /**
- * Start `camouwolf service run` detached, outliving this command. DEBUG and
- * NODE_DEBUG are left out: their output would print the browser's proxy.
+ * Start `camouwolf service run` detached, outliving this command, over an IPC
+ * channel it closes once published. DEBUG and NODE_DEBUG are left out: their
+ * output would print the browser's proxy.
  */
 export function spawnService(root: string, logFile: string): StartedService {
 	// The service resolves it too; checked here, a missing one fails at once.
@@ -141,16 +179,34 @@ export function spawnService(root: string, logFile: string): StartedService {
 			fileURLToPath(new URL("./cli.js", import.meta.url)),
 			"service",
 			"run",
+			"--client",
 			"--root",
 			root,
 			"--log",
 			logFile,
 		],
-		{ detached: true, stdio: "ignore", env },
+		{ detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env },
 	);
 	child.unref();
-	// ChildProcess.kill signals nothing once the child has been reaped.
-	return { pid: child.pid, end: () => void child.kill("SIGTERM") };
+	// The child says once whether it serves; gone without a word, it does not.
+	const answer = new Promise<"published" | "cancelled">((resolve) => {
+		child.on("message", (message) => {
+			if (message === "published" || message === "cancelled") resolve(message);
+		});
+		child.once("disconnect", () => resolve("cancelled"));
+		child.once("error", () => resolve("cancelled"));
+	});
+	return {
+		cancel: async (waitMs) => {
+			if (child.connected) child.send("cancel", () => undefined);
+			const result = await Promise.race([
+				answer,
+				sleep(waitMs, "silent" as const, { ref: false }),
+			]);
+			if (child.connected) child.disconnect();
+			return result;
+		},
+	};
 }
 
 /** Whether a service exists for `root`, and whether it can be used. */
@@ -171,9 +227,9 @@ export async function serviceStatus(
  * The running service. Whenever no service holds the lock, as after one has
  * stopped or a start lost its turn, one is started in the background, at most
  * once a second: a start takes about that long to take the lock. Whatever the
- * outcome, every service process this call started is ended but the one it
- * returns, so none becomes the service later, after this call has given up
- * or a stop.
+ * outcome, every service process this call started is cancelled, so none that
+ * has not served yet becomes the service later, after this call has given up
+ * or a stop; one that serves already answers so and is left alone.
  */
 export async function ensureService({
 	root = DEFAULT_ROOT,
@@ -188,8 +244,6 @@ export async function ensureService({
 } = {}): Promise<ServiceState> {
 	const deadline = Date.now() + timeoutMs;
 	const started: StartedService[] = [];
-	// null, not undefined: a child that never got a pid must never match it.
-	let kept: number | null = null;
 	let startedAt = -Infinity;
 	try {
 		for (;;) {
@@ -197,10 +251,7 @@ export async function ensureService({
 				root,
 				Math.min(5000, deadline - Date.now()),
 			);
-			if (status.state === "running") {
-				kept = status.service.pid;
-				return status.service;
-			}
+			if (status.state === "running") return status.service;
 			const left = deadline - Date.now();
 			if (left <= 0)
 				throw new Error(
@@ -215,7 +266,14 @@ export async function ensureService({
 			await sleep(Math.min(100, left));
 		}
 	} finally {
-		for (const child of started) if (child.pid !== kept) child.end();
+		const answers = await Promise.all(
+			started.map((child) => child.cancel(CANCEL_WAIT_MS)),
+		);
+		const silent = answers.filter((answer) => answer === "silent").length;
+		if (silent)
+			process.stderr.write(
+				`camouwolf: ${silent} service process(es) did not answer a cancel within ${CANCEL_WAIT_MS / 1000} s; released, they give up by themselves.\n`,
+			);
 	}
 }
 
@@ -250,7 +308,8 @@ export async function openUi({
 
 /**
  * Stop the running service, and wait until that instance is gone: its lock
- * free, or held by a service started since.
+ * free, or held by a service started since. The outcome is the service's own
+ * answer, sent once it has stopped its environments and removed its files.
  */
 export async function stopService({
 	root = DEFAULT_ROOT,
@@ -258,7 +317,7 @@ export async function stopService({
 }: {
 	root?: string;
 	timeoutMs?: number;
-} = {}): Promise<(StopOutcome & { filesLeft: boolean }) | null> {
+} = {}): Promise<StopOutcome | null> {
 	const deadline = Date.now() + timeoutMs;
 	const status = await serviceStatus(root, Math.min(5000, timeoutMs));
 	if (status.state === "absent") return null;
@@ -285,11 +344,5 @@ export async function stopService({
 			);
 		await sleep(100);
 	}
-	// The service removes service.json before it frees the lock; one still
-	// naming it could not be removed.
-	const left = await recordedService(root);
-	return {
-		...(body as StopOutcome),
-		filesLeft: left?.pid === pid && left.startedAt === startedAt,
-	};
+	return body as StopOutcome;
 }
