@@ -30,6 +30,14 @@ const PAGES: Record<string, string> = {
 <a href="{other}/">Elsewhere</a>`,
 	"/guard": `<!doctype html><title>Allowed</title><body>
 <iframe src="{other}/off-frame"></iframe><script src="{other}/external"></script>`,
+	"/local-frames": `<!doctype html><title>Local frames</title><body>
+<iframe srcdoc="<button>Local srcdoc</button>"></iframe>
+<iframe src="data:text/html,<button>Local data</button>"></iframe>
+<script>
+const f = document.createElement("iframe");
+f.src = URL.createObjectURL(new Blob(["<button>Local blob</button>"], { type: "text/html" }));
+document.body.append(f);
+</script>`,
 	"/escaped": `<!doctype html><title>Outside</title><button>Outside domain content</button>`,
 	"/off-frame": `<!doctype html><button>Outside frame content</button>`,
 	"/frame": `<!doctype html><label>Card password <input type="password"></label>`,
@@ -237,14 +245,19 @@ describe("camouwolf mcp against the local browser", () => {
 		await tool("session_close", { session_id });
 	});
 
-	it("blocks outside frame navigations and hides redirected pages while allowing subresources", async () => {
+	it("hides committed outside frames and redirected pages while allowing subresources", async () => {
 		const { session_id } = await tool("session_open");
 		try {
-			await tool("navigate", { session_id, url: `${url}guard` });
+			const guarded = await call("navigate", {
+				session_id,
+				url: `${url}guard`,
+			});
+			if (guarded.isError)
+				expect(guarded.json.message).toContain("outside the allowed domains");
 			const allowed = await tool("snapshot", { session_id });
 			expect(allowed.snapshot).toContain("External resource loaded");
 			expect(allowed.snapshot).not.toContain("Outside frame content");
-			expect(fetched.has("/off-frame")).toBe(false);
+			expect(fetched.has("/off-frame")).toBe(true);
 			const redirected = await call("navigate", {
 				session_id,
 				url: `${url}redirect`,
@@ -254,6 +267,21 @@ describe("camouwolf mcp against the local browser", () => {
 			expect((await tool("snapshot", { session_id })).snapshot).not.toContain(
 				"Outside domain content",
 			);
+		} finally {
+			await tool("session_close", { session_id });
+		}
+	});
+
+	it("keeps srcdoc, data and blob frames readable and clickable on an allowed page", async () => {
+		const { session_id } = await tool("session_open");
+		try {
+			await tool("navigate", { session_id, url: `${url}local-frames` });
+			const { snapshot } = await tool("snapshot", { session_id });
+			for (const name of ["Local srcdoc", "Local data", "Local blob"])
+				await tool("click", {
+					session_id,
+					ref: refOf(snapshot, `button "${name}"`),
+				});
 		} finally {
 			await tool("session_close", { session_id });
 		}

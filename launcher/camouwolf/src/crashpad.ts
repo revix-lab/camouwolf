@@ -1,23 +1,46 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Browser, BrowserContext } from "playwright-core";
+import type { EnvVars } from "./utils.js";
 
-type Env = NodeJS.ProcessEnv;
+const inheritedLocations = new WeakMap<EnvVars, string>();
+
+/** Preserve the public env, with provenance for launches the library owns. */
+export function rememberInheritedCrashpad<T extends EnvVars>(
+	env: T,
+	source?: EnvVars,
+): T {
+	const location = source
+		? inheritedLocations.get(source)
+		: env.BREAKPAD_DUMP_LOCATION;
+	if (typeof location === "string") inheritedLocations.set(env, location);
+	return env;
+}
 
 /** Crashpad's default database is shared across Chromium profiles on macOS. */
-export async function launchWithCrashpad<T extends Browser | BrowserContext>(
-	env: Env | undefined,
-	launch: (env: Env) => Promise<T>,
-	persistent?: { profile?: string },
+export async function launchWithCrashpad<
+	T extends { close(options?: { reason?: string }): Promise<void> },
+>(
+	env: NodeJS.ProcessEnv | undefined,
+	launch: (env: NodeJS.ProcessEnv) => Promise<T>,
+	onEnd: (target: T, cleanup: () => void) => void,
+	profile?: string,
 ): Promise<T> {
+	const profilePath = profile ? path.resolve(profile) : undefined;
+	if (profilePath) {
+		const directory = path.join(profilePath, "Crashpad");
+		if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isSymbolicLink())
+			throw new Error(
+				`Crashpad directory ${directory} is a symbolic link. Use a directory inside the profile.`,
+			);
+	}
 	const settings = env ?? process.env;
 	const supplied = env?.BREAKPAD_DUMP_LOCATION;
-	if (typeof supplied === "string" && supplied) return launch(settings);
-	const profile = persistent?.profile;
-	const root = profile
-		? path.resolve(profile)
-		: fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-crashpad-"));
+	if (env && supplied && supplied !== inheritedLocations.get(env))
+		return launch(settings);
+	const root =
+		profilePath ??
+		fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-crashpad-"));
 	const directory = path.join(root, "Crashpad");
 	const cleanup = () => {
 		try {
@@ -30,17 +53,16 @@ export async function launchWithCrashpad<T extends Browser | BrowserContext>(
 	};
 	try {
 		fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-		const browser = await launch({
+		const target = await launch({
 			...settings,
 			BREAKPAD_DUMP_LOCATION: directory,
 		});
 		if (!profile) {
-			if (persistent) (browser as BrowserContext).on("close", cleanup);
-			else (browser as Browser).on("disconnected", cleanup);
+			onEnd(target, cleanup);
 			// Disconnect can precede process exit. Chromium can recreate the
 			// database during shutdown, before Playwright's close resolves.
-			const close = browser.close.bind(browser);
-			browser.close = async (options) => {
+			const close = target.close.bind(target);
+			target.close = async (options) => {
 				try {
 					await close(options);
 				} finally {
@@ -48,7 +70,7 @@ export async function launchWithCrashpad<T extends Browser | BrowserContext>(
 				}
 			};
 		}
-		return browser;
+		return target;
 	} catch (error) {
 		if (!profile) cleanup();
 		throw error;

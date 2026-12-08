@@ -26,7 +26,10 @@ interface Connected {
 		args?: Record<string, unknown>,
 	): Promise<{ json: any; text: string; raw: any; isError: boolean }>;
 	toolNames(): Promise<string[]>;
-	launched: (Browser & { crash(): void })[];
+	launched: (Browser & {
+		crash(): void;
+		openTab(url: string): { commit(url: string): void };
+	})[];
 }
 
 let client: Client | undefined;
@@ -87,6 +90,7 @@ describe("camoucore-mcp tools", () => {
 		fake.page.fileInput = true;
 		fake.page.navigatesDuringSnapshot = undefined;
 		fake.page.refFrameUrl = undefined;
+		fake.page.passwordValues = [];
 	});
 	afterEach(async () => {
 		await client?.close();
@@ -397,6 +401,53 @@ describe("camoucore-mcp tools", () => {
 		expect(pageCalls("click")).toEqual([]);
 	});
 
+	it("keeps the default browser page and HTTP cache when domains are configured", async () => {
+		const mcp = await connect({}, { allowedDomains: ["example.com"] });
+		await open(mcp);
+		expect(pageCalls("route")).toEqual([]);
+		expect(pageCalls("newContext")).toEqual([]);
+	});
+
+	it("isolates an OAuth tab crossing scope from the current form", async () => {
+		const mcp = await connect({}, { allowedDomains: ["example.com"] });
+		const session_id = await open(mcp);
+		const url = "https://example.com/form";
+		await mcp.tool("navigate", { session_id, url });
+		fake.page.tree = '- textbox "Name" [ref=e2]: saved input';
+		const popup = mcp.launched[0].openTab("https://example.com/oauth");
+		popup.commit("https://example.org/login");
+		const current = await mcp.tool("snapshot", { session_id });
+		expect(current.isError).toBe(false);
+		expect(current.json.url).toBe(url);
+		expect(current.json.snapshot).toContain("saved input");
+		const listed = await mcp.tool("tabs", { session_id });
+		expect(listed.json.tabs[1]).toMatchObject({
+			url: "about:blank",
+			title: "",
+		});
+		expect(
+			(await mcp.tool("switch_tab", { session_id, index: 1 })).isError,
+		).toBe(true);
+		expect((await mcp.tool("snapshot", { session_id })).json.url).toBe(url);
+	});
+
+	it("lets non-HTTP child refs inherit their parent's domain scope", async () => {
+		const mcp = await connect({}, { allowedDomains: ["example.com"] });
+		const session_id = await open(mcp);
+		await mcp.tool("navigate", { session_id, url: "https://example.com/" });
+		for (const url of [
+			"about:srcdoc",
+			"data:text/html,example",
+			"blob:https://example.com/object",
+		]) {
+			fake.page.refFrameUrl = url;
+			expect(
+				(await mcp.tool("click", { session_id, ref: "f1e2" })).isError,
+				url,
+			).toBe(false);
+		}
+	});
+
 	it("navigates to web pages only", async () => {
 		const mcp = await connect();
 		const session_id = await open(mcp);
@@ -468,6 +519,29 @@ describe("camoucore-mcp tools", () => {
 		} finally {
 			now.mockRestore();
 		}
+	});
+
+	it("hides the entire password field unless its value exactly matches a secret", async () => {
+		const seed = "JBSWY3DPEHPK3PXP";
+		const fixed = "unconfigured-password";
+		const secrets = new Secrets({
+			"example.com": { password: "configured-password", otp: { totp: seed } },
+		});
+		const code = secrets.valueFor("otp", "https://example.com/");
+		const mcp = await connect({}, { secrets });
+		const session_id = await open(mcp);
+		fake.page.passwordValues = [fixed + code, "configured-password", code];
+		fake.page.tree = fake.page.passwordValues
+			.map((value, index) => `- textbox "Password ${index}": ${value}`)
+			.join("\n");
+		const result = await mcp.tool("snapshot", { session_id });
+		expect(result.json.snapshot).toBe(
+			[
+				'- textbox "Password 0": <hidden password>',
+				'- textbox "Password 1": <secret:password>',
+				'- textbox "Password 2": <secret:otp>',
+			].join("\n"),
+		);
 	});
 
 	it("hands off only a session with a window", async () => {

@@ -1,6 +1,6 @@
 /** Probe the WebGL GPU visible to the same local executable and launch mode. */
 import { chromium } from "playwright-core";
-import { launchWithCrashpad } from "./crashpad.js";
+import { launchWithCrashpad, rememberInheritedCrashpad } from "./crashpad.js";
 
 /** A GPU as WEBGL_debug_renderer_info reports it: [vendor, renderer]. */
 export type Gpu = [string, string];
@@ -51,9 +51,11 @@ export function hostGpu(
 	const key = JSON.stringify([executablePath, headless, hostEnv, args]);
 	let gpu = probes.get(key);
 	if (!gpu) {
-		gpu = readHostGpu(executablePath, headless, Object.fromEntries(hostEnv), [
-			...args,
-		]);
+		const probeEnv = rememberInheritedCrashpad(
+			Object.fromEntries(hostEnv),
+			env,
+		);
+		gpu = readHostGpu(executablePath, headless, probeEnv, [...args]);
 		// Remember a reading, not a failure: the next call tries again.
 		gpu.catch(() => probes.delete(key));
 		probes.set(key, gpu);
@@ -78,14 +80,17 @@ async function readHostGpu(
 	let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 	try {
 		browser = await within(
-			launchWithCrashpad(env, (crashEnv) =>
-				chromium.launch({
-					executablePath,
-					headless,
-					env: crashEnv,
-					args,
-					timeout: remaining(),
-				}),
+			launchWithCrashpad(
+				env,
+				(crashEnv) =>
+					chromium.launch({
+						executablePath,
+						headless,
+						env: crashEnv,
+						args,
+						timeout: remaining(),
+					}),
+				(browser, cleanup) => browser.on("disconnected", cleanup),
 			),
 			remaining(),
 			timeoutMessage,

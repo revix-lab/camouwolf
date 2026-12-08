@@ -8,6 +8,8 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { chromium } from "playwright-core";
+import { launchServer } from "../src/server.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	IncoherentIdentity,
@@ -161,6 +163,75 @@ describe("NewBrowser", () => {
 			}
 		} finally {
 			fs.rmSync(profile, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps inherited Crashpad env for callers of launchOptions only", async () => {
+		const ambient = fs.mkdtempSync(path.join(os.tmpdir(), "ambient-crashpad-"));
+		const type = new FakeBrowserType();
+		vi.stubEnv("BREAKPAD_DUMP_LOCATION", ambient);
+		vi.spyOn(utils.utilsDeps, "environ").mockImplementation(() => process.env);
+		try {
+			const options = {
+				...base(),
+				env: undefined,
+				os: undefined,
+				passthrough: true,
+			};
+			const prepared = await utils.launchOptions(options);
+			expect(prepared.env.BREAKPAD_DUMP_LOCATION).toBe(ambient);
+			const browser = await NewBrowser(type as any, { from_options: prepared });
+			expect(type.launches[0].env.BREAKPAD_DUMP_LOCATION).not.toBe(ambient);
+			await browser.close();
+		} finally {
+			vi.unstubAllEnvs();
+			fs.rmSync(ambient, { recursive: true, force: true });
+		}
+	});
+
+	it("uses a private Crashpad directory for launchServer and cleans it when the server closes", async () => {
+		const server = Object.assign(new EventEmitter(), {
+			async close() {
+				this.emit("close");
+			},
+		});
+		const launch = vi
+			.spyOn(chromium, "launchServer")
+			.mockResolvedValue(server as any);
+		const launched = await launchServer(base());
+		try {
+			const dir = launch.mock.calls[0][0]?.env?.BREAKPAD_DUMP_LOCATION;
+			expect(typeof dir).toBe("string");
+			expect(fs.statSync(dir as string).mode & 0o077).toBe(0);
+			server.emit("close");
+			expect(fs.existsSync(dir as string)).toBe(false);
+		} finally {
+			await launched.close();
+		}
+	});
+
+	it("rejects a symlinked Crashpad directory in a persistent profile", async () => {
+		const root = fs.mkdtempSync(
+			path.join(os.tmpdir(), "camouwolf-crashpad-links-"),
+		);
+		const profile = path.join(root, "profile");
+		fs.mkdirSync(profile);
+		const outside = path.join(root, "outside");
+		fs.mkdirSync(outside);
+		fs.symlinkSync(outside, path.join(profile, "Crashpad"));
+		const type = new FakeBrowserType();
+		try {
+			await expect(
+				NewBrowser(type as any, {
+					...base(),
+					persistent_context: true,
+					user_data_dir: profile,
+				}),
+			).rejects.toThrow(/Crashpad.*symbolic link/);
+			expect(type.persistent).toEqual([]);
+			expect(fs.readdirSync(outside)).toEqual([]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 

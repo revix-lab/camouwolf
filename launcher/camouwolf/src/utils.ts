@@ -22,6 +22,7 @@ import { applyDefaults, loadDefaults } from "../../core/src/settings.js";
 import { addDefaultAddons, confirmPaths, type DefaultAddon } from "./addons.js";
 import * as clienthints from "./clienthints.js";
 import * as coherence from "./coherence.js";
+import { rememberInheritedCrashpad } from "./crashpad.js";
 import { filterInstalledFonts } from "./host-fonts.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import {
@@ -2084,12 +2085,7 @@ async function buildLaunchOptions({
 	normalize(humanize);
 
 	const environ = utilsDeps.environ();
-	if (env == null) {
-		env = { ...environ };
-		delete env.BREAKPAD_DUMP_LOCATION;
-	} else {
-		env = { ...env };
-	}
+	env = env == null ? rememberInheritedCrashpad({ ...environ }) : { ...env };
 	const browserBinary = launchPath(
 		executable_path ??
 			playwrightOptions.executablePath ??

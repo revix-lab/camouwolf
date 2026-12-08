@@ -1,4 +1,5 @@
 import { type BrowserServer, chromium } from "playwright-core";
+import { launchWithCrashpad } from "./crashpad.js";
 import { ValueError } from "./exceptions.js";
 import { drivenChannels } from "./humanize.js";
 import { camelCase } from "./sync_api.js";
@@ -56,6 +57,10 @@ export async function launchServer({
 				"attach(browser, humanize, os) on the connected browser.",
 		);
 
-	const config = await launchOptions({ ...options, headless });
-	return chromium.launchServer(toCamelCaseDict(config));
+	const config = toCamelCaseDict(await launchOptions({ ...options, headless }));
+	return launchWithCrashpad(
+		config.env,
+		(env) => chromium.launchServer({ ...config, env }),
+		(server, cleanup) => server.on("close", cleanup),
+	);
 }

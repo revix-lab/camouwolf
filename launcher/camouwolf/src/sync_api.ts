@@ -114,7 +114,8 @@ async function launchWith(
 					...options,
 					env,
 				}),
-			{ profile: userDataDir },
+			(context, cleanup) => context.on("close", cleanup),
+			userDataDir,
 		);
 		attachDriverDefaults(context);
 		return context;
@@ -128,8 +129,10 @@ async function launchWith(
 	}
 
 	warnAddonsWithoutProfile(fromOptions);
-	const browser = await launchWithCrashpad(fromOptions.env, (env) =>
-		browserType.launch({ ...fromOptions, env }),
+	const browser = await launchWithCrashpad(
+		fromOptions.env,
+		(env) => browserType.launch({ ...fromOptions, env }),
+		(browser, cleanup) => browser.on("disconnected", cleanup),
 	);
 	attachContextDefaults(browser, fromOptions);
 	return browser;

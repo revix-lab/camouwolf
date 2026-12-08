@@ -21,6 +21,7 @@ export const page = {
 	 */
 	navigatesDuringSnapshot: undefined,
 	refFrameUrl: undefined,
+	passwordValues: [],
 };
 
 function note(entry) {
@@ -50,7 +51,15 @@ function fakePage(context) {
 		url = target;
 		return { status: () => 200 };
 	};
-	const mainFrame = { url: () => url, goto };
+	const mainFrame = {
+		url: () => url,
+		goto,
+		parentFrame: () => null,
+		locator: () => ({
+			all: async () =>
+				page.passwordValues.map((value) => ({ inputValue: async () => value })),
+		}),
+	};
 	const locator = (selector) => {
 		const act = (action) => async (argument) => {
 			if (selector === "aria-ref=gone")
@@ -60,7 +69,9 @@ function fakePage(context) {
 		return {
 			elementHandle: async () => ({
 				ownerFrame: async () =>
-					page.refFrameUrl ? { url: () => page.refFrameUrl } : mainFrame,
+					page.refFrameUrl
+						? { url: () => page.refFrameUrl, parentFrame: () => mainFrame }
+						: mainFrame,
 				dispose: async () => {},
 			}),
 			click: act("click"),
@@ -109,9 +120,14 @@ function fakePage(context) {
 		on: (event, listener) => {
 			listeners[event] = [...(listeners[event] ?? []), listener];
 		},
+		commit(target) {
+			url = target;
+			for (const listener of listeners.framenavigated ?? [])
+				listener(mainFrame);
+		},
 		mainFrame: () => mainFrame,
 		context: () => context,
-		frames: () => [],
+		frames: () => [mainFrame],
 	};
 }
 
@@ -119,11 +135,14 @@ export async function NewBrowser(browserType, options) {
 	note({ action: "launch", engine: browserType.name?.(), options });
 	process.stdout.write("launcher chatter on launch\n");
 	const listeners = [];
+	const pageListeners = [];
 	const context = {
-		route: async () => {},
+		route: async () => note({ action: "route" }),
 		pages: () => [],
 		newPage: async () => fakePage(context),
-		on: () => {},
+		on: (event, listener) => {
+			if (event === "page") pageListeners.push(listener);
+		},
 	};
 	const end = () => {
 		for (const listener of listeners) listener();
@@ -154,7 +173,16 @@ export async function NewBrowser(browserType, options) {
 	}
 	return {
 		newPage: context.newPage,
-		newContext: async () => context,
+		newContext: async () => {
+			note({ action: "newContext" });
+			return context;
+		},
+		openTab(target) {
+			const tab = fakePage(context);
+			for (const listener of pageListeners) listener(tab);
+			tab.commit(target);
+			return tab;
+		},
 		on: (event, listener) => {
 			if (event === "disconnected") listeners.push(listener);
 		},

@@ -199,6 +199,14 @@ export class Secrets {
 		return code;
 	}
 
+	/** Whether the full value equals a configured secret or issued code. */
+	matchesValue(value: string): boolean {
+		return (
+			this.issuedCodes.has(value) ||
+			this.literals.some(([literal]) => literal === value)
+		);
+	}
+
 	/** Whether `text` holds any secret value, in any case. */
 	contains(text: string): boolean {
 		const lower = text.toLowerCase();

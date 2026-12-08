@@ -156,9 +156,6 @@ interface Session {
 	pages: Page[];
 	page: Page;
 	visible: boolean;
-	/** A main-frame navigation refused since the last tool call. */
-	blocked?: string;
-	disallowedCommits: number;
 }
 
 /**
@@ -180,7 +177,7 @@ async function treeOf(
 		for (const field of await frame.locator("input[type=password]").all()) {
 			const value = await field.inputValue().catch(() => "");
 			// A configured secret keeps its name, from the redaction of every result.
-			if (value && !secrets.contains(value)) {
+			if (value && !secrets.matchesValue(value)) {
 				tree = redactValue(tree, value, "<hidden password>");
 			}
 		}
@@ -226,6 +223,20 @@ export function createServer(
 		!allowed.length ||
 		url === "about:blank" ||
 		allowed.some((pattern) => pattern.matches(url));
+	const frameInScope = (frame: Frame): boolean => {
+		const url = frame.url();
+		const parent = frame.parentFrame();
+		if (parent && !/^https?:/i.test(url)) return frameInScope(parent);
+		return isAllowed(url);
+	};
+	const crossedScope = () =>
+		new Error(
+			"A frame navigated outside the allowed domains during this tool call.",
+		);
+	const scope = new WeakMap<
+		Page,
+		{ blocked?: string; disallowedCommits: number }
+	>();
 
 	// Every result passes through redaction, so a secret the page shows back
 	// (a field's value in the snapshot, an echo in an error) reaches the model
@@ -254,29 +265,12 @@ export function createServer(
 			`${url} is outside the allowed domains: ${allowedDomains.join(", ")}.`,
 		);
 
-	/** Chromium can commit its own error document after a blocked navigation. */
-	const isErrorDocument = (url: string) =>
-		url === "chrome-error://chromewebdata/";
 	const assertAllowedPage = (page: Page) => {
-		if (!isAllowed(page.url())) throw outside(page.url());
-		for (const frame of page.frames()) {
-			if (!isAllowed(frame.url()) && !isErrorDocument(frame.url()))
-				throw outside(frame.url());
-		}
+		const frame = page.frames().find((frame) => !frameInScope(frame));
+		if (frame) throw outside(frame.url());
 	};
 
-	async function guardNavigations(context: BrowserContext): Promise<void> {
-		await context.route("**/*", async (route) => {
-			const request = route.request();
-			if (request.isNavigationRequest() && !isAllowed(request.url())) {
-				await route.abort("blockedbyclient");
-			} else {
-				await route.continue();
-			}
-		});
-	}
-
-	/** Checks committed frames too, because redirect hops and service workers can miss routing. */
+	/** The tool boundary applies to committed documents, including subframes. */
 	function watch(session: Session, page: Page): void {
 		session.pages.push(page);
 		page.on("close", () => {
@@ -285,27 +279,23 @@ export function createServer(
 				session.page = session.pages[session.pages.length - 1];
 			}
 		});
+		const state: { blocked?: string; disallowedCommits: number } = {
+			disallowedCommits: 0,
+		};
+		scope.set(page, state);
 		if (!allowed.length) return;
 		const checkFrame = (frame: Frame) => {
 			const url = frame.url();
-			if (isAllowed(url) || isErrorDocument(url)) return;
-			session.disallowedCommits++;
-			if (frame === page.mainFrame()) session.blocked = url;
+			if (frameInScope(frame)) {
+				if (frame === page.mainFrame() && url !== "about:blank")
+					delete state.blocked;
+				return;
+			}
+			state.disallowedCommits++;
+			if (frame === page.mainFrame()) state.blocked = url;
 			void frame.goto("about:blank").catch(() => {});
 		};
 		page.on("framenavigated", checkFrame);
-		page.on("requestfailed", (request) => {
-			if (!request.isNavigationRequest() || isAllowed(request.url())) return;
-			// Frame-less requests (for example, from a service worker) cannot
-			// be attributed to this tab's main frame.
-			let frame: Frame;
-			try {
-				frame = request.frame();
-			} catch {
-				return;
-			}
-			if (frame === page.mainFrame()) session.blocked = request.url();
-		});
 		for (const frame of page.frames()) checkFrame(frame);
 	}
 
@@ -323,21 +313,19 @@ export function createServer(
 					),
 				);
 			}
+			const page = session.page;
 			try {
-				if (!scoped) return await work(session, args);
-				await keepInside(session);
-				const before = session.disallowedCommits;
+				if (!scoped || !allowed.length) return await work(session, args);
+				await keepInside(page);
+				const before = scope.get(page)?.disallowedCommits;
 				const result = await work(session, args);
-				await keepInside(session);
-				if (session.disallowedCommits !== before)
-					throw new Error(
-						"A frame navigated outside the allowed domains during this tool call.",
-					);
+				await keepInside(page);
+				if (scope.get(page)?.disallowedCommits !== before) throw crossedScope();
 				return result;
 			} catch (error) {
-				if (scoped) {
+				if (scoped && allowed.length) {
 					try {
-						await keepInside(session);
+						await keepInside(page);
 					} catch (blocked) {
 						return refuse(blocked);
 					}
@@ -347,15 +335,16 @@ export function createServer(
 		};
 	}
 
-	async function keepInside(session: Session): Promise<void> {
-		const url = session.page.url();
-		const blocked = session.blocked ?? (isAllowed(url) ? undefined : url);
-		if (blocked) {
-			session.blocked = undefined;
-			if (url !== "about:blank") await session.page.goto("about:blank");
+	async function keepInside(page: Page): Promise<void> {
+		const state = scope.get(page);
+		const url = page.url();
+		const blocked = state?.blocked ?? (isAllowed(url) ? undefined : url);
+		if (blocked !== undefined) {
+			if (state) delete state.blocked;
+			if (!isAllowed(url)) await page.goto("about:blank");
 			throw outside(blocked);
 		}
-		if (allowed.length) assertAllowedPage(session.page);
+		assertAllowedPage(page);
 	}
 
 	const locate = async (session: Session, ref: string) => {
@@ -365,7 +354,7 @@ export function createServer(
 			try {
 				const frame = await handle.ownerFrame();
 				if (!frame) throw new Error(`${ref} is no longer in the page.`);
-				if (!isAllowed(frame.url())) throw outside(frame.url());
+				if (!frameInScope(frame)) throw outside(frame.url());
 			} finally {
 				await handle.dispose();
 			}
@@ -491,13 +480,8 @@ export function createServer(
 					? (launched as BrowserContext)
 					: undefined;
 				const browser = context ? undefined : (launched as Browser);
-				const guardedContext = allowed.length
-					? (context ?? (await (browser as Browser).newContext()))
-					: undefined;
-				if (guardedContext) await guardNavigations(guardedContext);
-				const pageContext = guardedContext ?? context;
-				const page = pageContext
-					? (pageContext.pages()[0] ?? (await pageContext.newPage()))
+				const page = context
+					? (context.pages()[0] ?? (await context.newPage()))
 					: await (browser as Browser).newPage();
 				const session: Session = {
 					id: randomUUID(),
@@ -514,7 +498,6 @@ export function createServer(
 					pages: [],
 					page,
 					visible,
-					disallowedCommits: 0,
 				};
 				watch(session, page);
 				// A link or script that opens a tab adds it; switch_tab moves to it.
@@ -712,6 +695,8 @@ export function createServer(
 					const frame = await handle.ownerFrame();
 					await handle.dispose();
 					if (!frame) throw new Error(`${args.ref} is no longer in the page.`);
+					if (allowed.length && !frameInScope(frame))
+						throw outside(frame.url());
 					const value = secrets.valueFor(args.name, frame.url());
 					await target.click();
 					await target.pressSequentially(value);
@@ -793,11 +778,19 @@ export function createServer(
 			answer({
 				tabs: await Promise.all(
 					session.pages.map(async (page, index) => {
+						const state = scope.get(page);
+						const commits = state?.disallowedCommits;
 						const url = page.url();
+						const title =
+							!state?.blocked && isAllowed(url) ? await page.title() : "";
+						const hidden =
+							state?.blocked !== undefined ||
+							state?.disallowedCommits !== commits ||
+							!isAllowed(page.url());
 						return {
 							index,
-							url: isAllowed(url) ? url : "about:blank",
-							title: isAllowed(url) ? await page.title() : "",
+							url: hidden ? "about:blank" : url,
+							title: hidden ? "" : title,
 							current: page === session.page,
 						};
 					}),
@@ -834,11 +827,28 @@ export function createServer(
 						`There is no tab ${args.index}; the session has ${session.pages.length}.`,
 					);
 				}
-				if (allowed.length) assertAllowedPage(target);
-				if (args.close && target !== session.page) await session.page.close();
+				const state = scope.get(target);
+				const commits = state?.disallowedCommits;
+				const checkTarget = () => {
+					if (!allowed.length) return;
+					if (state?.blocked !== undefined) throw outside(state.blocked);
+					assertAllowedPage(target);
+					if (state?.disallowedCommits !== commits) throw crossedScope();
+				};
+				checkTarget();
+				const url = target.url();
+				const title = await target.title();
+				checkTarget();
+				if (args.close && target !== session.page) {
+					await session.page.close();
+					checkTarget();
+				}
+				if (session.visible) {
+					await target.bringToFront();
+					checkTarget();
+				}
 				session.page = target;
-				if (session.visible) await target.bringToFront();
-				return answer({ url: target.url(), title: await target.title() });
+				return answer({ url, title });
 			},
 		),
 	);
