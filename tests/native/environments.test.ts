@@ -1,10 +1,9 @@
-import { execFileSync, fork } from "node:child_process";
+import { fork } from "node:child_process";
 import { once } from "node:events";
-import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Camouwolf } from "camouwolf";
 import { browserPidOf } from "camouwolf/camouwolf/browser-process.js";
@@ -15,27 +14,9 @@ import { Geolocation, Locale } from "camouwolf/locales.js";
 import type { BrowserContext } from "playwright-core";
 import { afterEach, expect, vi } from "vitest";
 import { type BrowserRun, test, withIdentitySeed } from "../browser.js";
+import { browserPids } from "./browser-pids.js";
 
 afterEach(() => vi.restoreAllMocks());
-
-function browserPids(executable: string): number[] {
-	const program = realpathSync(executable);
-	const bin = dirname(program);
-	const contents = dirname(bin);
-	const app = basename(bin) === "MacOS" && basename(contents) === "Contents";
-	return execFileSync("/bin/ps", ["-axww", "-o", "pid=,comm="], {
-		encoding: "utf8",
-	})
-		.split("\n")
-		.flatMap((line) => {
-			const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-			if (!match) return [];
-			return match[2] === program ||
-				(app && match[2].startsWith(`${contents}/`))
-				? [Number(match[1])]
-				: [];
-		});
-}
 
 async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
 	const { os: _os, env, ...options } = run.options();
