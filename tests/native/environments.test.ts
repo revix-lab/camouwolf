@@ -49,6 +49,7 @@ async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
 	let context: BrowserContext | undefined;
 	const manager = new EnvironmentManager({
 		store,
+		executable_path: executable,
 		closeTimeoutMs,
 		launch: async (launch) => {
 			context = await Camouwolf({ ...options, ...launch, env });
@@ -76,7 +77,6 @@ async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
 		manager.create({
 			name: "Session",
 			proxy: false,
-			executable_path: executable,
 		}),
 	);
 	return {

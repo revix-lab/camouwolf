@@ -23,6 +23,7 @@ import {
 	ValueError,
 } from "../src/exceptions.js";
 import { fontDeps } from "../src/host-fonts.js";
+import * as localBrowser from "../src/local-browser.js";
 import { launchServer } from "../src/server.js";
 import "./fpgen-setup.js";
 import {
@@ -31,6 +32,7 @@ import {
 } from "./browser-process-fixture.js";
 import {
 	BUNDLE_EXE,
+	BUNDLE_VERSION,
 	configOf,
 	HOME,
 	quietly,
@@ -181,6 +183,7 @@ const base = () => ({
 
 beforeEach(() => {
 	stubHost();
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(BUNDLE_VERSION);
 	vi.spyOn(fontDeps, "readFamilies").mockReturnValue(
 		'["Arial", "Helvetica Neue"]',
 	);
@@ -1143,4 +1146,49 @@ describe("drawFingerprint", () => {
 			await utils.drawFingerprint("macos", null, null, null, "ja-JP"),
 		).toBe(real);
 	});
+});
+
+it.each([
+	"TypeError",
+	"fixture-secret-error-name",
+])("preserves the attachment error and uses a fixed warning when close rejects with %s", async (name) => {
+	const profile = fs.mkdtempSync(
+		path.join(os.tmpdir(), "camouwolf-ownership-"),
+	);
+	const password = "fixture-secret-error-name";
+	const close = vi
+		.fn()
+		.mockRejectedValue(
+			Object.assign(new Error("fixture close failed"), { name }),
+		);
+	const launcher = {
+		launchPersistentContext: vi.fn().mockResolvedValue({ close, on() {} }),
+	};
+	const warn = vi
+		.spyOn(process, "emitWarning")
+		.mockImplementation(() => undefined);
+	try {
+		await expect
+			.soft(
+				NewBrowser(launcher as any, {
+					...base(),
+					proxy: { server: "http://fixture.invalid", password },
+					persistent_context: true,
+					user_data_dir: profile,
+				}),
+			)
+			.rejects.toThrow("not one this process launched");
+		expect(close).toHaveBeenCalledTimes(1);
+		expect
+			.soft(warn)
+			.toHaveBeenCalledWith(
+				"Closing the browser after a failed launch failed.",
+			);
+		expect(JSON.stringify(warn.mock.calls)).not.toContain(password);
+		expect(JSON.stringify(warn.mock.calls)).not.toContain(
+			"fixture close failed",
+		);
+	} finally {
+		fs.rmSync(profile, { recursive: true, force: true });
+	}
 });

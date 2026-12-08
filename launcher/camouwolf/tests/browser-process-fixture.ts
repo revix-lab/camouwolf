@@ -33,6 +33,7 @@ export async function sleepingProcess({
 }
 
 export class FakePersistentContext extends EventEmitter {
+	private closed = false;
 	constructor(readonly process: Awaited<ReturnType<typeof sleepingProcess>>) {
 		super();
 	}
@@ -41,8 +42,13 @@ export class FakePersistentContext extends EventEmitter {
 		return [];
 	}
 
+	isClosed() {
+		return this.closed;
+	}
+
 	async close() {
 		await this.process.close();
+		this.closed = true;
 		this.emit("close");
 	}
 }

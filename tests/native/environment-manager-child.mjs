@@ -31,6 +31,7 @@ Object.assign(utilsDeps, {
 
 const manager = new EnvironmentManager({
 	store,
+	executable_path: launchOptions.executable_path,
 	launch: (options) =>
 		Camouwolf({ ...launchOptions, ...options, env: { ...process.env } }),
 });

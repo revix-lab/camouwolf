@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { copyFile, symlink } from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import type { BrowserContext } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,13 +14,26 @@ import {
 } from "../src/environment-manager.js";
 import type { Environment } from "../src/environment-store.js";
 import { ExitMoved, IdentityDrift, InvalidIP } from "../src/exceptions.js";
+import * as localBrowser from "../src/local-browser.js";
 import type { IdentityLaunch } from "../src/utils.js";
 import {
 	FakePersistentContext,
 	sleepingProcess,
 } from "./browser-process-fixture.js";
 import { exit, identity, isolatedStore } from "./environment-fixture.js";
-import { BUNDLE_EXE, restoreDeps, stubHost, utils } from "./launch-host.js";
+import {
+	BUNDLE_EXE,
+	BUNDLE_VERSION,
+	MACOS_RECORD,
+	quietly,
+	restoreDeps,
+	stubHost,
+	utils,
+} from "./launch-host.js";
+
+vi.mock("node:fs/promises", { spy: true });
+
+let executablePath: string;
 
 const children: Awaited<ReturnType<typeof sleepingProcess>>[] = [];
 
@@ -51,12 +63,27 @@ let logger: ReturnType<typeof vi.fn<(line: string) => void>>;
 
 beforeEach(async () => {
 	stubHost();
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(BUNDLE_VERSION);
 	fixture = await isolatedStore();
+	executablePath = join(dirname(fixture.store.root), "Camouwolf");
+	await fs.symlink(BUNDLE_EXE, executablePath);
+	vi.spyOn(utils.utilsDeps, "environ").mockReturnValue({
+		CAMOUWOLF_EXECUTABLE_PATH: executablePath,
+	});
+	vi.spyOn(utils.utilsDeps, "ensureModel").mockResolvedValue(undefined);
+	vi.spyOn(utils.utilsDeps, "generateFingerprint").mockImplementation(() =>
+		structuredClone(MACOS_RECORD),
+	);
 	launch = vi
 		.fn<LaunchEnvironment>()
 		.mockImplementation(async () => asContext(await context()));
 	logger = vi.fn();
-	manager = new EnvironmentManager({ store: fixture.store, launch, logger });
+	manager = new EnvironmentManager({
+		store: fixture.store,
+		launch,
+		logger,
+		executable_path: executablePath,
+	});
 	events = [];
 	manager.on("environment", (event: EnvironmentEvent) => events.push(event));
 });
@@ -72,8 +99,14 @@ afterEach(async () => {
 	}
 });
 
-function create(proxy: Environment["proxy"] = false, name = "Example") {
-	return fixture.store.create({ name, memo: "", proxy, identity });
+async function create(proxy: Environment["proxy"] = false, name = "Example") {
+	const { environment } = await fixture.store.create({
+		name,
+		memo: "",
+		proxy,
+		identity,
+	});
+	return environment;
 }
 
 it("emits the start and stop transitions and refuses destructive operations while running", async () => {
@@ -344,10 +377,11 @@ it("becomes stopped when the window closes on its own", async () => {
 	launch.mockResolvedValueOnce(asContext(browser));
 	await manager.launch(id);
 	await browser.close();
-	expect(manager.state(id)).toBe("stopped");
+	await expect.poll(() => manager.state(id)).toBe("stopped");
 	expect(events.map(({ state }) => state)).toEqual([
 		"starting",
 		"running",
+		"stopping",
 		"stopped",
 	]);
 	expect((await manager.list()).environments[0].state).toBe("stopped");
@@ -397,7 +431,6 @@ it.each([
 			manager.create({
 				name: "Proxied",
 				proxy: { server, username, password },
-				executable_path: BUNDLE_EXE,
 			}),
 		].map((operation) => operation.catch((error: unknown) => error)),
 	);
@@ -425,9 +458,9 @@ it.each([
 	});
 });
 
-async function namedBrowser() {
-	const executable = join(fixture.store.root, "Camouwolf");
-	await copyFile(process.execPath, executable, constants.COPYFILE_FICLONE);
+async function namedBrowser(name = "Camouwolf") {
+	const executable = join(fixture.store.root, name);
+	await fs.symlink(process.execPath, executable);
 	return executable;
 }
 
@@ -438,7 +471,10 @@ it("refuses to launch or delete when a live local Camouwolf holds the profile", 
 		executable: await namedBrowser(),
 		args: [`--user-data-dir=${profile}`],
 	});
-	await symlink(`${hostname()}-${child.pid}`, join(profile, "SingletonLock"));
+	await fs.symlink(
+		`${hostname()}-${child.pid}`,
+		join(profile, "SingletonLock"),
+	);
 	await expect(manager.launch(id)).rejects.toMatchObject({ code: "in-use" });
 	await expect(manager.delete(id)).rejects.toMatchObject({ code: "in-use" });
 	expect(launch).not.toHaveBeenCalled();
@@ -460,7 +496,7 @@ it("allows launch and delete with stale locks from another host, a dead pid or a
 		});
 		if (name === "dead") await child.close();
 		const host = name === "foreign" ? `different-${hostname()}` : hostname();
-		await symlink(`${host}-${child.pid}`, join(profile, "SingletonLock"));
+		await fs.symlink(`${host}-${child.pid}`, join(profile, "SingletonLock"));
 		await expect
 			.soft(manager.launch(id), name)
 			.resolves.toMatchObject({ state: "running" });
@@ -591,7 +627,7 @@ it("refuses an unparseable proxy before creating or updating an environment", as
 	const fresh = vi.spyOn(utils.utilsDeps, "freshPublicIp");
 	const geolocation = vi.spyOn(utils.utilsDeps, "getGeolocation");
 	await expect(
-		manager.create({ name: "Invalid", proxy, executable_path: BUNDLE_EXE }),
+		manager.create({ name: "Invalid", proxy }),
 	).rejects.toMatchObject({ code: "invalid" });
 	expect(await manager.list()).toEqual({ environments: [], unreadable: [] });
 	const environment = await create();
@@ -656,20 +692,21 @@ it("keeps a close final even when the post-start write then fails", async () => 
 	await entered.promise;
 	try {
 		await browser.close();
-		expect(manager.state(id)).toBe("stopped");
+		expect(manager.state(id)).toBe("stopping");
 	} finally {
 		write.reject(new Error("fixture write failed after close"));
 	}
-	await expect.soft(starting).resolves.toEqual({ state: "stopped", exit });
-	expect(manager.state(id)).toBe("stopped");
+	await expect(starting).resolves.toEqual({ state: "stopping", exit });
+	await expect.poll(() => manager.state(id)).toBe("stopped");
 	expect(events.slice(2)).toEqual([
-		{ type: "environment", id, state: "stopped" },
+		{ type: "environment", id, state: "stopping" },
 		{
 			type: "environment",
 			id,
-			state: "stopped",
+			state: "stopping",
 			warning: expect.stringContaining("fixture write failed"),
 		},
+		{ type: "environment", id, state: "stopped" },
 	]);
 });
 
@@ -737,4 +774,254 @@ it("waits for every stop and reports the ids whose process groups did not end", 
 	} finally {
 		signals.mockRestore();
 	}
+});
+
+it("drains a create accepted before stopAll and refuses new operations during shutdown", async () => {
+	const { id } = await create();
+	const entered = Promise.withResolvers<void>();
+	const publish = Promise.withResolvers<void>();
+	const write = fixture.store.create.bind(fixture.store);
+	vi.spyOn(fixture.store, "create").mockImplementationOnce(async (fields) => {
+		entered.resolve();
+		await publish.promise;
+		return write(fields);
+	});
+	const accepted = quietly(() =>
+		manager.create({ name: "Before shutdown", proxy: false }),
+	);
+	let shutdownComplete = false;
+	const shutdown = manager.stopAll().then(() => {
+		shutdownComplete = true;
+	});
+	await entered.promise;
+	try {
+		expect
+			.soft(shutdownComplete, "shutdown before the accepted create finished")
+			.toBe(false);
+		const refused = await Promise.allSettled([
+			quietly(() => manager.create({ name: "Too late", proxy: false })),
+			manager.update(id, { memo: "Too late" }),
+			manager.check(id),
+			manager.launch(id),
+			manager.delete(id),
+		]);
+		expect.soft(refused).toMatchObject(
+			Array.from({ length: 5 }, () => ({
+				status: "rejected",
+				reason: { code: "state" },
+			})),
+		);
+		await expect(manager.stop(id)).resolves.toBeUndefined();
+	} finally {
+		publish.resolve();
+		await Promise.all([accepted, shutdown]);
+	}
+	const result = await accepted;
+	expect(result).toMatchObject({ name: "Before shutdown", state: "stopped" });
+	expect((await fixture.store.read(result.id)).name).toBe(result.name);
+	expect(shutdownComplete).toBe(true);
+});
+
+it("reaps a context that closed before subscription and drops its lifecycle", async () => {
+	const { id } = await create();
+	const browser = await context();
+	vi.spyOn(browser, "isClosed").mockReturnValue(true);
+	browser.emit("close");
+	launch.mockResolvedValueOnce(asContext(browser));
+
+	await expect(manager.launch(id)).resolves.toMatchObject({
+		state: "stopping",
+	});
+	await expect.poll(() => manager.state(id)).toBe("stopped");
+	// biome-ignore lint/complexity/useLiteralKeys: verify the idle lifecycle record is released.
+	expect(manager["lifecycles"].size).toBe(0);
+	expect(events.map(({ state }) => state)).toEqual([
+		"starting",
+		"stopping",
+		"stopped",
+	]);
+	expect(() => process.kill(-browser.process.pid, 0)).toThrow(/ESRCH/);
+});
+
+it("enters stopping at an unsolicited close and reaps the still-live process group", async () => {
+	const { id } = await create();
+	const browser = await context();
+	launch.mockResolvedValueOnce(asContext(browser));
+	await manager.launch(id);
+
+	expect(process.kill(-browser.process.pid, 0)).toBe(true);
+	browser.emit("close");
+	expect.soft(manager.state(id)).toBe("stopping");
+	await expect.poll(() => manager.state(id)).toBe("stopped");
+	expect(() => process.kill(-browser.process.pid, 0)).toThrow(/ESRCH/);
+	expect(await browser.process.exited).toEqual([null, "SIGKILL"]);
+});
+
+it("reaps a failed launch that reported a PID but no identity outcome", async () => {
+	const { id } = await create();
+	const child = await processFixture();
+	const browser = attachBrowserPid(new FakePersistentContext(child), child.pid);
+	const close = vi
+		.spyOn(browser, "close")
+		.mockRejectedValue(new Error("fixture close failed"));
+	launch.mockResolvedValueOnce(asContext(browser));
+
+	await expect(manager.launch(id)).rejects.toMatchObject({
+		code: "failed",
+		message: expect.stringContaining("identity's exit"),
+	});
+	expect(close).toHaveBeenCalledTimes(1);
+	expect(manager.state(id)).toBe("stopped");
+	expect(() => process.kill(-child.pid, 0)).toThrow(/ESRCH/);
+});
+
+it("failed launch stays stopping when its known group cannot be reaped", async () => {
+	const { id } = await create();
+	const child = await processFixture();
+	const browser = attachBrowserPid(new FakePersistentContext(child), child.pid);
+	vi.spyOn(browser, "close").mockRejectedValue(
+		new Error("fixture close failed"),
+	);
+	launch.mockResolvedValueOnce(asContext(browser));
+	const kill = process.kill;
+	const signals = vi
+		.spyOn(process, "kill")
+		.mockImplementation((pid, signal) => {
+			if (pid === -child.pid && signal === "SIGKILL")
+				throw Object.assign(new Error("fixture refusal"), { code: "EPERM" });
+			return kill(pid, signal);
+		});
+	try {
+		await expect(manager.launch(id)).rejects.toMatchObject({ code: "failed" });
+		expect(process.kill(-child.pid, 0)).toBe(true);
+		expect(manager.state(id)).toBe("stopping");
+	} finally {
+		signals.mockRestore();
+	}
+	await manager.stop(id);
+	expect(manager.state(id)).toBe("stopped");
+	expect(await child.exited).toEqual([null, "SIGKILL"]);
+});
+
+it("deletes profiles with corrupt locks or unreadable user-data into the Trash", async () => {
+	for (const kind of [
+		"regular lock",
+		"garbage lock",
+		"profile file",
+		"missing profile",
+	] as const) {
+		const { id } = await create(false, kind);
+		const profile = await fixture.store.userDataDir(id);
+		if (kind === "regular lock") {
+			await fs.writeFile(join(profile, "SingletonLock"), "not a symlink");
+		} else if (kind === "garbage lock") {
+			await fs.symlink("not-a-pid", join(profile, "SingletonLock"));
+		} else {
+			await fs.rmdir(profile);
+			if (kind === "profile file")
+				await fs.writeFile(profile, "unreadable profile");
+			await expect(fixture.store.read(id)).rejects.toThrow("user-data");
+		}
+		const displayName =
+			kind === "profile file" || kind === "missing profile"
+				? "environment"
+				: kind;
+		const target = join(fixture.store.trash, `${displayName}-${id}`);
+		const deleted = await manager.delete(id).catch((error: unknown) => error);
+		expect.soft(deleted, kind).toBe(target);
+		if (deleted === target)
+			expect(
+				JSON.parse(await fs.readFile(join(target, "environment.json"), "utf8"))
+					.id,
+			).toBe(id);
+	}
+});
+
+it("matches holders to the manager's configured executable basename", async () => {
+	const locked = await create(false, "Renamed");
+	const stale = await create(false, "Stale");
+	const executable_path = await namedBrowser("FixtureChromium");
+	manager = new EnvironmentManager({
+		store: fixture.store,
+		launch,
+		executable_path,
+	});
+	for (const [environment, program] of [
+		[locked, executable_path],
+		[stale, await namedBrowser()],
+	] as const) {
+		const profile = await fixture.store.userDataDir(environment.id);
+		const child = await processFixture({ executable: program });
+		await fs.symlink(
+			`${hostname()}-${child.pid}`,
+			join(profile, "SingletonLock"),
+		);
+	}
+	await expect
+		.soft(manager.launch(locked.id))
+		.rejects.toMatchObject({ code: "in-use" });
+	await expect
+		.soft(manager.delete(locked.id))
+		.rejects.toMatchObject({ code: "in-use" });
+	await expect
+		.soft(manager.launch(stale.id))
+		.resolves.toMatchObject({ state: "running" });
+	expect(launch).toHaveBeenLastCalledWith(
+		expect.objectContaining({ executable_path }),
+	);
+});
+
+it("keeps a published environment and announces a warning if the parent fsync fails", async () => {
+	const actual = await vi.importActual<typeof fs>("node:fs/promises");
+	const failure = new Error("fixture parent fsync failed");
+	vi.spyOn(fs, "open").mockImplementation(
+		async (...args: Parameters<typeof fs.open>) => {
+			const handle = await actual.open(...args);
+			if (args[0] === fixture.parent)
+				vi.spyOn(handle, "sync").mockRejectedValueOnce(failure);
+			return handle;
+		},
+	);
+	const outcome = await Promise.allSettled([
+		quietly(() => manager.create({ name: "Published", proxy: false })),
+	]);
+	const listed = await manager.list();
+	expect(listed.environments).toHaveLength(1);
+	const [environment] = listed.environments;
+	expect(environment.name).toBe("Published");
+	expect.soft(outcome).toEqual([{ status: "fulfilled", value: environment }]);
+	expect(events).toEqual([
+		{
+			type: "environment",
+			id: environment.id,
+			state: "stopped",
+			warning: expect.stringContaining(failure.message),
+		},
+	]);
+});
+
+it("never prints a proxy password injected as a lower-layer error name", async () => {
+	const proxy = {
+		server: "http://proxy.invalid",
+		password: "fixture-password-in-error-name",
+	};
+	const { id } = await create(proxy);
+	const injected = Object.assign(new Error("fixture failure"), {
+		name: proxy.password,
+	});
+	launch.mockRejectedValueOnce(injected);
+	const error = await manager.launch(id).catch((error: unknown) => error);
+	expect.soft(error).toMatchObject({
+		code: "failed",
+		message: "The browser did not start (Error).",
+	});
+
+	const browser = await context();
+	launch.mockResolvedValueOnce(asContext(browser));
+	vi.spyOn(browser, "close").mockRejectedValueOnce(injected);
+	await manager.launch(id);
+	await manager.stop(id);
+	expect(
+		inspect([error, events, logger.mock.calls], { depth: 6 }),
+	).not.toContain(proxy.password);
 });

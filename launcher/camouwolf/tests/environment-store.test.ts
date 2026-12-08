@@ -25,8 +25,14 @@ afterEach(async () => {
 	await fixture.cleanup();
 });
 
-function create(name = "Example") {
-	return fixture.store.create({ name, memo: "", proxy: false, identity });
+async function create(name = "Example") {
+	const { environment } = await fixture.store.create({
+		name,
+		memo: "",
+		proxy: false,
+		identity,
+	});
+	return environment;
 }
 
 it("creates the store, environment and profile private to their owner", async () => {
@@ -193,7 +199,7 @@ it.each([
 it.each([
 	"writing the record",
 	"publishing the directory",
-] as const)("leaves no visible environment if creation fails while %s", async (step) => {
+] as const)("removes all staging if creation fails while %s", async (step) => {
 	const existing = await create("existing");
 	const rename = storeDeps.rename;
 	const failure = new Error("fixture interrupted create");
@@ -203,13 +209,53 @@ it.each([
 		return rename(source, target);
 	});
 	await expect.soft(create("incomplete")).rejects.toBe(failure);
-	expect
-		.soft(
-			(await readdir(fixture.parent)).filter((name) => !name.startsWith(".")),
-		)
-		.toEqual([existing.id]);
+	expect.soft(await readdir(fixture.parent)).toEqual([existing.id]);
 	expect(await fixture.store.list()).toEqual({
 		environments: [existing],
 		unreadable: [],
 	});
+});
+
+it("removes and reports abandoned staging once while leaving unrelated and live staging alone", async () => {
+	const existing = await create();
+	const abandoned = `.new-${randomUUID()}`;
+	const unrelated = ".new-not-a-uuid";
+	await mkdir(join(fixture.parent, abandoned), { mode: 0o700 });
+	await writeFile(join(fixture.parent, abandoned, "fixture"), "interrupted");
+	await mkdir(join(fixture.parent, unrelated));
+
+	const entered = Promise.withResolvers<string>();
+	const publish = Promise.withResolvers<void>();
+	const rename = storeDeps.rename;
+	vi.spyOn(storeDeps, "rename").mockImplementation(
+		async (source, destination) => {
+			const name = basename(String(source));
+			if (name.startsWith(".new-")) {
+				entered.resolve(name);
+				await publish.promise;
+			}
+			return rename(source, destination);
+		},
+	);
+	const creating = create("in progress");
+	const live = await entered.promise;
+	try {
+		expect.soft(await fixture.store.list()).toEqual({
+			environments: [existing],
+			unreadable: [
+				{ id: abandoned, error: "An interrupted creation was removed." },
+			],
+		});
+		expect((await readdir(fixture.parent)).sort()).toEqual(
+			[existing.id, unrelated, live].sort(),
+		);
+	} finally {
+		publish.resolve();
+		await creating;
+	}
+	const { environments, unreadable } = await fixture.store.list();
+	expect(unreadable).toEqual([]);
+	expect(environments).toEqual(
+		expect.arrayContaining([existing, await creating]),
+	);
 });
