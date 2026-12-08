@@ -31,14 +31,10 @@ store root (~/Library/Application Support/camouwolf/)
 - **One service per store.** A service takes `service.lock` with `O_EXLOCK`, a
   lock the kernel holds for its process and releases when that process ends,
   even by SIGKILL. Pid reuse cannot make the lock wrong, and no lock is ever
-  stale or broken. A starting service that finds the lock held exits at once
-  if the service in `service.json` answers. Otherwise the holder may be a
-  client's probe, which holds it for a moment, so it tries again for 2 s,
-  then exits. A probe never unlinks the lock file and a stopping service
-  always does, so a starter that then gets the lock on a new file knows a
-  service ran in between, and exits too: a stop right after several starts
-  leaves no service behind. A service that took a lock on a file a
-  stopping service had just unlinked takes it again on the file at the path.
+  stale or broken. A starting service that finds the lock held tries again
+  for 2 s, since the holder may be a client's probe, which holds it for a
+  moment, then exits. A service that took a lock on a file a stopping service
+  had just unlinked takes it again on the file at the path.
 - **The lock says whether a service exists; health says whether it can be
   used.** A client sees one of three states:
   - **running**: the lock is held, and `GET /api/health`, sent with
@@ -48,13 +44,19 @@ store root (~/Library/Application Support/camouwolf/)
   - **absent**: the lock is free.
 
   `ui` and `start` use a running service. While one is stopping they wait,
-  up to 30 s, until the lock is free. Whenever it is free they start one, at
-  most once a second, so a start that lost its turn is made again. They fail
-  with "a service holds the lock and does not answer" only when that is so at
-  the deadline. A
-  service that holds the lock is never replaced, since two managers would run
-  on one store. When several start at once, one service takes the lock and
-  every client uses it.
+  up to 30 s, until the lock is free. Whenever it is free before the
+  deadline they start one, at most once a second, so a start that lost its
+  turn is made again. They fail with "a service holds the lock and does not
+  answer" only when that is so at the deadline. A service that holds the lock
+  is never replaced, since two managers would run on one store.
+- **A client owns the services it starts.** Whatever `ui` or `start` comes
+  to, success or failure, it ends with SIGTERM every service process it
+  started except the one it returns. So no starter becomes the service later
+  on its own: not after the client has given up, and not after a stop. When
+  several start at once, one service takes the lock, every client uses it,
+  and the other starters are ended by their clients. A service handles
+  SIGTERM from before it takes the lock, so one ended while starting removes
+  `service.json` and the lock as it would at any other time.
 - **`service.json`** is written after the service listens, through the
   store's `writeAtomic`
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
@@ -63,10 +65,13 @@ store root (~/Library/Application Support/camouwolf/)
   path, run once whichever starts it:
   1. stop accepting connections;
   2. `stopAll()`, whose outcome every stop request gets as its answer;
-  3. wait until each stop answer is sent, or its client has gone;
+  3. wait up to 2 s for each stop answer to be sent, or its client to go: an
+     answer queued behind an event stream on its connection would never be;
   4. end the event streams and close the connections;
   5. remove `service.json` and the lock;
-  6. exit, non-zero if an environment did not stop.
+  6. exit, non-zero if an environment did not stop or a file could not be
+     removed. A file left is logged with its path and error code, and
+     `service stop` reports it and exits non-zero.
 
   Environments are launched with Playwright's own signal handlers off, so a
   signal reaches this path and not a Playwright exit that leaves the files. A

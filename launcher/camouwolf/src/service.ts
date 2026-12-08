@@ -28,8 +28,6 @@ import {
 import { EnvironmentStore, writeAtomic } from "./environment-store.js";
 import { LOCAL_DATA } from "./paths.js";
 import {
-	healthOf,
-	recordedService,
 	SERVICE_FILE,
 	type ServiceHealth,
 	type ServiceState,
@@ -105,6 +103,7 @@ const HEARTBEAT_MS = 15_000;
 // A reader that stops reading is dropped once this much waits for it.
 const STREAM_LIMIT = 64 * 1024;
 const MAX_CODES = 16;
+const ANSWER_WAIT_MS = 2000;
 // A code is 32 bytes in base64url.
 const CODE_LENGTH = 43;
 // macOS opens and flocks in one call with it; Node does not name it.
@@ -215,14 +214,7 @@ export async function startService(
 	await fs.mkdir(store.root, { recursive: true, mode: 0o700 });
 	const lockFile = path.join(store.root, LOCK_FILE);
 	const stateFile = path.join(store.root, SERVICE_FILE);
-	const lock = await acquireLock(
-		lockFile,
-		options.lockWaitMs ?? 2000,
-		async () => {
-			const recorded = await recordedService(store.root);
-			return recorded !== null && (await healthOf(recorded, 1000)) !== null;
-		},
-	);
+	const lock = await acquireLock(lockFile, options.lockWaitMs ?? 2000);
 	if (lock === null) return null;
 	const logger = options.logger ?? (() => undefined);
 	const launch = options.launch ?? (Camouwolf as LaunchEnvironment);
@@ -243,8 +235,8 @@ export async function startService(
 	const streams = new Set<ServerResponse>();
 	const codes: { code: Buffer; expires: number }[] = [];
 	const codeTtlMs = options.codeTtlMs ?? 60_000;
-	// Stop answers not yet sent: connections are kept until each is.
-	const answers = new Set<Promise<unknown>>();
+	// Stop answers not yet sent, which the shutdown waits a moment for.
+	const answers: Promise<unknown>[] = [];
 	let host = "";
 
 	/** A one-time code for the token, which the page redeems at /api/session. */
@@ -294,16 +286,33 @@ export async function startService(
 	const shutdown = () => {
 		shuttingDown ??= (async () => {
 			const outcome = await drain();
-			// A stop request's answer is sent before the connections go.
-			while (answers.size) await Promise.all(answers);
+			// Stop answers get a moment to be sent before the connections go;
+			// one queued behind an event stream on its connection never would.
+			const waited = new AbortController();
+			await Promise.race([
+				Promise.all(answers),
+				sleep(ANSWER_WAIT_MS, undefined, { signal: waited.signal }).catch(
+					() => undefined,
+				),
+			]);
+			waited.abort();
 			for (const stream of streams) stream.end();
 			server.closeAllConnections();
 			// Unlinked while still held, so the next service locks a new file.
-			await fs.unlink(stateFile).catch(() => undefined);
-			await fs.unlink(lockFile).catch(() => undefined);
+			let cleaned = true;
+			for (const file of [stateFile, lockFile]) {
+				try {
+					await fs.unlink(file);
+				} catch (error) {
+					cleaned = false;
+					logger(
+						`service: could not remove ${file}: ${(error as NodeJS.ErrnoException).code ?? errorClass(error)}`,
+					);
+				}
+			}
 			fsSync.closeSync(lock);
 			logger("service: stopped");
-			const code = outcome.ok ? 0 : 1;
+			const code = outcome.ok && cleaned ? 0 : 1;
 			finish(code);
 			return code;
 		})();
@@ -422,17 +431,9 @@ export async function startService(
 			method: "POST",
 			path: /^\/api\/service\/stop$/,
 			run: async ({ response }) => {
-				// Subscribed before the drain: a client gone during it still shuts
-				// the service down, and one still there gets the outcome first,
-				// whatever started the shutdown.
-				const answered = new Promise((resolve) =>
-					response.once("close", resolve),
-				);
-				answers.add(answered);
-				void answered.then(() => {
-					answers.delete(answered);
-					void shutdown();
-				});
+				// The shutdown starts now, and waits a moment for this answer.
+				answers.push(new Promise((resolve) => response.once("close", resolve)));
+				void shutdown();
 				return ok(await drain());
 			},
 		},
@@ -542,23 +543,17 @@ export async function startService(
 }
 
 /**
- * Lock `file` for this process, or null when another service has it: at once
- * when that service answers, or once `waitMs` has passed. Until then the
- * holder may be a client's probe, which holds it for a moment. A probe never
- * unlinks the file and a service always does as it stops, so a lock that is
- * free again on a new file means a service ran in between: this one does not
- * start. A lock taken on a file a stopping service has just unlinked is
- * dropped and taken again.
+ * Lock `file` for this process, or null when another holds it past `waitMs`:
+ * a client's probe holds it for a moment, and must not make this one give up.
+ * Which of several starting services serves is the client's to decide
+ * (ensureService ends the others). A lock taken on a file a stopping service
+ * has just unlinked is dropped and taken again.
  */
 async function acquireLock(
 	file: string,
 	waitMs: number,
-	served: () => Promise<boolean>,
 ): Promise<number | null> {
 	const deadline = Date.now() + waitMs;
-	// The file held when this one was refused; null when it was already
-	// unlinked, as by a service stopping.
-	let refused: fsSync.Stats | null | undefined;
 	for (;;) {
 		let fd: number;
 		try {
@@ -572,22 +567,13 @@ async function acquireLock(
 			);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
-			// The first refusal only: `??=` would take a later file for a vanished one.
-			if (refused === undefined)
-				refused = fsSync.statSync(file, { throwIfNoEntry: false }) ?? null;
-			if (Date.now() > deadline || (await served())) return null;
+			if (Date.now() > deadline) return null;
 			await sleep(50);
 			continue;
 		}
 		const held = fsSync.fstatSync(fd);
 		const current = fsSync.statSync(file, { throwIfNoEntry: false });
-		const same = (other?: fsSync.Stats) =>
-			other?.ino === held.ino && other.dev === held.dev;
-		if (same(current)) {
-			if (refused === undefined || same(refused ?? undefined)) return fd;
-			fsSync.closeSync(fd);
-			return null;
-		}
+		if (current?.ino === held.ino && current.dev === held.dev) return fd;
 		fsSync.closeSync(fd);
 	}
 }

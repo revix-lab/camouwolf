@@ -181,6 +181,12 @@ serviceCommand(service, "stop")
 			);
 			process.exitCode = 1;
 		}
+		if (outcome?.filesLeft) {
+			console.error(
+				"The service could not remove service.json and its lock; its log has why.",
+			);
+			process.exitCode = 1;
+		}
 	});
 
 serviceCommand(service, "status")

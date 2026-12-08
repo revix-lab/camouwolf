@@ -17,6 +17,7 @@ import { PRODUCT } from "./product.js";
 import {
 	LOCK_FILE,
 	lockHeld,
+	type Service,
 	type ServiceOptions,
 	type StopOutcome,
 	startService,
@@ -93,37 +94,48 @@ export async function runService(
 	const logger = (line: string) => {
 		if (logging) log.write(`${new Date().toISOString()} ${line}\n`);
 	};
+	// Handled from before the lock is taken: a signal while starting, as from
+	// the client that started this one, shuts down once started.
+	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+	let stopping = false;
+	let service: Service | null = null;
+	const stop = () => {
+		stopping = true;
+		void service?.shutdown();
+	};
+	for (const signal of signals) process.on(signal, stop);
 	try {
-		const service = await startService({ ...options, logger });
+		service = await startService({ ...options, logger });
 		if (!service) {
 			logger("service: another service holds the lock");
 			return 0;
 		}
-		const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
-		const stop = () => void service.shutdown();
-		for (const signal of signals) process.on(signal, stop);
-		try {
-			return await service.closed;
-		} finally {
-			for (const signal of signals) process.off(signal, stop);
-		}
+		if (stopping) void service.shutdown();
+		return await service.closed;
 	} catch (error) {
 		logger(`service: could not start: ${(error as Error).message}`);
 		return 1;
 	} finally {
+		for (const signal of signals) process.off(signal, stop);
 		if (logging) await new Promise((resolve) => log.end(resolve));
 	}
+}
+
+/** A service process a client started, which it ends unless it is the service. */
+export interface StartedService {
+	pid?: number;
+	end(): void;
 }
 
 /**
  * Start `camouwolf service run` detached, outliving this command. DEBUG and
  * NODE_DEBUG are left out: their output would print the browser's proxy.
  */
-export function spawnService(root: string, logFile: string): void {
+export function spawnService(root: string, logFile: string): StartedService {
 	// The service resolves it too; checked here, a missing one fails at once.
 	browserExecutable();
 	const { DEBUG: _debug, NODE_DEBUG: _nodeDebug, ...env } = process.env;
-	spawn(
+	const child = spawn(
 		process.execPath,
 		[
 			fileURLToPath(new URL("./cli.js", import.meta.url)),
@@ -135,7 +147,10 @@ export function spawnService(root: string, logFile: string): void {
 			logFile,
 		],
 		{ detached: true, stdio: "ignore", env },
-	).unref();
+	);
+	child.unref();
+	// ChildProcess.kill signals nothing once the child has been reaped.
+	return { pid: child.pid, end: () => void child.kill("SIGTERM") };
 }
 
 /** Whether a service exists for `root`, and whether it can be used. */
@@ -155,7 +170,10 @@ export async function serviceStatus(
 /**
  * The running service. Whenever no service holds the lock, as after one has
  * stopped or a start lost its turn, one is started in the background, at most
- * once a second: a start takes about that long to take the lock.
+ * once a second: a start takes about that long to take the lock. Whatever the
+ * outcome, every service process this call started is ended but the one it
+ * returns, so none becomes the service later, after this call has given up
+ * or a stop.
  */
 export async function ensureService({
 	root = DEFAULT_ROOT,
@@ -165,28 +183,38 @@ export async function ensureService({
 }: {
 	root?: string;
 	logFile?: string;
-	start?: (root: string, logFile: string) => void;
+	start?: (root: string, logFile: string) => StartedService;
 	timeoutMs?: number;
 } = {}): Promise<ServiceState> {
 	const deadline = Date.now() + timeoutMs;
+	const started: StartedService[] = [];
+	let kept: number | undefined;
 	let startedAt = -Infinity;
-	for (;;) {
-		const status = await serviceStatus(
-			root,
-			Math.min(5000, deadline - Date.now()),
-		);
-		if (status.state === "running") return status.service;
-		if (status.state === "absent" && Date.now() - startedAt >= 1000) {
-			start(root, logFile);
-			startedAt = Date.now();
-		}
-		if (Date.now() > deadline)
-			throw new Error(
-				status.state === "unresponsive"
-					? `A service holds the lock and does not answer${status.pid ? ` (pid ${status.pid})` : ""}; ${logFile} has its log.`
-					: `The service did not start within ${timeoutMs / 1000} s; ${logFile} has its log.`,
+	try {
+		for (;;) {
+			const status = await serviceStatus(
+				root,
+				Math.min(5000, deadline - Date.now()),
 			);
-		await sleep(100);
+			if (status.state === "running") {
+				kept = status.service.pid;
+				return status.service;
+			}
+			const left = deadline - Date.now();
+			if (left <= 0)
+				throw new Error(
+					status.state === "unresponsive"
+						? `A service holds the lock and does not answer${status.pid ? ` (pid ${status.pid})` : ""}; ${logFile} has its log.`
+						: `The service did not start within ${timeoutMs / 1000} s; ${logFile} has its log.`,
+				);
+			if (status.state === "absent" && Date.now() - startedAt >= 1000) {
+				started.push(start(root, logFile));
+				startedAt = Date.now();
+			}
+			await sleep(Math.min(100, left));
+		}
+	} finally {
+		for (const child of started) if (child.pid !== kept) child.end();
 	}
 }
 
@@ -229,7 +257,7 @@ export async function stopService({
 }: {
 	root?: string;
 	timeoutMs?: number;
-} = {}): Promise<StopOutcome | null> {
+} = {}): Promise<(StopOutcome & { filesLeft: boolean }) | null> {
 	const deadline = Date.now() + timeoutMs;
 	const status = await serviceStatus(root, Math.min(5000, timeoutMs));
 	if (status.state === "absent") return null;
@@ -256,5 +284,11 @@ export async function stopService({
 			);
 		await sleep(100);
 	}
-	return body as StopOutcome;
+	// The service removes service.json before it frees the lock; one still
+	// naming it could not be removed.
+	const left = await recordedService(root);
+	return {
+		...(body as StopOutcome),
+		filesLeft: left?.pid === pid && left.startedAt === startedAt,
+	};
 }
