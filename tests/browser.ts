@@ -57,7 +57,7 @@ export class BrowserRun {
 		return {
 			...input,
 			executable_path: executable,
-			os: "macos",
+			...(input.identity ? {} : { os: "macos" }),
 			headless,
 			exclude_addons: ["UBO"],
 			env: {
