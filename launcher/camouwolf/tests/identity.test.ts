@@ -675,7 +675,10 @@ it("uses the user's proxy and GeoIP defaults to create and check an identity", a
 		},
 	);
 	const parsedProxy = expect.objectContaining({ host: proxyHost, port: 8080 });
-	expect.soft(freshIp.mock.calls).toEqual([[parsedProxy], [parsedProxy]]);
+	expect.soft(freshIp.mock.calls).toEqual([
+		[parsedProxy, undefined],
+		[parsedProxy, 4],
+	]);
 	expect(lookup.mock.calls).toEqual([
 		[DEFAULT_HOST.publicIp, geoip_db],
 		[DEFAULT_HOST.publicIp, geoip_db],

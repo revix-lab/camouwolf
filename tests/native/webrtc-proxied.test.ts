@@ -44,7 +44,7 @@ async function gather(
 	run: BrowserRun,
 	urls: string | string[],
 	capture: boolean,
-	proxy?: LaunchOptions["proxy"],
+	proxy?: Exclude<LaunchOptions["proxy"], false>,
 ) {
 	return run.page(
 		async (page, browser) => {

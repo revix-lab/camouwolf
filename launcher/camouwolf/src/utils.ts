@@ -8,8 +8,11 @@ import { largestDisplay } from "../../core/src/display.js";
 import { geoipAllowed, getGeolocation } from "../../core/src/geolocation.js";
 import {
 	freshPublicIP,
+	ipFamily,
+	launchProxy,
 	parseProxy,
 	type ParsedProxy,
+	type IpFamily,
 	type ProxyConfig,
 	proxyServer,
 	publicIP,
@@ -28,6 +31,7 @@ import { addDefaultAddons, confirmPaths, type DefaultAddon } from "./addons.js";
 import * as clienthints from "./clienthints.js";
 import * as coherence from "./coherence.js";
 import { rememberInheritedCrashpad } from "./crashpad.js";
+import { hostFact, oneLaunch } from "./host-facts.js";
 import { filterInstalledFonts } from "./host-fonts.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import {
@@ -780,7 +784,7 @@ export async function keepsIpv6(
 	geoipDb: string | undefined,
 	iKnowWhatImDoing: boolean | undefined,
 ): Promise<boolean> {
-	const ipv6 = await utilsDeps.publicIpv6();
+	const ipv6 = await hostFact("ipv6", () => utilsDeps.publicIpv6());
 	if (ipv6 === null) return false;
 	let ipv6Config: Config = {};
 	try {
@@ -1147,6 +1151,24 @@ export function launchDefaults<T extends object>(options: T): T {
 	const resolved = applyDefaults(defaults, options as Config);
 	resolved.humanize = identityHumanize(resolved.humanize, identity);
 	return resolved as T;
+}
+
+const IDENTITY_LAUNCH = Symbol("camouwolfIdentityLaunch");
+
+export function attachIdentityLaunch<T>(
+	target: T,
+	outcome: IdentityLaunch | undefined,
+): T {
+	if (outcome) (target as any)[IDENTITY_LAUNCH] = outcome;
+	return target;
+}
+
+/**
+ * What the launch of `target` (a browser or persistent context from
+ * Camouwolf or NewBrowser) found for its saved identity; undefined without one.
+ */
+export function identityLaunchOf(target: unknown): IdentityLaunch | undefined {
+	return (target as any)?.[IDENTITY_LAUNCH];
 }
 
 /** The launch options a Camouwolf browser was launched with. */
@@ -1629,6 +1651,7 @@ export interface LaunchOptions {
 	/** Proxy to use for the browser: http, https or socks5 (socks5h is read as
 	 * socks5; names resolve at the proxy either way). host:port alone is http.
 	 * Without one the browser connects directly, never through the system
+	 * proxy; `false` connects directly even when the defaults file names a
 	 * proxy. Hosts to reach directly go in `bypass`. The launcher hands
 	 * Playwright a canonical `scheme://host:port` with an explicit port.
 	 * Playwright can omit a default port when it normalizes the URL. The
@@ -1642,7 +1665,7 @@ export interface LaunchOptions {
 	 * pass the proxy with its credentials to request.newContext() for those.
 	 * A context's proxy may repeat the launch proxy's credentials, which it
 	 * drops; other credentials on a context's proxy throw ValueError. */
-	proxy?: ProxyConfig;
+	proxy?: ProxyConfig | false;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;
 	/** Arguments to pass to the browser. */
@@ -2102,14 +2125,22 @@ export async function launchOptions(
 				"does not take it: give `identity` to Camouwolf, NewBrowser or launchServer.",
 		);
 	}
-	return buildLaunchOptions(launchDefaults(options));
+	return (await buildLaunchOptions(launchDefaults(options))).options;
 }
 
 /**
  * launchOptions() for options launchDefaults() resolved, for the launch
- * entries, which start the browser at once. Internal: it takes `identity`.
+ * entries, which start the browser at once, with what a saved `identity`'s
+ * launch found. Internal: it takes `identity`.
  */
-export async function buildLaunchOptions({
+export function buildLaunchOptions(options: LaunchOptions): Promise<{
+	options: Record<string, any>;
+	identity?: IdentityLaunch;
+}> {
+	return oneLaunch(() => buildLaunch(options));
+}
+
+async function buildLaunch({
 	config,
 	os,
 	block_images,
@@ -2150,7 +2181,10 @@ export async function buildLaunchOptions({
 	passthrough,
 	identity,
 	...playwrightOptions
-}: LaunchOptions): Promise<Record<string, any>> {
+}: LaunchOptions): Promise<{
+	options: Record<string, any>;
+	identity?: IdentityLaunch;
+}> {
 	if (passthrough) {
 		checkPassthrough(PRODUCT, {
 			config,
@@ -2202,7 +2236,7 @@ export async function buildLaunchOptions({
 	config = { ...config };
 	addons = [...(addons ?? [])];
 	args = [...(args ?? [])];
-	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
+	const parsedProxy = launchProxy(proxy);
 	const browserProxy = parsedProxy && playwrightProxy(parsedProxy);
 	const proxyCredentials = parsedProxy && browserProxyCredentials(parsedProxy);
 	readCertificatePaths(config);
@@ -2224,13 +2258,18 @@ export async function buildLaunchOptions({
 
 	// ---- the identity ------------------------------------------------------
 	let languages: string[] | null | undefined;
+	let outcome: IdentityLaunch | undefined;
 	if (passthrough) {
 		// The host's own device: no identity, so nothing to place, size or name.
 		warnPassthrough(PRODUCT, parsedProxy, i_know_what_im_doing);
 	} else if (identity) {
 		// Refused before anything is drawn or started: another region is
 		// another environment (ci/tribal-rules.yml: an-identity-stays-put).
-		const exit = await identityExit(identity, parsedProxy, geoip_db);
+		const { exit, verdict } = await identityExit(
+			identity,
+			parsedProxy,
+			geoip_db,
+		);
 		const replay = (fullVersion: string) =>
 			replayIdentity(identity, {
 				exit,
@@ -2242,7 +2281,14 @@ export async function buildLaunchOptions({
 			});
 		const fullVersion = resolveVersion(browserBinary);
 		const replayed = await replay(fullVersion);
-		await checkDrift(identity, replayed.config, fullVersion, replay);
+		const digest = await checkDrift(
+			identity,
+			replayed.config,
+			fullVersion,
+			replay,
+		);
+		const { ip, country, timezone } = exit;
+		outcome = { verdict, exit: { ip, country, timezone }, digest };
 		config = { ...replayed.config, ...config };
 		languages = replayed.languages;
 	} else {
@@ -2458,13 +2504,16 @@ export async function buildLaunchOptions({
 				];
 
 	return {
-		executablePath: browserBinary,
-		args: launchArgs,
-		env,
-		headless,
-		ignoreDefaultArgs,
-		...(hasValue(browserProxy) ? { proxy: browserProxy } : {}),
-		...playwrightOptions,
+		options: {
+			executablePath: browserBinary,
+			args: launchArgs,
+			env,
+			headless,
+			ignoreDefaultArgs,
+			...(hasValue(browserProxy) ? { proxy: browserProxy } : {}),
+			...playwrightOptions,
+		},
+		identity: outcome,
 	};
 }
 
@@ -2497,6 +2546,17 @@ export interface SavedIdentity {
 	configDigest: Record<string, string>;
 }
 
+/**
+ * What a launch with a saved identity found, read with identityLaunchOf: the
+ * exit now, and the digest to save when only version keys changed.
+ */
+export interface IdentityLaunch {
+	verdict: "same" | "ip-changed";
+	exit: { ip: string } & ExitPlace;
+	/** The replay's digest at this browser's version; never a caller's. */
+	digest?: Record<string, string>;
+}
+
 /** Where the exit is now, and how that compares with the identity's. */
 export interface ExitCheck extends ExitPlace {
 	ip: string;
@@ -2505,7 +2565,7 @@ export interface ExitCheck extends ExitPlace {
 
 /** What createIdentity draws an identity from; each is the launch option of the same name. */
 export interface CreateIdentityOptions {
-	proxy?: ProxyConfig | null;
+	proxy?: ProxyConfig | false | null;
 	os?: string | string[];
 	screen?: ScreenConstraint;
 	window?: [number, number];
@@ -2564,13 +2624,17 @@ function refuseWithIdentity(options: LaunchOptions): void {
 	}
 }
 
-/** The exit now, looked up afresh. A failed lookup throws: there is no fallback place. */
+/**
+ * The exit now, looked up afresh, in `family` when given. A failed lookup
+ * throws: there is no fallback place.
+ */
 async function exitNow(
 	proxy: ParsedProxy | undefined,
 	geoip_db: string | undefined,
+	family?: IpFamily,
 ): Promise<Exit & ExitPlace> {
 	utilsDeps.geoipAllowed();
-	const ip = await utilsDeps.freshPublicIp(proxy);
+	const ip = await utilsDeps.freshPublicIp(proxy, family);
 	const geolocation = await utilsDeps.getGeolocation(ip, geoip_db);
 	const country = geolocation.locale.region;
 	const { timezone } = geolocation;
@@ -2605,19 +2669,21 @@ function canonicalIp(ip: string): string {
 /**
  * Where `identity`'s exit is now, through `proxy` (or direct), against where it
  * was at creation: `same`, `ip-changed` (same country and timezone), or
- * `moved`. Looks the exit up afresh; a lookup or GeoIP failure throws.
- * `proxy` and `geoip_db` left unset come from the defaults file, as a launch's do.
+ * `moved`. Looks the exit up afresh, in the saved exit's address family; a
+ * lookup or GeoIP failure throws. `proxy` and `geoip_db` left unset come from
+ * the defaults file, as a launch's do; `proxy: false` is direct.
  */
 export async function checkExit(
 	identity: SavedIdentity,
-	proxy?: ProxyConfig | null,
+	proxy?: ProxyConfig | false | null,
 	geoip_db?: string,
 ): Promise<ExitCheck> {
 	checkIdentityVersion(identity);
 	const resolved = launchDefaults({ proxy, geoip_db });
 	const { ip, country, timezone } = await exitNow(
-		resolved.proxy == null ? undefined : parseProxy(resolved.proxy),
+		launchProxy(resolved.proxy),
 		resolved.geoip_db ?? undefined,
+		ipFamily(identity.exit.ip),
 	);
 	return {
 		ip,
@@ -2627,13 +2693,17 @@ export async function checkExit(
 	};
 }
 
-/** The launch's exit: ExitMoved when it left the identity's region, a warning for a new IP. */
+/**
+ * The launch's exit, in the family of the identity's, since another family's
+ * address can geolocate elsewhere: ExitMoved when it left the identity's
+ * region, a warning for a new IP.
+ */
 async function identityExit(
 	identity: SavedIdentity,
 	proxy: ParsedProxy | undefined,
 	geoip_db: string | undefined,
-): Promise<Exit> {
-	const exit = await exitNow(proxy, geoip_db);
+): Promise<{ exit: Exit & ExitPlace; verdict: IdentityLaunch["verdict"] }> {
+	const exit = await exitNow(proxy, geoip_db, ipFamily(identity.exit.ip));
 	const verdict = exitVerdict(identity, exit);
 	if (verdict === "moved") {
 		const { country, timezone } = identity.exit;
@@ -2643,7 +2713,7 @@ async function identityExit(
 		);
 	}
 	if (verdict === "ip-changed") warn(loadWarnings().identity_exit_ip_changed);
-	return exit;
+	return { exit, verdict };
 }
 
 /**
@@ -2728,21 +2798,22 @@ function replayDigest(config: Config): Record<string, string> {
 
 /**
  * Throw IdentityDrift when a key of `config` differs from the identity's
- * digest. A key that moves with the browser version only warns: the version
- * keys are the ones a replay at another version changes.
+ * digest. A key that moves with the browser version only warns, and the
+ * replay's digest is returned to save: the version keys are the ones a replay
+ * at another version changes.
  */
 async function checkDrift(
 	identity: SavedIdentity,
 	config: Config,
 	fullVersion: string,
 	replay: (fullVersion: string) => Promise<{ config: Config }>,
-): Promise<void> {
+): Promise<Record<string, string> | undefined> {
 	const digest = replayDigest(config);
 	const saved = identity.configDigest ?? {};
 	const changed = [...new Set([...Object.keys(digest), ...Object.keys(saved)])]
 		.filter((key) => digest[key] !== saved[key])
 		.sort();
-	if (!changed.length) return;
+	if (!changed.length) return undefined;
 	const otherVersion = fullVersion
 		.split(".")
 		.map((part) => Number(part) + 1)
@@ -2756,6 +2827,7 @@ async function checkDrift(
 	warn(
 		loadWarnings().identity_version_changed.replaceAll("{keys}", () => keys),
 	);
+	return digest;
 }
 
 /**
@@ -2764,11 +2836,18 @@ async function checkDrift(
  * as `geoip: true` places a launch: its timezone, position and languages.
  * The fingerprint is drawn as a launch draws it, for the browser at
  * `executable_path` (or CAMOUWOLF_EXECUTABLE_PATH), on this host's display and
- * GPU. Options left unset come from the defaults file, as a launch's do. A
- * failed exit or GeoIP lookup throws before anything is drawn.
+ * GPU. Options left unset come from the defaults file, as a launch's do
+ * (`proxy: false` is direct). A failed exit or GeoIP lookup throws before
+ * anything is drawn.
  */
-export async function createIdentity(
+export function createIdentity(
 	options: CreateIdentityOptions = {},
+): Promise<SavedIdentity> {
+	return oneLaunch(() => drawSavedIdentity(options));
+}
+
+async function drawSavedIdentity(
+	options: CreateIdentityOptions,
 ): Promise<SavedIdentity> {
 	const {
 		proxy,
@@ -2782,7 +2861,7 @@ export async function createIdentity(
 		executable_path,
 	} = launchDefaults(options);
 	const geoip_db = db ?? undefined;
-	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
+	const parsedProxy = launchProxy(proxy);
 	const osOption = drawOs(os, cpu, webgl_config);
 	const environ = utilsDeps.environ();
 	const browserBinary = launchPath(

@@ -245,11 +245,15 @@ rules:
       pattern: 'PROXY_DEFAULT_PORTS[^=]*=\s*\{\s*http: 80,\s*https: 443,\s*socks5: 1080,\s*\};'
 
   - id: proxy-is-parsed-once
-    decision: The core parser is the only launcher code that reads raw proxy fields.
+    decision: >-
+      The core parser is the only launcher code that reads raw proxy fields. A
+      launch entry's `proxy` goes through `launchProxy`, where `false` is
+      direct even when the defaults file names a proxy.
     why: >-
       The browser, credential key and exit lookup must agree on the endpoint and
       account. Parsing in multiple places led to silently unauthenticated
-      requests and errors that contained credentials.
+      requests and errors that contained credentials. `null` is unset, so the
+      defaults file fills it; a saved environment's direct must not be.
     forbidden:
       paths: ["launcher/*/src/**/*.ts"]
       except: [launcher/core/src/ip.ts]

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 beforeEach(() => {
-	// Reload host-fonts so each test starts without cached families.
 	vi.resetModules();
 });
 
@@ -27,7 +26,25 @@ it("keeps installed families in input order with the first spelling of each", as
 		]),
 	).toEqual(["helvetica neue", "ARIAL"]);
 	expect(filterInstalledFonts(["Arial", "Missing Family"])).toEqual(["Arial"]);
+	expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("reads the families once per launch", async () => {
+	const { filterInstalledFonts, fontDeps } = await import(
+		"../src/host-fonts.js"
+	);
+	const { oneLaunch } = await import("../src/host-facts.js");
+	const read = vi.spyOn(fontDeps, "readFamilies").mockReturnValue('["Arial"]');
+	const launch = () =>
+		oneLaunch(async () => {
+			filterInstalledFonts(["Arial"]);
+			filterInstalledFonts(["Arial"]);
+		});
+
+	await launch();
 	expect(read).toHaveBeenCalledTimes(1);
+	await launch();
+	expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("propagates an enumeration error and allows a later read", async () => {
