@@ -15,10 +15,8 @@ GPU, fonts, locale, timezone -- from a model of real-world traffic, checks that
 its parts agree, and hands it to the browser. The browser answers with it from
 C++, so a page sees one consistent machine and no injected script.
 
-**Under active development.** Camouwolf is working to reach the standard
-Camoufox holds; expect gaps and breaking changes until it does. Only Linux
-x86_64 is built; `python3 -m ci.targets` lists the other targets and why each is
-off.
+This repository is a hard fork for local use on an Apple Silicon Mac. It builds
+macOS arm64 only and publishes no packages or browser releases.
 
 **It claims Chromium, not Chrome.** The browser sends Chromium's own brand list
 (`Chromium` and one GREASE entry) and offers only local speech voices. Emulating
@@ -27,24 +25,29 @@ part of Camouwolf Pro.
 
 ## Quick start
 
+Build and package the browser (below), then:
+
 ```bash
-pip install -U "camouwolf[geoip]"    # or: npm install camouwolf
-camouwolf fetch                      # the browser, the fpgen model, GeoIP, uBlock Origin Lite
+pnpm install --frozen-lockfile
+pnpm typecheck                       # also builds the launcher
+export CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app
+node launcher/dist/camouwolf/src/cli.js fetch                        # the fpgen model, GeoIP, uBlock Origin Lite
+node launcher/dist/camouwolf/src/cli.js test https://example.com     # one page, headless; prints its title
 ```
 
-```python
-from camouwolf.sync_api import Camouwolf
+From a workspace package that depends on `camouwolf` (`"workspace:*"`):
 
-with Camouwolf(os="windows", headless="virtual", humanize=True) as browser:
-    page = browser.new_page()
-    page.goto("https://example.com")
+```js
+import { Camouwolf } from "camouwolf";
+
+const browser = await Camouwolf({ os: "macos", humanize: true });
+const page = await browser.newPage();
+await page.goto("https://example.com");
+await browser.close();
 ```
 
-`pip install camouwolf` and `npm i camouwolf` install the launcher, which
-lives in [camoucore](https://github.com/CamouBrowser/camoucore) beside
-Camoufox's; this repository publishes the `camouwolf` packages as thin wrappers
-that pin it. Every option is in [camoucore's camouwolf docs](https://github.com/CamouBrowser/camoucore/blob/main/python/camouwolf/docs/README.md); the
-TypeScript launcher takes the same options in camelCase.
+The launcher is in [`launcher/`](launcher/). Every option is documented on
+`LaunchOptions` in [`launcher/camouwolf/src/utils.ts`](launcher/camouwolf/src/utils.ts).
 
 ## Features
 
@@ -62,7 +65,7 @@ fingerprint in its own right.
 | User agent and client hints, in script and in headers | One consistent claim of the drawn OS and Chromium version | `0003` |
 | Screen, window and device pixel ratio | The drawn device's display, in JS, CSS media queries and layout | `0004`, `0025` |
 | Languages, `Intl` and the default locale | The identity's, matching `Accept-Language` | `0005`, `0026` |
-| Timezone | The identity's, or the proxy exit's with `geoip=True` | `0006` |
+| Timezone | The identity's, or the proxy exit's with `geoip: true` | `0006` |
 | WebGL and WebGPU | One GPU fpgen recorded for Chrome on that OS, with its parameters, extensions and adapter | `0007`, `0008` |
 | Canvas readback | The host's pixels when the identity is on the host's OS, which claims the host's GPU where fpgen recorded it; Brave's per-site farbling on another OS (`canvas_noise` overrides) | `0037`, `0047` |
 | Audio device | The output device's sample rate, latency and channels | `0027` |
@@ -88,7 +91,7 @@ Left as stock Chromium has it, on purpose:
 
 | Feature | Where |
 |---|---|
-| Timezone, locale and geolocation from the proxy's exit IP | launcher, `geoip=True` |
+| Timezone, locale and geolocation from the proxy's exit IP | launcher, `geoip: true` |
 | WebRTC looks like a machine at the proxy's exit: UDP through a SOCKS5 relay, the exit's address | `0030`, `0031` |
 | SOCKS5 proxies with a username and password | `0041` |
 | IPv4-only without a proxy, so an IPv6 address cannot place the host elsewhere | `0028` |
@@ -107,33 +110,31 @@ Left as stock Chromium has it, on purpose:
 
 | Feature | How to use it | Where |
 |---|---|---|
-| Human cursor movement | `humanize=True` | launcher |
+| Human cursor movement | `humanize: true` | launcher |
 | Locators reach into closed shadow roots; a page still gets `null` | default | `0042` |
-| Finish animations at once (a page can read it) | `instant_animations=True` | `0043` |
-| Show where automation clicks | `show_cursor=True` | `0046` |
-| Extensions cannot open tabs unless allowed | `allow_addon_new_tab=True` | `0044` |
-| Headed browser on a private display (Linux) | `headless="virtual"` or `"virtual-gpu"` | launcher |
-| Install, pin and switch browser builds | `camouwolf fetch`, `set`, `list`, `remove` | launcher |
+| Finish animations at once (a page can read it) | `instant_animations: true` | `0043` |
+| Show where automation clicks | `show_cursor: true` | `0046` |
+| Extensions cannot open tabs unless allowed | `allow_addon_new_tab: true` | `0044` |
+| MCP server driving the browser | `camouwolf mcp` | launcher |
 
 ## Layout
 
 | Path | What it is |
 |---|---|
 | [`browser/`](browser/) | The patch series, the C++ config layer and the build scripts, pinned to a Chromium tag in `browser/upstream.sh`. Each patch is described in [`docs/PATCHES.md`](docs/PATCHES.md). |
-| `pyproject.toml`, [`camouwolf/`](camouwolf/), [`camouwolf_pin/`](camouwolf_pin/) | The `camouwolf` PyPI package: a wrapper over camoucore's launcher (`camoucore.camouwolf`), pinned to one camoucore release and one browser release. |
-| [`npm/`](npm/README.md) | The `camouwolf` npm package, the same wrapper over `camoucore/camouwolf`. |
-| [`tests/`](tests/README.md) | Suites that need a built browser. |
-| [`ci/`](ci/README.md) | The test pipeline, the same locally and in GitHub Actions. |
+| [`launcher/`](launcher/) | The TypeScript launcher and MCP server. |
+| [`tests/`](tests/README.md) | The browser suites. |
+| [`ci/`](ci/README.md) | The static checks, the same locally and in GitHub Actions. |
 
 ## Building the browser
 
-Linux only. A cold build needs about 100 GB of disk and several hours; a warm
-rebuild after a patch edit takes 10 to 20 minutes.
+On an Apple Silicon Mac with Xcode. A cold build needs about 120 GB of disk and
+several hours; a warm rebuild after a patch edit takes 10 to 20 minutes.
 
 ```bash
-bash browser/scripts/build.sh                                   # sync Chromium at the pin, apply the series, compile
-bash scripts/build-camouwolf-incremental.sh                     # warm tree: re-apply and rebuild what changed
-bash scripts/release-camouwolf.sh --target linux --no-release   # package into browser/dist/
+bash browser/scripts/build.sh                  # sync Chromium at the pin, apply the series, compile
+bash scripts/build-camouwolf-incremental.sh    # warm tree: re-apply and rebuild what changed
+bash scripts/package-camouwolf.sh              # the app the launcher runs, smoke-tested
 ```
 
 The header of `browser/scripts/build.sh` lists the environment variables that
@@ -144,14 +145,14 @@ cap CPU, disk and download rate. Changing a patch is described in
 
 ```bash
 pip install -r ci/requirements.txt
-python3 -m ci.driver --venv .venv                      # the launcher (camoucore), then: . .venv/bin/activate
-python3 -m ci.run_patch_guards                         # the series against the pinned tag
-pnpm install --frozen-lockfile                        # the Node test workspace
-CAMOUWOLF_EXECUTABLE_PATH=/path/to/camouwolf pnpm test:browser
-python3 -m ci.run_playwright --binary <camouwolf>      # the upstream Playwright suite
+python3 -m ci.run_native --subset rules        # settled decisions
+python3 -m ci.run_patch_guards                 # the series against the pinned tag
+pnpm install --frozen-lockfile
+pnpm --filter camouwolf test                   # the launcher's unit tests
+CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app/Contents/MacOS/Camouwolf pnpm test:browser
 ```
 
-Every stage, and how the workflows use them, is in [`ci/README.md`](ci/README.md).
+See [`ci/README.md`](ci/README.md) and [`tests/README.md`](tests/README.md).
 Contribution rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md) and
 [`AGENTS.md`](AGENTS.md).
 

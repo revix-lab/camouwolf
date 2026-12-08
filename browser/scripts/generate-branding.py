@@ -5,25 +5,13 @@ Single source of truth:
 
     browser/assets/CamouwolfLogo.svg     (traced from the chosen artwork; cropped to it)
 
-Two destinations, both committed:
+Destination, committed:
 
     browser/branding/                mirrors Chromium's chrome/app/theme/ layout.
                                      apply-patches.sh copies this over the
                                      upstream art before the build, so the
                                      window icon, the task-switcher icon and
                                      chrome://-page logos are Camouwolf's.
-
-    browser/settings/linux-desktop/icons/
-                                     the hicolor theme icons install-desktop.sh
-                                     drops into ~/.local/share/icons, which is
-                                     what GNOME/KDE show for the launcher and
-                                     the dock.
-
-Both are generated here, together, for the reason Camoufox learned the hard way:
-they are consumed by completely different machinery (grit vs. the XDG icon
-theme), so nothing fails when one of them is refreshed and the other is not --
-the launcher icon just quietly stays a crop of last year's logo. Single-sourcing
-them from the same SVG in the same script is what stops that.
 
 Which of these files actually reach a Linux `is_chrome_branded=false` build --
 verified against the pinned tag's theme_resources.grd, chrome_unscaled_resources
@@ -60,14 +48,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 BROWSER_DIR = SCRIPT_DIR.parent
 SOURCE_SVG = BROWSER_DIR / "assets" / "CamouwolfLogo.svg"
 BRANDING_DIR = BROWSER_DIR / "branding"
-DESKTOP_ICON_DIR = BROWSER_DIR / "settings" / "linux-desktop" / "icons"
 
 # Fraction of each edge left empty. None: the mark's viewBox is cropped to the
 # art, and every pixel of an icon is better spent on the wolf than on padding.
 MARGIN = 0.0
-
-# Hicolor sizes install-desktop.sh installs. Keep in sync with ICON_SIZES there.
-DESKTOP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256)
 
 # Sizes packed into the Windows .ico and the macOS .icns.
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -257,12 +241,6 @@ def build() -> dict:
     desired[BRANDING_DIR / "chromium/linux/product_logo_32.xpm"] = _xpm(32)
     desired[BRANDING_DIR / "chromium/win/chromium.ico"] = _ico()
     desired[BRANDING_DIR / "chromium/mac/app.icns"] = _icns()
-
-    # The XDG hicolor set. The scalable SVG is what modern GNOME actually picks
-    # up; the PNGs are the fallback for DEs without librsvg.
-    desired[DESKTOP_ICON_DIR / "camouwolf.svg"] = _square_svg(256)
-    for size in DESKTOP_ICON_SIZES:
-        desired[DESKTOP_ICON_DIR / f"camouwolf_{size}.png"] = _square_png(size)
 
     return desired
 

@@ -12,7 +12,7 @@ rules. Edit them here.
    this repo has already made, each with its reason. They are checked by
    `tests/native/test_tribal_rules.py`. Do not reopen one without new evidence.
    When a new decision is argued and settled, add it there.
-2. **Work on a branch off `dev`.** `main` is what releases are cut from.
+2. **Work on a branch off `main`**, the trunk.
 3. **Nothing private goes in a file, commit message or pull request**: no
    credentials, no machine paths, no names of other private projects, no
    per-vector detail from the stealth scan.
@@ -20,9 +20,8 @@ rules. Edit them here.
 ## Before you write a function
 
 Search for an existing implementation first: `ci/`, `browser/scripts/`,
-`scripts/`, `browser/additions/`, and the launcher in
-[camoucore](https://github.com/CamouBrowser/camoucore) (`python/camouwolf/src`,
-`typescript/camouwolf/src`). If something close exists, extend it. Duplicated logic is
+`scripts/`, `browser/additions/`, and the launcher in `launcher/`
+(`camouwolf/src`, `core/src`). If something close exists, extend it. Duplicated logic is
 a serious defect here: the copies drift, and a fingerprint built from two
 drifting copies is detectable.
 
@@ -37,7 +36,7 @@ drifting copies is detectable.
   answer, and in an anti-detect browser a silent wrong answer is a fingerprint.
 - **Check real data before inventing a value.** Every spoofed value must be
   something a real device reports. Take it from the recorded distributions
-  (fpgen, the launcher in camoucore), not from memory.
+  (fpgen, `launcher/`), not from memory.
 - **Every config key has three ends**: a patch that reads it, an entry in
   `browser/settings/properties.json`, and a launcher that writes it. A key
   missing one end fails silently; `python3 scripts/check-config-keys.py` checks
@@ -54,16 +53,13 @@ drifting copies is detectable.
 - **No flakes.** An intermittent failure means something is non-deterministic.
   Fix that. Never retry, loosen a threshold or skip the test to get green.
 - **A missing prerequisite fails; it never passes as a skip.**
-- **`ci/skiplist.yml` is for intended differences from stock Chromium**, each
-  with its reason. It is not a place to park a failure.
-- **Never open a browser window on a desktop.** Launch through the `ci.run_*`
-  stages, which own an Xvfb; a hand-rolled launch passes
-  `--ozone-platform=x11` and a private `DISPLAY`.
+- **Never open a browser window on a desktop.** The test framework
+  (`tests/browser.ts`) launches headless; only the person at the machine sets
+  `CAMOUWOLF_TEST_HEADED=1`.
 
 ## Security
 
-- **Never commit a credential.** CI secrets live in GitHub Actions secrets, and
-  publishing uses OIDC trusted publishing, not tokens.
+- **Never commit a credential.**
 - **Least privilege** for workflows: `permissions:` per job, and only what that
   job needs.
 - **Hosted runners only.** No job runs on a self-hosted runner, which would
@@ -75,40 +71,38 @@ drifting copies is detectable.
 
 ## What this is
 
-Camouwolf is an anti-detect Chromium for web scraping and automation. This repo
-is **not the Chromium source**. It is a patch series and a build system:
-`browser/scripts/build.sh` syncs Chromium at the tag pinned in
-`browser/upstream.sh`, applies `browser/patches/` in the order `series` lists,
-copies in `browser/additions/`, and compiles. The identity a page sees is
-answered from C++, from a config the launcher passes in `CAMOU_CONFIG_n`
-environment variables, so there is no injected JavaScript for a page to find.
+Camouwolf is an anti-detect Chromium for web scraping and automation. This is a
+hard fork for local use on an Apple Silicon Mac: it builds macOS arm64 only and
+publishes nothing. The repo is **not the Chromium source**. It is a patch
+series, a build system and a launcher: `browser/scripts/build.sh` syncs Chromium
+at the tag pinned in `browser/upstream.sh`, applies `browser/patches/` in the
+order `series` lists, copies in `browser/additions/`, and compiles. The identity
+a page sees is answered from C++, from a config the launcher passes in
+`CAMOU_CONFIG_n` environment variables, so there is no injected JavaScript for a
+page to find.
 
 | Path | What it is |
 |---|---|
 | `browser/upstream.sh` | The pin: Chromium `version`, Camouwolf `release`, `milestone`. |
 | `browser/patches/` | The patch series, one behaviour per patch; `series` is the order. [`docs/PATCHES.md`](docs/PATCHES.md) describes each. |
 | `browser/additions/camouwolfcfg/` | The C++ config layer the patches read. |
-| `browser/settings/properties.json` | Every config key and its type. The launcher in `launcher/` reads this file. |
-| `browser/bundle/` | Per-OS fontconfig and fonts shipped beside the binary. |
+| `browser/settings/properties.json` | Every config key and its type. The launcher reads this file. |
 | `browser/scripts/` | `build.sh`, `fetch-sources.sh` (a mirror of only the files the series touches), `mkpatch.py`, `apply-patches.sh`, `generate-branding.py`. |
-| `scripts/` | Patch checkers (`check-*.py`), `build-camouwolf-incremental.sh`, `release-camouwolf.sh` (packaging). |
-| `pyproject.toml`, `camouwolf/`, `camouwolf_pin/` | The `camouwolf` PyPI package: a release wrapper over camoucore's launcher, `camoucore.camouwolf` (it draws an identity with fpgen, checks it for coherence, launches the binary through Playwright). One stub per public module, an exact camoucore pin, and `camouwolf_pin/browser-pin.json`. No launcher code: `ci/check_no_driver.py` fails on any. |
-| `npm/` | The `camouwolf` npm package, the same wrapper over `camoucore/camouwolf`. |
-| `ci/driver-ref` | When present, the camoucore git ref CI installs instead of the pinned release; the release refuses while it is set. |
-| `tests/` | `build-tester/` (what a page reads against what was claimed), `native/` (settled decisions, leaks, crash recovery), `playwright/` (Camouwolf's own Playwright tests). |
-| `ci/` | The test pipeline; [`ci/README.md`](ci/README.md). |
+| `launcher/` | The TypeScript launcher and MCP server: `camouwolf/` draws an identity with fpgen, checks it for coherence and launches the binary through Playwright; `core/` is the shared code. |
+| `scripts/` | Patch checkers (`check-*.py`), generators (`gen-*.py`), `build-camouwolf-incremental.sh`, `package-camouwolf.sh`. |
+| `tests/` | The Node browser suites and the settled-decision rules; [`tests/README.md`](tests/README.md). |
+| `ci/` | The static checks; [`ci/README.md`](ci/README.md). |
 | `docs/` | Patch notes and measurement records. |
 
 ## Building
 
-Built on a Linux x86_64 host for every target; `CAMOUWOLF_TARGET` and
-`CAMOUWOLF_ARCH` pick one ([`docs/CROSS-COMPILING.md`](docs/CROSS-COMPILING.md)).
-A cold build needs about 100 GB of disk and several hours.
+Built on the Apple Silicon Mac it runs on, with Xcode. A cold build needs about
+120 GB of disk and several hours.
 
 ```bash
 bash browser/scripts/build.sh               # sync, patch, compile (CAMOUWOLF_STAGES picks stages)
 bash scripts/build-camouwolf-incremental.sh # warm tree: re-apply the series, rebuild what changed
-bash scripts/release-camouwolf.sh --target linux --no-release   # package into browser/dist/
+bash scripts/package-camouwolf.sh           # the app the launcher runs, smoke-tested
 ```
 
 `CAMOUWOLF_BUILD_DIR` is where the Chromium checkout lives. The header of
@@ -129,37 +123,29 @@ python3 -m ci.run_patch_guards                      # the series still applies, 
 
 ## Testing
 
-`ci/` is the whole pipeline and runs the same way locally and in GitHub
-Actions. Branch protection requires one check, **`All tests passed`**.
-
 | You changed | Run |
 |---|---|
-| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `CAMOUWOLF_EXECUTABLE_PATH=<camouwolf> pnpm test:browser` |
-| Automation behaviour | `python3 -m ci.run_playwright --binary <camouwolf> --only <path or node id>` |
-| The launcher | Change it in camoucore. To test this repository against an unreleased camoucore, put its commit in `ci/driver-ref` |
-| The wrapper | `python3 -m ci.driver --venv .venv --npm-dir .npm`, then `python3 ci/check_wrapper.py --npm-dir .npm` from outside the checkout |
+| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `CAMOUWOLF_EXECUTABLE_PATH=<app> pnpm test:browser` |
+| The launcher | `pnpm typecheck` and `pnpm --filter camouwolf test`, then `pnpm test:browser` against a build |
 | `ci/` itself, a workflow | `python3 -m pytest ci/tests -q` and `python3 -m ci.run_native --subset rules` |
-
-The stealth scan (`ci/run_sundial.py`) reports a grade and counts, never the
-individual vectors.
 
 ---
 
 # Using Camouwolf
 
-[camoucore's camouwolf docs](https://github.com/CamouBrowser/camoucore/blob/main/python/camouwolf/docs/README.md) are the reference for every launch
-option; the TypeScript launcher takes the same options in camelCase.
+The launch options are `LaunchOptions` in `launcher/camouwolf/src/utils.ts`,
+each with its documentation. The browser is the local build: pass
+`executable_path` or set `CAMOUWOLF_EXECUTABLE_PATH`.
 
 - **Do not set identity values by hand.** The identity is drawn as a whole; a
-  Playwright `user_agent`, or a `navigator.*` key in `config`, leaves the rest
+  Playwright `userAgent`, or a `navigator.*` key in `config`, leaves the rest
   describing a different machine. Use `os`, `screen`, `window`, `locale` and
   `geoip`.
 - **One identity per context.** `NewContext()` draws a context its own identity
-  on the browser's OS, screen, window and core count; a plain `new_context()`
+  on the browser's OS, screen, window and core count; a plain `newContext()`
   keeps the launch's. A context-level user agent or device descriptor does not
   override either.
-- **Use `geoip=True` with a proxy**, or the timezone and locale are the
+- **Use `geoip: true` with a proxy**, or the timezone and locale are the
   identity's and not the exit's.
 - **`os` values are lowercase** `windows`, `macos`, `linux`.
-- **Version ceilings:** Playwright below 1.63; Python 3.11 or newer; Node.js
-  22.15 or newer.
+- **Version limits:** Playwright below 1.63; Node.js 22.15 or newer.

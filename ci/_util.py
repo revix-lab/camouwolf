@@ -6,26 +6,20 @@ runner before anything is installed.
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import contextlib
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, NoReturn, Optional, Sequence, Tuple
+from typing import Any, Dict, NoReturn, Optional, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # The browser build: upstream.sh, the patch series, the additions, the build scripts.
 BROWSER_ROOT = REPO_ROOT / "browser"
-CI_DIR = REPO_ROOT / "ci"
-SKIPLIST_PATH = CI_DIR / "skiplist.yml"
-
 # Where a run scatters its intermediate state. Overridable so a local operator
 # can keep several runs side by side, and so a sharded CI job can hand each
 # shard its own directory.
@@ -34,17 +28,6 @@ RESULTS_DIR = Path(os.environ.get("CI_RESULTS_DIR", WORK_DIR / "results"))
 
 # The name the runners import; the results directory holds the evidence.
 EVIDENCE_DIR = RESULTS_DIR
-
-# The binary under test. Every browser stage takes `--binary` and falls back to
-# this; none of them has a default path, so a stage never tests a browser nobody
-# chose.
-BINARY_ENV = "CAMOUWOLF_BINARY"
-
-
-# Salt for the HMACs that stand in for sundial's private vector names. A repo
-# constant on purpose: inverting it still needs the private vector list.
-DEFAULT_ID_SALT = "camouwolf-ci/v1"
-
 
 # --------------------------------------------------------------------------
 # logging
@@ -63,29 +46,6 @@ def log(msg: str, *, level: str = "INFO") -> None:
 def die(msg: str, code: int = 1) -> NoReturn:
     log(msg, level="FATAL")
     sys.exit(code)
-
-
-def group(title: str) -> None:
-    """Open a collapsible section in the Actions log (a no-op elsewhere)."""
-    if os.environ.get("GITHUB_ACTIONS"):
-        print(f"::group::{title}", flush=True)
-    else:
-        log(f"--- {title} ---")
-
-
-def set_output(name: str, value: str) -> None:
-    """Publish a step output when running under Actions; echo otherwise."""
-    log(f"output {name}={value}")
-    path = os.environ.get("GITHUB_OUTPUT")
-    if not path:
-        return
-    # Multi-line values need the heredoc form.
-    with open(path, "a", encoding="utf-8") as fh:
-        if "\n" in value:
-            delim = f"__EOF_{hashlib.sha256(value.encode()).hexdigest()[:16]}__"
-            fh.write(f"{name}<<{delim}\n{value}\n{delim}\n")
-        else:
-            fh.write(f"{name}={value}\n")
 
 
 def summary(markdown: str) -> None:
@@ -210,77 +170,6 @@ def write_json(path: Path, obj: Any) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(obj, fh, indent=2, sort_keys=True)
         fh.write("\n")
-
-
-def gh_headers() -> Dict[str, str]:
-    """GitHub API auth from the job's token, when there is one."""
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    return {"Authorization": f"Bearer {token}"} if token else {}
-
-
-def http_json(url: str, *, timeout: int = 30, headers: Optional[Dict[str, str]] = None) -> Any:
-    """GET a URL and parse JSON. Stdlib only so this works pre-pip."""
-    import urllib.request
-
-    req = urllib.request.Request(url, headers={"User-Agent": "camouwolf-ci", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-        return json.loads(resp.read().decode("utf-8"))
-
-
-# --------------------------------------------------------------------------
-# identifiers
-# --------------------------------------------------------------------------
-
-
-def opaque_id(raw: str, *, salt: Optional[str] = None) -> str:
-    """Stable, non-invertible id for a private test vector.
-
-    Used for anything sourced from sundial: a vector name in a committed file
-    or a workflow log is a permanent leak, an HMAC is not.
-    """
-    key = (salt or os.environ.get("CI_ID_SALT") or DEFAULT_ID_SALT).encode()
-    return hmac.new(key, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:20]
-
-
-# --------------------------------------------------------------------------
-# versions
-# --------------------------------------------------------------------------
-
-_VER_RE = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?")
-
-
-def parse_version(v: str) -> Tuple[int, int, int]:
-    m = _VER_RE.match(v.strip())
-    if not m:
-        raise ValueError(f"unparseable version: {v!r}")
-    return (int(m.group(1)), int(m.group(2) or 0), int(m.group(3) or 0))
-
-
-def major(v: str) -> int:
-    return parse_version(v)[0]
-
-
-# Stock Chrome's User-Agent; the group is the milestone. Chrome reduces the
-# rest of the version to .0.0.0.
-STOCK_UA = re.compile(
-    r"^Mozilla/5\.0 \([^)]+\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
-    r"Chrome/(\d+)\.0\.0\.0 Safari/537\.36$"
-)
-
-
-def binary_from(arg: Optional[Path]) -> Path:
-    """The browser under test: `--binary`, else $CAMOUWOLF_BINARY. Never a default."""
-    raw = str(arg) if arg else os.environ.get(BINARY_ENV, "").strip()
-    if not raw:
-        raise FileNotFoundError(
-            f"no browser to test: pass --binary or set {BINARY_ENV}. A build tree's is "
-            "<CAMOUWOLF_BUILD_DIR>/chromium/src/out/Camouwolf/chrome; a package's is "
-            "camouwolf-<version>-<release>/camouwolf."
-        )
-    path = Path(raw).expanduser()
-    if not path.is_file():
-        raise FileNotFoundError(f"no browser at {path}")
-    return path.resolve()
 
 
 def work_dir() -> Path:

@@ -11,11 +11,6 @@ Two properties do the real work:
     short-circuiting a gate cannot make a run pass.
   * Every record is stamped with the current run id. A stale file left over
     from an earlier run does not satisfy a gate.
-
-The one deliberate exception is a gate that records SKIP for a stated reason --
-currently only the stealth check, when sundial itself is unreachable. That is
-tolerated only for suites the workflow names in `--allow-skip`, and it is still
-not a pass: the summary shows it as skipped, with the reason.
 """
 
 from __future__ import annotations
@@ -35,7 +30,6 @@ SCHEMA = 1
 PASS = "pass"
 FAIL = "fail"
 ERROR = "error"
-SKIP = "skip"
 
 
 def run_id() -> str:
@@ -120,10 +114,6 @@ class GateResult:
         write_json(path, asdict(self))
         log(f"[{self.gate}] evidence -> {path} ({self.status}, {len(self.tests)} tests)")
         return path
-
-
-def load(gate: str, directory: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-    return load_all(directory).get(gate)
 
 
 def load_all(directory: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
