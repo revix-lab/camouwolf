@@ -220,11 +220,11 @@ rules:
 
   - id: proxy-credentials-skip-playwright
     decision: >-
-      The launch takes the username and password off an http, https or socks5
-      proxy before Playwright sees it: splitProxyCredentials, over the schemes
-      in PROXY_DEFAULT_PORTS, moves them into proxy:credentials. A context's
-      proxy, through the launcher's newContext/newPage, may only repeat the
-      launch proxy's credentials, which it drops; any other throws. So
+      The launcher builds Playwright's proxy without credentials and writes the
+      account to proxy:credentials under the same canonical scheme, host and
+      explicit port. The launcher's newContext/newPage may only accept
+      credentials that repeat the launch proxy's account. The wrapper strips
+      those credentials and refuses any other account. So
       Playwright's own Node-side requests (page.request, context.request,
       route.fetch, the clientCertificates relay) do not authenticate to the
       proxy, by decision.
@@ -235,4 +235,22 @@ rules:
       never sees can still do that.
     required:
       paths: [launcher/camouwolf/src/utils.ts]
-      pattern: 'adjust\(contextProxyOptions\(options, launched\)\)[\s\S]*PROXY_DEFAULT_PORTS[^=]*=\s*\{\s*http: 80,\s*https: 443,\s*socks5: 1080,\s*\};[\s\S]*= splitProxyCredentials\(proxy\);'
+      pattern: 'adjust\(contextProxyOptions\(options, launched\)\)[\s\S]*const browserProxy = parsedProxy && playwrightProxy\(parsedProxy\);\s+const proxyCredentials = parsedProxy && browserProxyCredentials\(parsedProxy\);[\s\S]*config\["proxy:credentials"\] = proxyCredentials;'
+
+  - id: proxy-default-ports-match-chromium
+    decision: The parser supplies Chromium's default port for each supported scheme.
+    why: The same endpoint must reach the browser and the exit lookup and identify the browser's credentials.
+    required:
+      paths: [launcher/core/src/ip.ts]
+      pattern: 'PROXY_DEFAULT_PORTS[^=]*=\s*\{\s*http: 80,\s*https: 443,\s*socks5: 1080,\s*\};'
+
+  - id: proxy-is-parsed-once
+    decision: The core parser is the only launcher code that reads raw proxy fields.
+    why: >-
+      The browser, credential key and exit lookup must agree on the endpoint and
+      account. Parsing in multiple places led to silently unauthenticated
+      requests and errors that contained credentials.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      except: [launcher/core/src/ip.ts]
+      pattern: '\b(?:ProxyHelper|parseServer|proxyCredentialsKey|proxyScheme|splitProxyCredentials)\b|\bproxy(?:\?\.|\.)(?:server|username|password)\b'

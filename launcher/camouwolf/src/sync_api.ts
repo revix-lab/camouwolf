@@ -4,7 +4,7 @@ import {
 	type BrowserType,
 	chromium,
 } from "playwright-core";
-import { type ProxyConfig, ProxyHelper } from "../../core/src/ip.js";
+import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
 import { launchWithCrashpad } from "./crashpad.js";
 import { attach } from "./_humanize_playwright.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
@@ -23,6 +23,7 @@ import {
 	launchOs,
 	newContextOptions,
 	persistentContextOptions,
+	playwrightContextProxy,
 	refuseContextOptions,
 	setContextIdentityParams,
 	utilsDeps,
@@ -141,7 +142,7 @@ async function launchWith(
 }
 
 export interface NewContextOptions
-	extends ContextIdentityOptions,
+	extends Omit<ContextIdentityOptions, "proxy">,
 		Record<string, any> {
 	/** Per-context proxy, in Playwright's format. */
 	proxy?: ProxyConfig;
@@ -213,11 +214,11 @@ export async function NewContext(
 		);
 	}
 	refuseContextOptions(contextOptions);
-	if (proxy) proxy = ProxyHelper.normalize(proxy);
+	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
 	const { identity, languages } = await contextIdentity(
 		launchOptionsOf(browser),
 		{
-			proxy,
+			proxy: parsedProxy,
 			os,
 			fingerprint,
 			config,
@@ -233,7 +234,7 @@ export async function NewContext(
 	const options = newContextOptions(
 		contextOptions,
 		identity,
-		proxy,
+		parsedProxy && playwrightContextProxy(parsedProxy),
 		geolocation,
 	);
 	// The new context is the one getBrowserContexts gains, and it takes its

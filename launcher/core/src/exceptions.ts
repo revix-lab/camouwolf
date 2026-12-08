@@ -80,3 +80,8 @@ export class NotInstalledGeoIPExtra extends Error {
 		this.name = "NotInstalledGeoIPExtra";
 	}
 }
+
+/** Python's ValueError. */
+export class ValueError extends Error {
+	name = "ValueError";
+}

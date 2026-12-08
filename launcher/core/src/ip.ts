@@ -9,7 +9,7 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as net from "node:net";
 import * as tls from "node:tls";
-import { InvalidIP, InvalidProxy } from "./exceptions.js";
+import { InvalidIP, InvalidProxy, ValueError } from "./exceptions.js";
 
 export interface ProxyConfig {
 	server: string;
@@ -18,75 +18,89 @@ export interface ProxyConfig {
 	bypass?: string;
 }
 
-/** urllib.parse.quote(value, safe=''): everything but unreserved characters. */
-function quote(value: string): string {
-	return encodeURIComponent(value).replace(
-		/[!'()*]/g,
-		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-	);
+export type ProxyScheme = "http" | "https" | "socks5";
+
+/** Chromium's port for each scheme (net::ProxyServer). */
+export const PROXY_DEFAULT_PORTS: Readonly<Record<ProxyScheme, number>> = {
+	http: 80,
+	https: 443,
+	socks5: 1080,
+};
+
+/** A caller's proxy, parsed once where it enters the launcher. */
+export interface ParsedProxy {
+	scheme: ProxyScheme;
+	/** As net::HostPortPair prints it: lowercase name, dotted-decimal IPv4, bracketed canonical IPv6. */
+	host: string;
+	/** The given port, or the scheme's default. */
+	port: number;
+	/** "" when not given. */
+	username: string;
+	/** "" when not given. */
+	password: string;
+	bypass?: string;
 }
 
-const PROXY_SCHEMES = ["http", "https", "socks5"];
-
-// biome-ignore lint/complexity/noStaticOnlyClass: these are the Python Proxy dataclass's methods; the data itself is ProxyConfig
-export class ProxyHelper {
-	/**
-	 * A caller's proxy with its scheme checked and written out, so the browser
-	 * and the exit lookup read one string. No scheme is http, as Playwright
-	 * reads it; socks5h is socks5, whose names Chrome resolves at the proxy.
-	 */
-	static normalize(proxy: ProxyConfig): ProxyConfig {
-		const at = proxy.server.indexOf("://");
-		let scheme = at < 0 ? "http" : proxy.server.slice(0, at).toLowerCase();
-		if (scheme === "socks5h") scheme = "socks5";
-		const address = at < 0 ? proxy.server : proxy.server.slice(at + 3);
-		// The message never repeats the server: it may carry a password.
-		// URL alone reads `socks5:/host` as host `socks5` with a path, so the
-		// shape is checked too; URL.canParse checks the port and the host.
-		if (
-			!PROXY_SCHEMES.includes(scheme) ||
-			!/^(?:[^/?#]*@)?(?:\[[^\]]*\]|[^/?#:@[\]]+)(?::\d+)?\/?$/.test(address) ||
-			!URL.canParse(`http://${address}`)
-		) {
-			throw new InvalidProxy(
-				"Invalid proxy server. Give host:port, optionally after one of these schemes: " +
-					`${PROXY_SCHEMES.join(", ")} (socks5h is read as socks5).`,
-			);
-		}
-		return { ...proxy, server: `${scheme}://${address}` };
+export function parseProxy(proxy: ProxyConfig): ParsedProxy {
+	const invalidServer = () =>
+		new InvalidProxy(
+			"Invalid proxy server. Give host:port, optionally after one of these schemes: " +
+				"http, https, socks5 (socks5h is read as socks5).",
+		);
+	const server = proxy?.server;
+	if (typeof server !== "string") throw invalidServer();
+	const separator = server.indexOf("://");
+	const address = separator < 0 ? server : server.slice(separator + 3);
+	if (address.includes("@")) {
+		throw new InvalidProxy(
+			"Give credentials as proxy.username and proxy.password, outside proxy.server.",
+		);
 	}
-
-	/** Parses the proxy server string. */
-	static parseServer(server: string): {
-		schema?: string;
-		url: string;
-		port?: string;
-	} {
-		const proxyMatch = server.match(/^(?:(\w+):\/\/)?(.*?)(?::(\d+))?$/);
-		if (!proxyMatch) {
-			throw new InvalidProxy(`Invalid proxy server: ${server}`);
-		}
-		return { schema: proxyMatch[1], url: proxyMatch[2], port: proxyMatch[3] };
+	let scheme =
+		separator < 0 ? "http" : server.slice(0, separator).toLowerCase();
+	if (scheme === "socks5h") scheme = "socks5";
+	if (scheme !== "http" && scheme !== "https" && scheme !== "socks5") {
+		throw invalidServer();
 	}
+	const match = /^(\[[\da-f:.]+\]|[^\s/?#:\\[\]]+)(?::(\d+))?\/?$/i.exec(
+		address,
+	);
+	if (!match) throw invalidServer();
+	const port =
+		match[2] === undefined ? PROXY_DEFAULT_PORTS[scheme] : Number(match[2]);
+	if (port < 1 || port > 65535) throw invalidServer();
 
-	static asString(proxy: ProxyConfig): string {
-		const { schema, url, port } = ProxyHelper.parseServer(proxy.server);
-		let result = `${schema || "http"}://`;
-		// Percent-encode the credentials: a raw `#`, `/`, `?` or `@` breaks the
-		// URL, and a raw `%XX` is decoded into a different password.
-		if (proxy.username) {
-			result += quote(proxy.username);
-			if (proxy.password) {
-				result += `:${quote(proxy.password)}`;
+	const host = URL.parse(`http://${match[1]}/`)?.hostname;
+	if (!host) throw invalidServer();
+
+	const { username = "", password = "", bypass } = proxy;
+	if (typeof username !== "string" || typeof password !== "string") {
+		throw new ValueError("Proxy username and password must be strings");
+	}
+	if (scheme === "socks5" && (username || password)) {
+		for (const [field, value] of [
+			["username", username],
+			["password", password],
+		]) {
+			const bytes = Buffer.byteLength(value, "utf-8");
+			if (bytes < 1 || bytes > 255) {
+				throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
 			}
-			result += "@";
 		}
-		result += url;
-		if (port) {
-			result += `:${port}`;
-		}
-		return result;
 	}
+	return {
+		scheme,
+		host,
+		port,
+		username,
+		password,
+		...(bypass === undefined ? {} : { bypass }),
+	};
+}
+
+/** "scheme://host:port", given to the browser and used as the proxy:credentials key. */
+export function proxyServer({ scheme, host, port }: ParsedProxy): string {
+	return `${scheme}://${host}:${port}`;
 }
 
 export function validIPv4(ip: string | false): boolean {
@@ -132,32 +146,35 @@ function once<T>(
 	});
 }
 
-/** Where an HTTP(S) proxy listens. */
-function proxyEndpoint(proxy: URL): { host: string; port: string | number } {
+function proxyEndpoint({ host, port }: ParsedProxy): {
+	host: string;
+	port: number;
+} {
+	return { host: host.replace(/^\[(.*)\]$/, "$1"), port };
+}
+
+function proxyAuthorization({
+	username,
+	password,
+}: ParsedProxy): Record<string, string> {
+	if (!username && !password) return {};
 	return {
-		host: proxy.hostname.replace(/^\[(.*)\]$/, "$1"),
-		port: proxy.port || (proxy.protocol === "https:" ? 443 : 80),
+		"Proxy-Authorization": `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
 	};
 }
 
-/** Basic auth for an HTTP(S) proxy, when its URL carries credentials. */
-function proxyAuthorization(proxy: URL): Record<string, string> {
-	if (!proxy.username) return {};
-	const auth = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
-	return {
-		"Proxy-Authorization": `Basic ${Buffer.from(auth).toString("base64")}`,
-	};
-}
+// Node errors can retain the proxy endpoint or raw response bytes.
+class LookupResponseError extends Error {}
 
 /** A TCP stream to host:port through an HTTP(S) proxy's CONNECT. */
 function connectTunnel(
-	proxy: URL,
+	proxy: ParsedProxy,
 	host: string,
 	port: number,
 	timeoutMs: number,
 ): Promise<net.Socket> {
 	return once(timeoutMs, "proxy CONNECT", (resolve, reject) => {
-		const request = (proxy.protocol === "https:" ? https : http).request({
+		const request = (proxy.scheme === "https" ? https : http).request({
 			...proxyEndpoint(proxy),
 			method: "CONNECT",
 			path: `${host}:${port}`,
@@ -168,8 +185,8 @@ function connectTunnel(
 			else {
 				socket.destroy();
 				reject(
-					new Error(
-						`proxy refused CONNECT: ${response.statusCode} ${response.statusMessage}`,
+					new LookupResponseError(
+						`proxy refused CONNECT: ${response.statusCode}`,
 					),
 				);
 			}
@@ -181,23 +198,20 @@ function connectTunnel(
 
 /** A TCP stream to host:port through a SOCKS5 proxy (RFC 1928, RFC 1929). */
 function connectSocks5(
-	proxy: URL,
+	proxy: ParsedProxy,
 	host: string,
 	port: number,
 	timeoutMs: number,
 ): Promise<net.Socket> {
 	return once(timeoutMs, "SOCKS5 handshake", (resolve, reject) => {
-		const username = decodeURIComponent(proxy.username);
-		const password = decodeURIComponent(proxy.password);
-		const socket = net.connect({
-			host: proxy.hostname.replace(/^\[(.*)\]$/, "$1"),
-			port: Number(proxy.port || 1080),
-		});
+		const { username, password } = proxy;
+		const hasAccount = Boolean(username || password);
+		const socket = net.connect(proxyEndpoint(proxy));
 		let buffered = Buffer.alloc(0);
 		let step: "greeting" | "auth" | "connect" = "greeting";
 		const fail = (message: string) => {
 			socket.destroy();
-			reject(new Error(message));
+			reject(new LookupResponseError(message));
 		};
 		const sendConnect = () => {
 			step = "connect";
@@ -212,7 +226,7 @@ function connectSocks5(
 		};
 		socket.on("error", reject);
 		socket.on("connect", () => {
-			socket.write(Buffer.from(username ? [5, 2, 0, 2] : [5, 1, 0]));
+			socket.write(Buffer.from(hasAccount ? [5, 2, 0, 2] : [5, 1, 0]));
 		});
 		const onData = (chunk: Buffer) => {
 			buffered = Buffer.concat([buffered, chunk]);
@@ -221,7 +235,7 @@ function connectSocks5(
 				const method = buffered[1];
 				buffered = buffered.subarray(2);
 				if (method === 0) sendConnect();
-				else if (method === 2 && username) {
+				else if (method === 2 && hasAccount) {
 					step = "auth";
 					const user = Buffer.from(username);
 					const pass = Buffer.from(password);
@@ -264,41 +278,12 @@ function connectSocks5(
 	});
 }
 
-function parseProxy(proxy: string): URL {
-	try {
-		return new URL(proxy);
-	} catch (error) {
-		throw new InvalidProxy(`Invalid proxy server: ${proxy}`, { cause: error });
-	}
-}
-
-function proxySocket(
-	url: URL,
-	host: string,
-	port: number,
-	timeoutMs: number,
-): Promise<net.Socket> {
-	switch (url.protocol) {
-		case "http:":
-		case "https:":
-			return connectTunnel(url, host, port, timeoutMs);
-		case "socks5:":
-		case "socks5h:":
-			return connectSocks5(url, host, port, timeoutMs);
-		default:
-			throw new InvalidProxy(
-				`Unsupported proxy scheme for the public IP lookup: ${url.protocol}//. ` +
-					`Supported: ${PROXY_SCHEMES.join(", ")}.`,
-			);
-	}
-}
-
 /**
  * GET a URL's body, directly or through `proxy`, as requests.get() sends it:
  * https is tunnelled and its certificate verified; plain http goes to an
  * HTTP(S) proxy in absolute form, and through a SOCKS5 tunnel otherwise.
  */
-async function getText(url: string, proxy?: string): Promise<string> {
+async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	const timeoutMs = proxy ? PROXIED_IP_TIMEOUT_MS : DIRECT_IP_TIMEOUT_MS;
 	const target = new URL(url);
 	const secure = target.protocol === "https:";
@@ -308,20 +293,20 @@ async function getText(url: string, proxy?: string): Promise<string> {
 	};
 	let client: typeof http | typeof https = secure ? https : http;
 	let socket: net.Socket | undefined;
-	const proxyUrl = proxy ? parseProxy(proxy) : undefined;
-	if (proxyUrl && !secure && proxyUrl.protocol.startsWith("http")) {
-		client = proxyUrl.protocol === "https:" ? https : http;
-		Object.assign(options, proxyEndpoint(proxyUrl), {
+	if (proxy && !secure && proxy.scheme !== "socks5") {
+		client = proxy.scheme === "https" ? https : http;
+		Object.assign(options, proxyEndpoint(proxy), {
 			path: url,
 			headers: {
 				...options.headers,
 				Host: target.host,
-				...proxyAuthorization(proxyUrl),
+				...proxyAuthorization(proxy),
 			},
 		});
-	} else if (proxyUrl) {
+	} else if (proxy) {
 		const port = Number(target.port || (secure ? 443 : 80));
-		const raw = await proxySocket(proxyUrl, target.hostname, port, timeoutMs);
+		const connect = proxy.scheme === "socks5" ? connectSocks5 : connectTunnel;
+		const raw = await connect(proxy, target.hostname, port, timeoutMs);
 		const stream = secure
 			? tls.connect({ socket: raw, servername: target.hostname })
 			: raw;
@@ -339,12 +324,7 @@ async function getText(url: string, proxy?: string): Promise<string> {
 			response.on("end", () => {
 				const status = response.statusCode ?? 0;
 				if (status >= 400) {
-					// requests' raise_for_status()
-					reject(
-						new Error(
-							`${status} Error: ${response.statusMessage} for url: ${url}`,
-						),
-					);
+					reject(new LookupResponseError(`HTTP status ${status} from ${url}`));
 				} else resolve(Buffer.concat(chunks).toString("utf8"));
 			});
 		};
@@ -373,10 +353,9 @@ export interface ExitGeo {
  * lookup fails: a context that silently kept the host's WebRTC IP and timezone
  * behind a proxy would be a leak.
  */
-export async function proxyExitGeo(proxy: string): Promise<ExitGeo> {
+export async function proxyExitGeo(proxy: ParsedProxy): Promise<ExitGeo> {
 	let data: {
 		status?: string;
-		message?: string;
 		query?: string;
 		timezone?: string;
 		countryCode?: string;
@@ -386,28 +365,29 @@ export async function proxyExitGeo(proxy: string): Promise<ExitGeo> {
 	try {
 		data = JSON.parse(
 			await getText(
-				"http://ip-api.com/json?fields=status,message,query,timezone,countryCode,lat,lon",
+				"http://ip-api.com/json?fields=status,query,timezone,countryCode,lat,lon",
 				proxy,
 			),
 		);
 	} catch (error) {
-		throw new InvalidIP(`${PROXY_LOOKUP_FAILED}: ${error}`, { cause: error });
+		const detail =
+			error instanceof LookupResponseError ? `: ${error.message}` : "";
+		throw new InvalidIP(PROXY_LOOKUP_FAILED + detail);
 	}
+	const ip = data?.query;
 	if (
-		data.status !== "success" ||
-		!data.query ||
+		data?.status !== "success" ||
+		!ip ||
+		!(validIPv4(ip) || validIPv6(ip)) ||
 		!data.timezone ||
 		!data.countryCode ||
 		data.lat == null ||
 		data.lon == null
 	) {
-		throw new InvalidIP(
-			`${PROXY_LOOKUP_FAILED}: ${data.message ?? JSON.stringify(data)}`,
-		);
+		throw new InvalidIP(PROXY_LOOKUP_FAILED);
 	}
-	validateIP(data.query);
 	return {
-		ip: data.query,
+		ip,
 		timezone: data.timezone,
 		country: data.countryCode,
 		latitude: data.lat,
@@ -431,8 +411,10 @@ const PUBLIC_IP_URLS = [
 const publicIPCache = new Map<string, Promise<string>>();
 
 /** Sends a request to a public IP api. */
-export function publicIP(proxy?: string): Promise<string> {
-	const key = proxy ?? "";
+export function publicIP(proxy?: ParsedProxy): Promise<string> {
+	const key = proxy
+		? JSON.stringify([proxyServer(proxy), proxy.username, proxy.password])
+		: "";
 	const cached = publicIPCache.get(key);
 	if (cached) return cached;
 	const pending = resolvePublicIP(proxy).catch((error) => {
@@ -463,7 +445,7 @@ export function publicIPv6(): Promise<string | null> {
 	return publicIPv6Cache;
 }
 
-async function resolvePublicIP(proxy?: string): Promise<string> {
+async function resolvePublicIP(proxy?: ParsedProxy): Promise<string> {
 	let endException: unknown;
 	for (const url of PUBLIC_IP_URLS) {
 		try {
@@ -473,6 +455,13 @@ async function resolvePublicIP(proxy?: string): Promise<string> {
 		} catch (error) {
 			endException = error;
 		}
+	}
+	if (proxy) {
+		const detail =
+			endException instanceof LookupResponseError
+				? `: ${endException.message}`
+				: "";
+		throw new InvalidIP(`Failed to get IP address through the proxy${detail}`);
 	}
 	const detail =
 		endException instanceof Error ? endException.message : String(endException);
