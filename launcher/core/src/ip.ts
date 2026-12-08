@@ -289,37 +289,26 @@ function connectSocks5(
 }
 
 /**
- * GET a URL's body, directly or through `proxy`, as requests.get() sends it:
- * https is tunnelled and its certificate verified; plain http goes to an
- * HTTP(S) proxy in absolute form, and through a SOCKS5 tunnel otherwise.
+ * GET an https URL's body, directly or tunnelled through `proxy` (an HTTP(S)
+ * CONNECT or SOCKS5), its certificate verified as requests.get() does.
  */
 async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	const timeoutMs = proxy ? PROXIED_IP_TIMEOUT_MS : DIRECT_IP_TIMEOUT_MS;
 	const target = new URL(url);
-	const secure = target.protocol === "https:";
 	const options: https.RequestOptions = {
 		agent: false,
 		headers: { Connection: "close" },
 	};
-	let client: typeof http | typeof https = secure ? https : http;
 	let socket: net.Socket | undefined;
-	if (proxy && !secure && proxy.scheme !== "socks5") {
-		client = proxy.scheme === "https" ? https : http;
-		Object.assign(options, proxyEndpoint(proxy), {
-			path: url,
-			headers: {
-				...options.headers,
-				Host: target.host,
-				...proxyAuthorization(proxy),
-			},
-		});
-	} else if (proxy) {
-		const port = Number(target.port || (secure ? 443 : 80));
+	if (proxy) {
 		const connect = proxy.scheme === "socks5" ? connectSocks5 : connectTunnel;
-		const raw = await connect(proxy, target.hostname, port, timeoutMs);
-		const stream = secure
-			? tls.connect({ socket: raw, servername: target.hostname })
-			: raw;
+		const raw = await connect(
+			proxy,
+			target.hostname,
+			Number(target.port || 443),
+			timeoutMs,
+		);
+		const stream = tls.connect({ socket: raw, servername: target.hostname });
 		socket = stream;
 		// Node ignores createConnection when an agent is given, `false`
 		// included, and would connect to the target itself, around the proxy.
@@ -328,7 +317,7 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	}
 	return once<string>(timeoutMs, `GET ${url}`, (resolve, reject, signal) => {
 		options.signal = signal;
-		const onResponse = (response: http.IncomingMessage) => {
+		const request = https.get(url, options, (response) => {
 			const chunks: Buffer[] = [];
 			response.on("data", (chunk: Buffer) => chunks.push(chunk));
 			response.on("error", reject);
@@ -338,72 +327,9 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 					reject(new LookupResponseError(`HTTP status ${status} from ${url}`));
 				} else resolve(Buffer.concat(chunks).toString("utf8"));
 			});
-		};
-		const request = options.path
-			? client.get(options, onResponse)
-			: client.get(url, options, onResponse);
+		});
 		request.on("error", reject);
 	}).finally(() => socket?.destroy());
-}
-
-const PROXY_LOOKUP_FAILED =
-	"Could not look up where the proxy exits. Pass webrtc_ip, timezoneId, " +
-	"locale and geolocation explicitly to skip the lookup";
-
-/** Where a proxy exits: its IP and that IP's timezone, country and position. */
-export interface ExitGeo {
-	ip: string;
-	timezone: string;
-	country: string;
-	latitude: number;
-	longitude: number;
-}
-
-/**
- * Where `proxy` exits, looked up through the proxy. Throws InvalidIP when the
- * lookup fails: a context that silently kept the host's WebRTC IP and timezone
- * behind a proxy would be a leak.
- */
-export async function proxyExitGeo(proxy: ParsedProxy): Promise<ExitGeo> {
-	let data: {
-		status?: string;
-		query?: string;
-		timezone?: string;
-		countryCode?: string;
-		lat?: number;
-		lon?: number;
-	};
-	try {
-		data = JSON.parse(
-			await getText(
-				"http://ip-api.com/json?fields=status,query,timezone,countryCode,lat,lon",
-				proxy,
-			),
-		);
-	} catch (error) {
-		const detail =
-			error instanceof LookupResponseError ? `: ${error.message}` : "";
-		throw new InvalidIP(PROXY_LOOKUP_FAILED + detail);
-	}
-	const ip = data?.query;
-	if (
-		data?.status !== "success" ||
-		!ip ||
-		!(validIPv4(ip) || validIPv6(ip)) ||
-		!data.timezone ||
-		!data.countryCode ||
-		data.lat == null ||
-		data.lon == null
-	) {
-		throw new InvalidIP(PROXY_LOOKUP_FAILED);
-	}
-	return {
-		ip,
-		timezone: data.timezone,
-		country: data.countryCode,
-		latitude: data.lat,
-		longitude: data.lon,
-	};
 }
 
 const PUBLIC_IP_URLS = [
@@ -428,7 +354,7 @@ export function publicIP(proxy?: ParsedProxy): Promise<string> {
 		: "";
 	const cached = publicIPCache.get(key);
 	if (cached) return cached;
-	const pending = resolvePublicIP(proxy).catch((error) => {
+	const pending = freshPublicIP(proxy).catch((error) => {
 		// Never cache a failure: the next launch should retry.
 		publicIPCache.delete(key);
 		throw error;
@@ -456,7 +382,11 @@ export function publicIPv6(): Promise<string | null> {
 	return publicIPv6Cache;
 }
 
-async function resolvePublicIP(proxy?: ParsedProxy): Promise<string> {
+/**
+ * The public IP now, past publicIP's cache: a saved identity checks its exit on
+ * every launch, and a long-lived process or a rotating exit outlives the cache.
+ */
+export async function freshPublicIP(proxy?: ParsedProxy): Promise<string> {
 	let endException: unknown;
 	for (const url of PUBLIC_IP_URLS) {
 		try {

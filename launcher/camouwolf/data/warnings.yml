@@ -94,3 +94,11 @@ disable_coop: >-
 instant_animations: >-
     instant_animations finishes every finite animation at once. A page that reads an animation's
     timing back sees a duration of zero, which stock Chrome never reports.
+
+identity_exit_ip_changed: >-
+    The identity's exit has a new IP address in the same country and timezone as when it was created.
+    The launch goes ahead; WebRTC reports the new address.
+
+identity_version_changed: >-
+    The browser version changed since the identity's digest was saved, and these keys changed with it:
+    {keys}. A version change is a browser update, so the launch goes ahead.

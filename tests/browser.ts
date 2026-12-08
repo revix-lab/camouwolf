@@ -17,6 +17,7 @@ import {
 	type LaunchOptions,
 	type NewBrowserOptions,
 } from "camouwolf";
+import { launchOptionsOf } from "camouwolf/camouwolf/utils.js";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { expect, test as base, vi } from "vitest";
 
@@ -57,7 +58,7 @@ export class BrowserRun {
 		return {
 			...input,
 			executable_path: executable,
-			os: "macos",
+			...(input.identity ? {} : { os: "macos" }),
 			headless,
 			exclude_addons: ["UBO"],
 			env: {
@@ -76,13 +77,14 @@ export class BrowserRun {
 	}
 
 	async claimed(input: Options, seed: number) {
-		const options = await withIdentitySeed(seed, () =>
-			launchOptions(this.options(input)),
+		const prepared = input.identity
+			? undefined
+			: await withIdentitySeed(seed, () => launchOptions(this.options(input)));
+		const browser = await Camouwolf(
+			prepared ? { from_options: prepared } : this.options(input),
 		);
-		const browser = await Camouwolf({
-			from_options: options,
-		});
 		this.running.add(browser);
+		const options = prepared ?? launchOptionsOf(browser);
 		return {
 			browser,
 			config: launchConfig(options),

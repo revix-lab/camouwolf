@@ -88,6 +88,49 @@ export class IncoherentIdentity extends ValueError {
 	name = "IncoherentIdentity";
 }
 
+/** Where an exit is: its country code and its IANA timezone. */
+export interface ExitPlace {
+	country: string;
+	timezone: string;
+}
+
+/**
+ * Raised when a saved identity's exit is now in another country or timezone
+ * than at its creation. The identity is one person in one place; another
+ * region is another environment, so nothing is launched.
+ */
+export class ExitMoved extends Error {
+	name = "ExitMoved";
+	constructor(
+		readonly from: ExitPlace,
+		readonly to: ExitPlace,
+	) {
+		super(
+			`The exit moved from ${from.country} (${from.timezone}) to ${to.country} (${to.timezone}). ` +
+				"An identity stays where it was created: create a new one for this region.",
+		);
+	}
+}
+
+/**
+ * Raised when a saved identity's config no longer matches its digest: a host
+ * fact it is drawn against has changed. `keys` names the changed keys, never
+ * their values; to accept the change, save `{...identity, configDigest:
+ * digest}` and launch again.
+ */
+export class IdentityDrift extends Error {
+	name = "IdentityDrift";
+	constructor(
+		readonly keys: string[],
+		readonly digest: Record<string, string>,
+	) {
+		super(
+			`The identity's config changed on this host: ${keys.join(", ")}. ` +
+				"Save the new digest to accept it.",
+		);
+	}
+}
+
 /** Raised when the identity claims an OS this host cannot pass for. */
 export class UnsupportedOSSpoof extends ValueError {
 	name = "UnsupportedOSSpoof";

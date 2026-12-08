@@ -8,18 +8,18 @@ import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
 import { launchWithCrashpad } from "./crashpad.js";
 import { attach } from "./_humanize_playwright.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
-import { NotImplementedError } from "./exceptions.js";
+import { NotImplementedError, ValueError } from "./exceptions.js";
 import { normalize } from "./humanize.js";
 import {
 	attachContextDefaults,
 	type ContextIdentityOptions,
 	contextIdentity,
 	createdContextId,
+	buildLaunchOptions,
 	type GeolocationOption,
 	launchConfig,
 	type LaunchOptions,
 	launchDefaults,
-	launchOptions,
 	launchOptionsOf,
 	launchOs,
 	newContextOptions,
@@ -34,7 +34,10 @@ import {
 
 export interface NewBrowserOptions extends LaunchOptions {
 	/** Reuse `launchOptions()` output. The launcher supplies a scoped Crashpad
-	 * path unless `env.BREAKPAD_DUMP_LOCATION` was explicitly supplied. */
+	 * path unless `env.BREAKPAD_DUMP_LOCATION` was explicitly supplied. It
+	 * cannot hold a saved `identity` (launchOptions() refuses one), and
+	 * `identity` beside it throws: pass `identity` alone, so its exit is
+	 * checked immediately before the launch. */
 	from_options?: Record<string, any>;
 	/** Whether to use a persistent context. */
 	persistent_context?: boolean;
@@ -74,19 +77,25 @@ export async function NewBrowser(
 	playwright: BrowserType | { chromium: BrowserType },
 	options: NewBrowserOptions = {},
 ): Promise<Browser | BrowserContext> {
-	// The defaults file fills what the caller left unset; options read here
-	// (headless, humanize) need it before launchOptions runs.
+	// Resolved once: options read here (headless, humanize) and the launch
+	// options are the same effective options.
 	const { headless, from_options, persistent_context, debug, ...kwargs } =
 		launchDefaults(options);
+	const prepared = from_options && Object.keys(from_options).length;
+	if (prepared && kwargs.identity) {
+		throw new ValueError(
+			"A saved identity checks its exit immediately before each launch, so it cannot be " +
+				"combined with from_options. Pass identity without from_options.",
+		);
+	}
 	const browserType: BrowserType =
 		"chromium" in playwright ? playwright.chromium : playwright;
 	// humanize runs in this process: checked before the launch, attached to
 	// the browser after it (also with from_options).
 	normalize(kwargs.humanize);
-	const resolved =
-		from_options && Object.keys(from_options).length
-			? from_options
-			: await launchOptions({ ...kwargs, headless, debug });
+	const resolved = prepared
+		? from_options
+		: await buildLaunchOptions({ ...kwargs, headless, debug });
 	const browser = await launchWith(
 		browserType,
 		resolved,

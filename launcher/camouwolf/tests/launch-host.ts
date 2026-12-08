@@ -83,6 +83,7 @@ export function stubHost(): void {
 		height: host.display[1],
 	});
 	deps.publicIp = async () => host.publicIp;
+	deps.freshPublicIp = async () => host.publicIp;
 	deps.publicIpv6 = async () => null;
 	deps.geoipAllowed = () => undefined;
 	const geo = host.geolocation;

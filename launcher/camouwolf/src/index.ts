@@ -28,10 +28,16 @@ export {
 	type NewContextOptions,
 } from "./sync_api.js";
 export {
+	type CreateIdentityOptions,
+	checkExit,
+	createIdentity,
+	type ExitCheck,
 	type LaunchOptions,
 	launchConfig,
 	launchOptions,
 	launchOptions as launch_options,
+	PER_LAUNCH_KEYS,
+	type SavedIdentity,
 } from "./utils.js";
 export { FallbackWarning, LeakWarning } from "./warnings.js";
 
