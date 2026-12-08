@@ -1227,13 +1227,13 @@ export const PROXY_DEFAULT_PORTS: Record<string, number> = {
  * canonical host and port, as net::HostPortPair prints them.
  */
 export function proxyCredentialsKey(server: string): string {
-	const { url, port } = ProxyHelper.parseServer(server);
-	const host = url.replace(/^\[|\]$/g, "");
-	// The URL parser canonicalizes a host as Chromium's does: lowercase, IPv4
-	// in dotted decimal, IPv6 in its one bracketed form.
-	const canonical = new URL(`http://${host.includes(":") ? `[${host}]` : host}`)
-		.hostname;
-	return `${canonical}:${port || PROXY_DEFAULT_PORTS[proxyScheme(server)]}`;
+	const endpoint = server.replace(/^\w+:\/\//, "");
+	// As http, the URL parser canonicalizes the host as Chromium does:
+	// lowercase, IPv4 in dotted decimal, IPv6 in its one bracketed form. A
+	// scheme it does not know keeps the port as given, in decimal.
+	const host = new URL(`http://${endpoint}`).hostname;
+	const port = new URL(`proxy://${endpoint}`).port;
+	return `${host}:${port || PROXY_DEFAULT_PORTS[proxyScheme(server)]}`;
 }
 
 function proxyScheme(server: string): string {
@@ -1281,7 +1281,8 @@ export function maskedConfig(config: Config): Config {
 		"proxy:credentials": Object.fromEntries(
 			Object.entries(credentials as Config).map(([key, entry]) => [
 				key,
-				{ username: entry.username, password: "***" },
+				// A proxy's username is often its access token.
+				{ username: "***", password: "***" },
 			]),
 		),
 	};

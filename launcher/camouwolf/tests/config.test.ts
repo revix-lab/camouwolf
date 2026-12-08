@@ -188,6 +188,14 @@ describe("launcher-only keys", () => {
 			"proxy.example:443",
 		);
 		expect(utils.proxyCredentialsKey("proxy.example")).toBe("proxy.example:80");
+		// Playwright accepts these and hands Chromium the normalized endpoint.
+		expect(utils.proxyCredentialsKey("http://proxy.example:8080/")).toBe(
+			"proxy.example:8080",
+		);
+		expect(utils.proxyCredentialsKey("http://proxy.example:08080")).toBe(
+			"proxy.example:8080",
+		);
+		expect(utils.proxyCredentialsKey("http://[::1]:8888/")).toBe("[::1]:8888");
 	});
 
 	it.each([
@@ -209,7 +217,7 @@ describe("launcher-only keys", () => {
 			utils.maskedConfig({ "proxy:credentials": credentials })[
 				"proxy:credentials"
 			],
-		).toEqual({ [key]: { username: "user", password: "***" } });
+		).toEqual({ [key]: { username: "***", password: "***" } });
 	});
 
 	it("checks only a SOCKS5 credential's RFC 1929 length", () => {

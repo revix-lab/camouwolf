@@ -70,15 +70,16 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
  }
  
  void HttpAuthController::PrepareIdentityForReuse() {
-@@ -491,6 +525,19 @@
+@@ -491,6 +525,20 @@
      // TODO(eroman): If the password is blank, should we also try combining
      // with a password from the cache?
      return true;
 +  }
 +
 +  // CAMOUWOLF: a proxy's embedded identity is the one the launch gave for it,
-+  // tried once per transaction as a URL's is.
-+  if (!embedded_identity_used_) {
++  // tried once per transaction as a URL's is, by a scheme that sends it (not
++  // Negotiate, which would spend it on the host's own ticket).
++  if (!embedded_identity_used_ && handler_->AllowsExplicitCredentials()) {
 +    if (std::optional<AuthCredentials> configured =
 +            ConfiguredCredentials(target_, auth_scheme_host_port_)) {
 +      identity_.source = HttpAuth::IDENT_SRC_URL;
