@@ -929,7 +929,8 @@ them to `proxy:credentials`, keyed by the proxy as `host:port` (the canonical
 host, IPv6 in brackets, port 1080 by default), so they never appear in argv.
 `ProxyCredentialsFor` reads the key for 0041 and 0050 alike. Each field is 1 to
 255 bytes of UTF-8, as RFC 1929 allows; the launcher refuses a longer one. A
-context-level SOCKS5 proxy with a password is still refused by Playwright.
+context's proxy follows 0050's rule: it may repeat the launch proxy's
+credentials, which the launcher drops, and nothing else.
 
 ### 0042 — closed shadow roots for automation
 
@@ -1026,6 +1027,23 @@ WebSockets. In net, every consumer of the configured proxy is answered and no
 DevTools client sees the 407. `tests/native/proxy-auth.test.ts` covers an http
 and an https site through a Basic proxy (launch and persistent context), the
 site's 401, the cache, refused and revoked credentials.
+
+The configured identity is spent only on a scheme that sends explicit
+credentials, so a proxy offering Negotiate (which macOS answers with the host's
+own Kerberos ticket, if any) before Basic still gets the Basic answer.
+
+The key is one per endpoint for the whole process, so every context of the
+launch answers that proxy with the launch's account. The launcher's
+`newContext`/`newPage` wrapper therefore drops a context proxy's credentials
+when they repeat the launch's, and throws `ValueError` for any others: other
+credentials at the same endpoint would be answered with the launch's account,
+and credentials at another endpoint would go to Playwright. Only raw
+Playwright objects the launcher never wraps can still hand credentials to
+Playwright. Playwright's own Node-side requests (`page.request`,
+`context.request`, `route.fetch`, the relay `clientCertificates` installs) use
+the proxy without credentials and get its 407; that is the price of keeping
+the credentials out of Playwright. A caller who needs them passes the proxy
+with its credentials to `request.newContext()`.
 
 ## Audit for the macOS build
 

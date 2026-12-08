@@ -1047,6 +1047,39 @@ export function warnAddonsWithoutProfile(fromOptions: Config): void {
 const LAUNCH_OPTIONS = Symbol("camouwolfLaunchOptions");
 
 /**
+ * A context's options with its proxy's credentials taken off. The browser
+ * answers proxy auth itself, for every context, from the launch's
+ * proxy:credentials (`launched`), so a context may name credentials only for
+ * a launch proxy and only the launch's. Playwright would answer every
+ * origin's challenge with any it saw.
+ */
+export function contextProxyOptions(
+	options: Config | undefined,
+	launched: Config,
+): Config | undefined {
+	if (!options?.proxy?.username) return options;
+	const [stripped, credentials] = splitProxyCredentials(
+		ProxyHelper.normalize(options.proxy),
+	);
+	const [key, given] = Object.entries(credentials ?? {})[0] ?? [];
+	const ours = key === undefined ? undefined : launched[key];
+	if (!ours) {
+		throw new ValueError(
+			"The browser answers proxy authentication only for the launch's proxy. Give this " +
+				"proxy to a launch (proxy=), or use one without a username and password here.",
+		);
+	}
+	if (ours.username !== given.username || ours.password !== given.password) {
+		throw new ValueError(
+			"This proxy is the launch's, and the browser answers it with the launch's username " +
+				"and password: one account per proxy per launch. Leave them off this context, or " +
+				"use another launch for the other account.",
+		);
+	}
+	return { ...options, proxy: stripped };
+}
+
+/**
  * Give every newPage()/newContext() of `browser` Camouwolf's defaults, and keep
  * the launch options NewContext draws a context's identity to fit.
  */
@@ -1056,11 +1089,16 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 		launchGeolocation(fromOptions),
 		launchIsPassthrough(fromOptions),
 	);
+	const launched: Config = launchConfig(fromOptions)["proxy:credentials"] ?? {};
 	for (const name of ["newPage", "newContext"] as const) {
 		const original = (browser as any)[name];
 		if (typeof original !== "function") continue;
-		(browser as any)[name] = (options?: Config, ...rest: any[]) =>
-			original.call(browser, adjust(options), ...rest);
+		(browser as any)[name] = async (options?: Config, ...rest: any[]) =>
+			original.call(
+				browser,
+				adjust(contextProxyOptions(options, launched)),
+				...rest,
+			);
 	}
 	attachDriverDefaults(browser);
 	return browser;
@@ -1606,7 +1644,12 @@ export interface LaunchOptions {
 	 * proxy; hosts to reach directly go in `bypass`.
 	 * It may carry a username and password: the browser answers that proxy's
 	 * challenge with them, and no other. They travel in the config's
-	 * environment variables, never on the command line or to Playwright. */
+	 * environment variables, never on the command line or to Playwright, so
+	 * Playwright's own Node-side requests (page.request, context.request,
+	 * route.fetch, the clientCertificates relay) do not authenticate to it;
+	 * pass the proxy with its credentials to request.newContext() for those.
+	 * A context's proxy may repeat the launch proxy's credentials, which it
+	 * drops; other credentials on a context's proxy throw ValueError. */
 	proxy?: ProxyConfig;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;

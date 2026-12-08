@@ -140,7 +140,7 @@ describe("proxy schemes", () => {
 			password: "p",
 		});
 		expect(options.proxy).toEqual({ server: "socks5://proxy.example:1080" });
-		expect(configOf(options)["proxy:socks5Credentials"]).toEqual({
+		expect(configOf(options)["proxy:credentials"]).toEqual({
 			"proxy.example:1080": { username: "u", password: "p" },
 		});
 	});

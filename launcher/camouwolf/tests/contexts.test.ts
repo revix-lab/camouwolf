@@ -282,6 +282,34 @@ describe("NewBrowser", () => {
 		expect(third.reducedMotion).toBeNull();
 	});
 
+	it("keeps proxy credentials off every context's proxy", async () => {
+		const type = new FakeBrowserType();
+		const proxy = {
+			server: "http://proxy.example:8080",
+			username: "user",
+			password: "pass",
+		};
+		const browser = await NewBrowser(type as any, {
+			...base(),
+			proxy,
+			i_know_what_im_doing: true,
+		});
+		await browser.newContext({ proxy: { ...proxy } });
+		await browser.newPage({ proxy: { server: "socks5://other.example:1080" } });
+		await expect(
+			browser.newContext({ proxy: { ...proxy, username: "other" } }),
+		).rejects.toThrow("one account per proxy per launch");
+		await expect(
+			browser.newPage({
+				proxy: { server: "http://other.example:3128", username: "u" },
+			}),
+		).rejects.toThrow("only for the launch's proxy");
+		expect(type.browser.calls.map(([, options]) => options.proxy)).toEqual([
+			{ server: "http://proxy.example:8080" },
+			{ server: "socks5://other.example:1080" },
+		]);
+	});
+
 	it("gives every context the launch's geolocation without granting the permission", async () => {
 		const type = new FakeBrowserType();
 		const browser = await NewBrowser(type as any, {
@@ -528,11 +556,7 @@ describe("NewContext", () => {
 });
 
 describe("NewContext behind a proxy", () => {
-	const proxy = {
-		server: "http://203.0.113.5:1",
-		username: "u",
-		password: "p",
-	};
+	const proxy = { server: "http://203.0.113.5:1" };
 	let lookedUp: Array<string | undefined>;
 	beforeEach(() => {
 		onLinux();
@@ -561,7 +585,7 @@ describe("NewContext behind a proxy", () => {
 		const browser = await berlin();
 		await NewContext(browser as any, { proxy });
 		await NewContext(browser as any, { proxy, timezoneId: "Asia/Osaka" });
-		expect(lookedUp).toEqual(Array(2).fill("http://u:p@203.0.113.5:1"));
+		expect(lookedUp).toEqual(Array(2).fill("http://203.0.113.5:1"));
 		const [tokyo, osaka] = browser.identities;
 		for (const [params, timezone] of [
 			[tokyo, "Asia/Tokyo"],
@@ -577,6 +601,16 @@ describe("NewContext behind a proxy", () => {
 			expect(options.geolocation).toEqual({ latitude: 35.7, longitude: 139.7 });
 			expect(options.permissions).toBeUndefined();
 		}
+	});
+
+	it("refuses credentials the browser cannot answer the context's proxy with", async () => {
+		const browser = await berlin();
+		await expect(
+			NewContext(browser as any, {
+				proxy: { ...proxy, username: "u", password: "p" },
+			}),
+		).rejects.toThrow("only for the launch's proxy");
+		expect(browser.calls).toEqual([]);
 	});
 
 	it("reads the context's proxy scheme as a launch's", async () => {
