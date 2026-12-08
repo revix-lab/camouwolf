@@ -122,16 +122,17 @@ export async function runService(
 			logger,
 			signal: cancel.signal,
 		});
-		// The client hears once whether this serves, then lets go of it.
+		// The client hears once whether this serves, then lets go of it:
+		// `failed` when it does not and could not start or clean up.
 		if (started)
 			void starting
 				.then(
-					(running) => running !== null,
-					() => false,
+					(running) => (running ? "published" : "cancelled"),
+					() => "failed",
 				)
-				.then((serving) => {
+				.then((answer) => {
 					if (process.connected)
-						process.send?.(serving ? "published" : "cancelled", () => {
+						process.send?.(answer, () => {
 							if (process.connected) process.disconnect();
 						});
 				});
@@ -161,8 +162,12 @@ export async function runService(
  * serves gives up by itself.
  */
 export interface StartedService {
-	cancel(waitMs: number): Promise<"published" | "cancelled" | "silent">;
+	cancel(waitMs: number): Promise<StartAnswer | "silent">;
 }
+
+/** A started process's one answer: it serves, it does not, or it failed to start or clean up. */
+type StartAnswer = "published" | "cancelled" | "failed";
+const START_ANSWERS: readonly unknown[] = ["published", "cancelled", "failed"];
 
 /**
  * Start `camouwolf service run` detached, outliving this command, over an IPC
@@ -189,9 +194,9 @@ export function spawnService(root: string, logFile: string): StartedService {
 	);
 	child.unref();
 	// The child says once whether it serves; gone without a word, it does not.
-	const answer = new Promise<"published" | "cancelled">((resolve) => {
+	const answer = new Promise<StartAnswer>((resolve) => {
 		child.on("message", (message) => {
-			if (message === "published" || message === "cancelled") resolve(message);
+			if (START_ANSWERS.includes(message)) resolve(message as StartAnswer);
 		});
 		child.once("disconnect", () => resolve("cancelled"));
 		child.once("error", () => resolve("cancelled"));
@@ -273,6 +278,11 @@ export async function ensureService({
 		if (silent)
 			process.stderr.write(
 				`camouwolf: ${silent} service process(es) did not answer a cancel within ${CANCEL_WAIT_MS / 1000} s; released, they give up by themselves.\n`,
+			);
+		const failed = answers.filter((answer) => answer === "failed").length;
+		if (failed)
+			process.stderr.write(
+				`camouwolf: ${failed} service process(es) failed to start or to remove their files; ${logFile} has why.\n`,
 			);
 	}
 }

@@ -53,17 +53,19 @@ store root (~/Library/Application Support/camouwolf/)
   each service process with an IPC channel. The process publishes itself in
   one step on its own event loop: after it listens and has written
   `service.json`, it checks whether it was cancelled; if not, it serves, and
-  only from then does health answer (503 `starting` before). A cancel, or the
-  channel closing because its client died or was interrupted, cancels it
-  only before that step. A cancelled process removes `service.json` and the
-  lock and exits. A published one tells its client `published` and closes the
-  channel; from then on no client can cancel it, and only a stop or a signal
-  ends it.
+  only from then does any `/api/` route answer (503 `starting` before). A
+  cancel, or the channel closing because its client died or was
+  interrupted, cancels it only before that step. A cancelled process removes
+  `service.json` and the lock through the shutdown below and exits 0, or 1
+  when a file could not be removed. A published one tells its client
+  `published` and closes the channel; from then on no client can cancel it,
+  and only a stop or a signal ends it.
 - **A client never ends a service.** Whatever `ui` or `start` comes to,
   success or failure, it sends a cancel to every service process it started
-  and waits up to 2 s for each to answer `published` or `cancelled`. One that
-  says nothing is reported and let go of, and the closed channel cancels it
-  if it has not published. So no starter becomes the service later on its
+  and waits up to 2 s for each to answer `published`, `cancelled`, or
+  `failed` (it did not start, or could not remove its files). One that fails
+  or says nothing is reported; a silent one is let go of, and the closed
+  channel cancels it if it has not published. So no starter becomes the service later on its
   own: not after the client has given up or been interrupted, and not after a
   stop. When several start at once, one publishes, every client uses it, and
   the others are cancelled by their clients.
@@ -73,11 +75,14 @@ store root (~/Library/Application Support/camouwolf/)
   The token is 32 random bytes, new each start.
 - **Shutdown.** `POST /api/service/stop`, SIGTERM, SIGINT and SIGHUP take one
   path, run once whichever starts it:
-  1. stop accepting connections;
-  2. `stopAll()`;
+  1. stop accepting connections, and answer every `/api/` request but a stop
+     with 503 `stopping`;
+  2. `stopAll()`, which refuses new manager operations and waits for every
+     one accepted before, `list()` included;
   3. remove `service.json` and the lock, still holding it, so the next
      service locks a new file. A file left is logged with its path and error
-     code;
+     code. From here a successor may start, so the retiring service does no
+     more store work: it only answers the stops and closes;
   4. answer every stop request with what steps 2 and 3 came to,
      `{ok, failed, filesLeft}`: `ok` when every environment stopped and
      both files were removed, else the ids of the environments that did
@@ -128,7 +133,8 @@ Every request takes one path, in order:
 2. `Host`;
 3. `Origin`;
 4. `Sec-Fetch-Site`;
-5. then for `/api/`, the route, its token, its body and the manager.
+5. then for `/api/`, the route, its token, the service's state (503 while
+   starting or stopping), its body and the manager.
 
 No route adds or skips a check. The one route without the token is
 `POST /api/session`: the page has no token yet, and the route gives it one
@@ -162,7 +168,7 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 
 | Method and path | Calls | Answer |
 |---|---|---|
-| `GET /api/health` | | `{ok: true, pid, startedAt, environments}`, the running count from memory; 503 `starting` until the service is published. |
+| `GET /api/health` | | `{ok: true, pid, startedAt, environments}`, the running count from memory. Like every route, 503 `starting` until the service is published and 503 `stopping` once it stops. |
 | `POST /api/session/code` | | `{code}`: a one-time code for the token. |
 | `POST /api/session` | | Body `{code}`. `{token}` once per code; 401 `code` otherwise. No token needed. |
 | `GET /api/environments` | `list()` | `{environments, unreadable}` |

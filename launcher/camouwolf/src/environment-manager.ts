@@ -150,17 +150,20 @@ export class EnvironmentManager extends EventEmitter {
 		).length;
 	}
 
-	async list(): Promise<{
+	/** Accepted and tracked as any other: its first run recovers the store. */
+	list(): Promise<{
 		environments: EnvironmentSummary[];
 		unreadable: UnreadableEnvironment[];
 	}> {
-		const { environments, unreadable } = await this.store.list();
-		return {
-			environments: environments.map((environment) =>
-				this.summary(environment),
-			),
-			unreadable,
-		};
+		return this.accept(async () => {
+			const { environments, unreadable } = await this.store.list();
+			return {
+				environments: environments.map((environment) =>
+					this.summary(environment),
+				),
+				unreadable,
+			};
+		});
 	}
 
 	/** Draw an identity at `proxy`'s exit (`false`: direct) and save it. */

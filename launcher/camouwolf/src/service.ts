@@ -201,6 +201,8 @@ interface Route {
 	path: RegExp;
 	/** Taken without the token: only the exchange of a one-time code for it. */
 	public?: true;
+	/** Taken once the shutdown has begun: only stop, which then joins it. */
+	whileStopping?: true;
 	body?: z.ZodTypeAny;
 	run(request: {
 		id: string;
@@ -256,7 +258,7 @@ export async function startService(
 	// Stop answers not yet sent, which the shutdown waits a moment for.
 	const answers: Promise<unknown>[] = [];
 	let host = "";
-	// Set in the step that decides the service serves; health answers only after.
+	// Set in the step that decides the service serves; no route answers before.
 	let published = false;
 
 	/** A one-time code for the token, which the page redeems at /api/session. */
@@ -346,16 +348,13 @@ export async function startService(
 			method: "GET",
 			path: /^\/api\/health$/,
 			// Names this service, so a client can tell it from another server on a reused port.
-			run: () => {
-				if (!published)
-					throw new HttpError(503, "starting", "The service is starting.");
-				return ok({
+			run: () =>
+				ok({
 					ok: true,
 					pid: process.pid,
 					startedAt,
 					environments: manager.runningCount(),
-				} satisfies ServiceHealth);
-			},
+				} satisfies ServiceHealth),
 		},
 		{
 			method: "POST",
@@ -455,6 +454,7 @@ export async function startService(
 		{
 			method: "POST",
 			path: /^\/api\/service\/stop$/,
+			whileStopping: true,
 			run: async ({ response }) => {
 				// The shutdown starts now, and waits a moment for this answer.
 				answers.push(new Promise((resolve) => response.once("close", resolve)));
@@ -505,6 +505,13 @@ export async function startService(
 			!tokenMatches(request.headers[TOKEN_HEADER.toLowerCase()], expected)
 		)
 			throw new HttpError(401, "token", "A valid service token is required.");
+		// Nothing reaches the manager before the service is published, or once
+		// its shutdown has begun: a retiring service must not touch the store
+		// its successor may already use.
+		if (!published)
+			throw new HttpError(503, "starting", "The service is starting.");
+		if (draining && !route.whileStopping)
+			throw new HttpError(503, "stopping", "The service is stopping.");
 		const body = parseBody(await readBody(request), route.body ?? empty);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
 		const reply = await route.run({ id, body, response });
@@ -543,13 +550,14 @@ export async function startService(
 		},
 	);
 
+	let port: number;
 	try {
 		server.listen(0, "127.0.0.1");
 		await new Promise((resolve, reject) => {
 			server.once("listening", resolve);
 			server.once("error", reject);
 		});
-		const { port } = server.address() as AddressInfo;
+		({ port } = server.address() as AddressInfo);
 		host = `127.0.0.1:${port}`;
 		const state: ServiceState = {
 			pid: process.pid,
@@ -558,21 +566,24 @@ export async function startService(
 			startedAt,
 		};
 		await writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
-		// The one decision whether this serves, made on this event loop: a
-		// cancel or signal before it wins, and none after it.
-		if (options.signal?.aborted) {
-			logger("service: cancelled before it served");
-			await shutdown();
-			return null;
-		}
-		published = true;
-		logger(`service: listening on ${host}`);
-		return { port, token, shutdown, closed };
 	} catch (error) {
 		server.close();
 		fsSync.closeSync(lock);
 		throw error;
 	}
+	// The one decision whether this serves, made on this event loop: a cancel
+	// or signal before it wins, and none after it.
+	if (options.signal?.aborted) {
+		logger("service: cancelled before it served");
+		if (await shutdown())
+			throw new Error(
+				"The start was cancelled, and the service's files could not all be removed.",
+			);
+		return null;
+	}
+	published = true;
+	logger(`service: listening on ${host}`);
+	return { port, token, shutdown, closed };
 }
 
 /**
