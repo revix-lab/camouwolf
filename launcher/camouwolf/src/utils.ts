@@ -1141,11 +1141,7 @@ export function launchDefaults<T extends object>(options: T): T {
 	const identity: SavedIdentity | undefined = (options as Config).identity;
 	if (!identity) return applyDefaults(defaults, options as Config) as T;
 	refuseWithIdentity(options as LaunchOptions);
-	if (identity.version !== 1) {
-		throw new ValueError(
-			`Unknown saved identity version ${inspect(identity.version)}`,
-		);
-	}
+	checkIdentityVersion(identity);
 	for (const name of [...IDENTITY_OPTIONS, "passthrough"])
 		delete defaults[name];
 	const resolved = applyDefaults(defaults, options as Config);
@@ -1672,6 +1668,9 @@ export interface LaunchOptions {
 	 * config, ...) alongside it throws. */
 	passthrough?: boolean;
 	/**
+	 * A launch-entry option (Camouwolf, NewBrowser, launchServer);
+	 * launchOptions() refuses it.
+	 *
 	 * A saved identity from createIdentity: the same device, languages,
 	 * timezone and position on every launch. Each launch looks the exit up
 	 * afresh through `proxy` (or direct) and checkExit's verdict decides: the
@@ -1691,7 +1690,8 @@ export interface LaunchOptions {
 	 * window, webgl_config, cpu, fonts, custom_fonts_only, canvas_noise and
 	 * chrome_version throw ValueError, as do passthrough, humanize.seed,
 	 * identity keys in `config`, and NewBrowser's from_options (the exit is
-	 * checked immediately before each launch). The defaults file sets none
+	 * checked immediately before each launch, so there are no prepared
+	 * options for an identity). The defaults file sets none
 	 * of them beside an identity. A humanize setting that is on takes the
 	 * identity's seed.
 	 */
@@ -2087,17 +2087,28 @@ function drawOs(
  * Builds the Playwright launch options for a Camouwolf browser. Accepts all
  * Playwright Chromium launch options, along with those of LaunchOptions. An
  * option left unset takes its value from camouwolf.defaults.json and the
- * user's own defaults file (`camouwolf defaults`).
+ * user's own defaults file (`camouwolf defaults`). `identity` is not one of
+ * them: it is a launch-entry option (Camouwolf, NewBrowser, launchServer).
  */
 export async function launchOptions(
 	options: LaunchOptions = {},
 ): Promise<Record<string, any>> {
-	// With `identity`, the result is a snapshot of the exit check made here: a
-	// raw Playwright launch uses it as it is, and NewBrowser refuses it.
+	// Prepared options are plain data that can be reused or copied, so they
+	// never carry an identity past its exit check (ci/tribal-rules.yml:
+	// identity-is-a-launch-entry-option).
+	if (options.identity) {
+		throw new ValueError(
+			"A saved identity checks its exit immediately before each launch, so launchOptions() " +
+				"does not take it: give `identity` to Camouwolf, NewBrowser or launchServer.",
+		);
+	}
 	return buildLaunchOptions(launchDefaults(options));
 }
 
-/** launchOptions() for options launchDefaults() already resolved. */
+/**
+ * launchOptions() for options launchDefaults() resolved, for the launch
+ * entries, which start the browser at once. Internal: it takes `identity`.
+ */
 export async function buildLaunchOptions({
 	config,
 	os,
@@ -2454,16 +2465,8 @@ export async function buildLaunchOptions({
 		ignoreDefaultArgs,
 		...(hasValue(browserProxy) ? { proxy: browserProxy } : {}),
 		...playwrightOptions,
-		...(identity ? { [IDENTITY_SNAPSHOT]: true } : {}),
 	};
 }
-
-/**
- * Marks launch options built for a saved identity: a snapshot of its exit
- * check, which NewBrowser refuses as from_options. Enumerable, so a shallow
- * copy keeps it; Playwright ignores symbol keys.
- */
-export const IDENTITY_SNAPSHOT = Symbol("camouwolfIdentitySnapshot");
 
 /*
  * Saved identities: one person on one machine, fixed at creation
@@ -2532,6 +2535,14 @@ const IDENTITY_FREE_KEYS: ReadonlySet<string> = new Set([
 	"certificates",
 	"certificatePaths",
 ]);
+
+function checkIdentityVersion(identity: SavedIdentity): void {
+	if (identity.version !== 1) {
+		throw new ValueError(
+			`Unknown saved identity version ${inspect(identity.version)}`,
+		);
+	}
+}
 
 /** Throw naming every option given that would set what a saved identity fixes, `false` included. */
 function refuseWithIdentity(options: LaunchOptions): void {
@@ -2602,6 +2613,7 @@ export async function checkExit(
 	proxy?: ProxyConfig | null,
 	geoip_db?: string,
 ): Promise<ExitCheck> {
+	checkIdentityVersion(identity);
 	const resolved = launchDefaults({ proxy, geoip_db });
 	const { ip, country, timezone } = await exitNow(
 		resolved.proxy == null ? undefined : parseProxy(resolved.proxy),

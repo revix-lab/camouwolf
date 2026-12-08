@@ -3,7 +3,11 @@ import { launchWithCrashpad } from "./crashpad.js";
 import { ValueError } from "./exceptions.js";
 import { drivenChannels } from "./humanize.js";
 import { camelCase } from "./sync_api.js";
-import { type LaunchOptions, launchOptions } from "./utils.js";
+import {
+	buildLaunchOptions,
+	type LaunchOptions,
+	launchDefaults,
+} from "./utils.js";
 
 export interface LaunchServerOptions extends LaunchOptions {
 	/** Port to listen on. Defaults to a random free port. */
@@ -63,7 +67,9 @@ export async function launchServer({
 				"attach(browser, humanize, os) on the connected browser.",
 		);
 
-	const config = toCamelCaseDict(await launchOptions({ ...options, headless }));
+	const config = toCamelCaseDict(
+		await buildLaunchOptions(launchDefaults({ ...options, headless })),
+	);
 	return launchWithCrashpad(
 		config.env,
 		(env) => chromium.launchServer({ ...config, env }),

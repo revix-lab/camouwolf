@@ -268,3 +268,17 @@ rules:
     required:
       paths: [launcher/camouwolf/src/utils.ts]
       pattern: '^\s*\} else if \(identity\) \{\n(?:\s*//.*\n)*\s*const exit = await identityExit\([^;]*;[\s\S]*?await replay\([\s\S]*^async function identityExit\([\s\S]*?if \(verdict === "moved"\) \{(?:\n.*){0,2}\n\s*throw new ExitMoved\('
+
+  - id: identity-is-a-launch-entry-option
+    decision: >-
+      A saved identity is given to an entry that starts the browser at once
+      (Camouwolf, NewBrowser, launchServer). The public launchOptions()
+      refuses it, so no prepared launch options carry an identity.
+    why: >-
+      Launch options are plain data. Reused, copied or serialized, they would
+      launch an identity with the exit check made when they were built, past
+      a moved or unreachable exit. A mark on the options was tried and was
+      lost in a structured clone or a JSON copy.
+    required:
+      paths: [launcher/camouwolf/src/utils.ts]
+      pattern: '^export async function launchOptions\(\n\toptions: LaunchOptions = \{\},\n\): Promise<Record<string, any>> \{\n(?:\t//.*\n)*\tif \(options\.identity\) \{\n\t\tthrow new ValueError\('
