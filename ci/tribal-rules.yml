@@ -220,11 +220,13 @@ rules:
 
   - id: proxy-credentials-skip-playwright
     decision: >-
-      The launcher never gives Playwright HTTP credentials for the launch's
-      proxy: splitProxyCredentials moves them into proxy:credentials.
+      The launch takes the username and password off an http, https or socks5
+      proxy before Playwright sees it: splitProxyCredentials, over the schemes
+      in PROXY_DEFAULT_PORTS, moves them into proxy:credentials.
     why: >-
-      Playwright answers with httpCredentials for any origin, so the proxy's
-      credentials reach websites (proxy-auth-is-the-browsers).
-    forbidden:
-      paths: ["launcher/*/src/**/*.ts"]
-      pattern: 'httpCredentials|authenticateProxyViaCredentials'
+      Playwright turns a proxy's username into httpCredentials, which answer
+      every origin's challenge, so the proxy's credentials reach websites
+      (proxy-auth-is-the-browsers).
+    required:
+      paths: [launcher/camouwolf/src/utils.ts]
+      pattern: 'PROXY_DEFAULT_PORTS[^=]*=\s*\{\s*http: 80,\s*https: 443,\s*socks5: 1080,\s*\};[\s\S]*= splitProxyCredentials\(proxy\);'
