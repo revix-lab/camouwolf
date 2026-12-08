@@ -4,6 +4,7 @@ import { ensureModel } from "fpgen-js";
 import {
 	allowGeoip,
 	downloadMmdb,
+	getGeoipConfigByName,
 	loadGeoipConfig,
 	loadGeoipRepos,
 	saveGeoipConfig,
@@ -36,10 +37,18 @@ program
 		"Choose a source by name or from the list",
 	)
 	.action(async ({ geoip }) => {
-		const [sources] = loadGeoipRepos();
-		const current = loadGeoipConfig().name;
-		let source = sources.find((repo) => repo.name === geoip);
-		if (geoip === true) {
+		let source;
+		if (typeof geoip === "string") {
+			source = getGeoipConfigByName(geoip);
+		} else {
+			const [sources] = loadGeoipRepos();
+			let current: string | undefined;
+			try {
+				current = loadGeoipConfig().name;
+			} catch (error) {
+				// An invalid previous selection must not prevent choosing its replacement.
+				console.error(error instanceof Error ? error.message : String(error));
+			}
 			sources.forEach((repo, i) =>
 				console.log(
 					`${i + 1}) ${repo.name}${repo.name === current ? " [active]" : ""}`,

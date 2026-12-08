@@ -1,5 +1,5 @@
 {
-  "$about": "Camouwolf launch defaults. Run camouwolf defaults to copy them to your macOS user config directory, or set CAMOUWOLF_DEFAULTS to a different file. Explicit launch options take precedence.",
+  "$about": "Camouwolf launch defaults. Run camouwolf defaults to copy them to local-defaults.json in your macOS user config directory, or set CAMOUWOLF_DEFAULTS to a different file. Explicit launch options take precedence.",
   "headless": {
     "default": true,
     "about": "Run Chromium's headless mode. Set false to show a window.",

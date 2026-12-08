@@ -10,17 +10,21 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 let tmp: string;
 let saved: string | undefined;
 let savedArgv: string[];
+let savedExitCode: typeof process.exitCode;
 
 beforeEach(() => {
 	tmp = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-cli-"));
 	saved = process.env.CAMOUWOLF_DEFAULTS;
 	savedArgv = process.argv;
+	savedExitCode = process.exitCode;
 	vi.resetModules();
 });
 
 afterEach(() => {
 	process.env.CAMOUWOLF_DEFAULTS = saved;
 	process.argv = savedArgv;
+	process.exitCode = savedExitCode;
+	vi.doUnmock("../../core/src/host.js");
 	vi.restoreAllMocks();
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -41,4 +45,20 @@ it("defaults copies the packaged file and prints the copy's path", async () => {
 	expect(fs.readFileSync(mine, "utf8")).toBe(
 		fs.readFileSync(DEFAULTS_FILE, "utf8"),
 	);
+});
+
+it("replaces a GeoIP source removed from the catalog", async () => {
+	vi.doMock("../../core/src/host.js", async (original) => ({
+		...(await original<typeof import("../../core/src/host.js")>()),
+		userCacheDir: () => tmp,
+	}));
+	const geoip = await import("../../core/src/geolocation.js");
+	fs.mkdirSync(geoip.GEOIP_DIR, { recursive: true });
+	fs.writeFileSync(geoip.GEOIP_CONFIG, "name: Retired\nexplicit: true\n");
+	process.argv = ["node", "camouwolf", "set", "--geoip", "GeoIP AIO by daijro"];
+
+	await import("../src/__main__.js");
+
+	expect(geoip.loadGeoipConfig().name).toBe("GeoIP AIO by daijro");
+	expect(process.exitCode).toBe(savedExitCode);
 });

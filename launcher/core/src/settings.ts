@@ -17,7 +17,8 @@ import type { Product } from "./product.js";
 export function userDefaultsPath(product: Product): string {
 	const override = product.getenv("DEFAULTS");
 	if (override) return override.replace(/^~(?=$|[\\/])/, os.homedir());
-	return path.join(userConfigDir(product.name), "defaults.json");
+	// The upstream defaults file may contain options removed from this local launcher.
+	return path.join(userConfigDir(product.name), "local-defaults.json");
 }
 
 function read(file: string): Record<string, unknown> {

@@ -9,7 +9,7 @@
  * proxy provider domain, and `pro`, always false until Pro ships). Never a URL, site, page content, cookie, header
  * value, IP address, proxy credential, or any identifier of the user.
  *
- * Off with `telemetry: false`, `<NAME>_TELEMETRY=0`, or `DO_NOT_TRACK=1`.
+ * Opt in with `telemetry: true`. `<NAME>_TELEMETRY=0` or `DO_NOT_TRACK=1` disables reporting.
  */
 import * as net from "node:net";
 import { loadDataFile } from "./data.js";
@@ -32,7 +32,7 @@ export function telemetryEnabled(
 	product: Product,
 	setting: boolean | null | undefined,
 ): boolean {
-	if (setting === false) return false;
+	if (setting !== true) return false;
 	if (OFF.has((product.getenv("TELEMETRY") ?? "").trim().toLowerCase()))
 		return false;
 	const dnt = (process.env.DO_NOT_TRACK ?? "").trim().toLowerCase();

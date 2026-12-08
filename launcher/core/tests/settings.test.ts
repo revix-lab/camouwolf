@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CHROMIUM, Product } from "../src/product.js";
 import {
 	applyDefaults,
@@ -37,6 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	delete process.env.CAMOUWOLF_DEFAULTS;
+	vi.restoreAllMocks();
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -92,4 +93,25 @@ it("copies the packaged file to the user's path once", () => {
 	fs.writeFileSync(user, '{"telemetry": false}');
 	writeUserDefaults(WOLF, packaged);
 	expect(fs.readFileSync(user, "utf-8")).toBe('{"telemetry": false}');
+});
+
+it("leaves the upstream defaults file alone", () => {
+	delete process.env.CAMOUWOLF_DEFAULTS;
+	vi.spyOn(os, "homedir").mockReturnValue(dir);
+	const configDir = path.join(
+		dir,
+		"Library",
+		"Application Support",
+		"camouwolf",
+	);
+	const upstream = path.join(configDir, "defaults.json");
+	const retired = '{"pin_cpu_cores": true}';
+	fs.mkdirSync(configDir, { recursive: true });
+	fs.writeFileSync(upstream, retired);
+
+	expect(loadDefaults(WOLF, packaged).telemetry).toBe(true);
+	expect(writeUserDefaults(WOLF, packaged)).toBe(
+		path.join(configDir, "local-defaults.json"),
+	);
+	expect(fs.readFileSync(upstream, "utf8")).toBe(retired);
 });

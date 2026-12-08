@@ -513,16 +513,17 @@ describe("reports", () => {
 		await t.close();
 	});
 
-	it.each<[boolean | null, Record<string, string>, boolean]>([
+	it.each<[boolean | null | undefined, Record<string, string>, boolean]>([
 		[true, {}, true],
-		[null, {}, true],
+		[null, {}, false],
+		[undefined, {}, false],
 		[false, {}, false],
 		[true, { TELEMETRY: "0" }, false],
 		[true, { TELEMETRY: "off" }, false],
 		[true, { TELEMETRY: "1" }, true],
 		[true, { DO_NOT_TRACK: "1" }, false],
 		[true, { DO_NOT_TRACK: "0" }, true],
-	])("opt-out: setting %s env %j -> %s", (setting, env, expected) => {
+	])("opt-in: setting %s env %j -> %s", (setting, env, expected) => {
 		for (const [key, value] of Object.entries(env))
 			process.env[key === "DO_NOT_TRACK" ? key : PRODUCT.envVar(key)] = value;
 		expect(telemetryEnabled(PRODUCT, setting)).toBe(expected);
