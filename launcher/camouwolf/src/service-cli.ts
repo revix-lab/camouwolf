@@ -117,7 +117,12 @@ export async function runningService(
 	}
 	try {
 		const response = await serviceFetch(state, "GET", "/api/health");
-		return response.ok ? state : null;
+		if (!response.ok) return null;
+		// Another server may have the port since; only this service names itself so.
+		const health = (await response.json()) as Partial<ServiceState>;
+		return health.pid === state.pid && health.startedAt === state.startedAt
+			? state
+			: null;
 	} catch {
 		return null;
 	}

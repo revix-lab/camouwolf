@@ -189,6 +189,7 @@ export async function startService(
 	const headless = options.headless ?? false;
 	const systemProxy = options.systemProxy ?? readSystemProxy;
 	const token = randomBytes(32).toString("base64url");
+	const startedAt = new Date().toISOString();
 	const expected = Buffer.from(token);
 	const streams = new Set<ServerResponse>();
 	let host = "";
@@ -225,7 +226,12 @@ export async function startService(
 	};
 
 	const routes: Route[] = [
-		{ method: "GET", path: /^\/api\/health$/, run: () => ok({ ok: true }) },
+		{
+			method: "GET",
+			path: /^\/api\/health$/,
+			// Names this service, so a client can tell it from another server on a reused port.
+			run: () => ok({ ok: true, pid: process.pid, startedAt }),
+		},
 		{
 			method: "GET",
 			path: /^\/api\/environments$/,
@@ -389,7 +395,7 @@ export async function startService(
 			pid: process.pid,
 			port,
 			token,
-			startedAt: new Date().toISOString(),
+			startedAt,
 		};
 		await writeAtomic(stateFile, `${JSON.stringify(state, null, 2)}\n`);
 		logger(`service: listening on ${host}`);

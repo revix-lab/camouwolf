@@ -1,6 +1,7 @@
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
 import { lstat, readFile, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -121,6 +122,29 @@ it("rejects a service record whose valid port answers only to a different token"
 		}),
 	);
 	await expect(runningService(fixture.root)).resolves.toBeNull();
+});
+
+it("rejects a service record whose port another server now answers with 200", async () => {
+	const other = createHttpServer((_request, response) =>
+		response.end('{"ok":true}'),
+	);
+	await once(other.listen(0, "127.0.0.1"), "listening");
+	try {
+		const { port } = other.address() as AddressInfo;
+		await writeFile(
+			join(fixture.root, SERVICE_FILE),
+			JSON.stringify({
+				port,
+				pid: process.pid,
+				token: "stale-fixture-token",
+				startedAt: "2000-01-01T00:00:00.000Z",
+			}),
+		);
+		await expect(runningService(fixture.root)).resolves.toBeNull();
+	} finally {
+		other.closeAllConnections();
+		other.close();
+	}
 });
 
 it("stops the daemon through stopService and reports that it is no longer running", async () => {

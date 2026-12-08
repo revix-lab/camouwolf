@@ -57,7 +57,11 @@ it.each([
 	expect(JSON.parse(rejected.body).error.code).toBe("token");
 	const correct = await ask(service, "/api/health");
 	expect(correct.status).toBe(200);
-	expect(JSON.parse(correct.body)).toEqual({ ok: true });
+	expect(JSON.parse(correct.body)).toEqual({
+		ok: true,
+		pid: process.pid,
+		startedAt: expect.any(String),
+	});
 });
 
 it.each([

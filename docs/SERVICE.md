@@ -35,8 +35,9 @@ store root (~/Library/Application Support/camouwolf/)
   lock on a file a stopping service had just unlinked takes it again on the
   file at the path.
 - **Clients use the service once it answers.** A client reads
-  `service.json` and uses the service only when `GET /api/health` answers with
-  that file's token. If none answers, `ui` and `start` start one and wait up
+  `service.json` and uses the service only when `GET /api/health` answers that
+  file's token and names the file's pid and `startedAt`, so another server that
+  has the port since is not taken for it. If none answers, `ui` and `start` start one and wait up
   to 15 s for it. When several start at once, one service takes the lock and
   every client uses it. A service that holds the lock but does not answer is
   not replaced, since two managers would run on one store: the client fails
@@ -86,7 +87,7 @@ Every endpoint needs the token. Bodies are JSON.
 
 | Method and path | Calls | Answer |
 |---|---|---|
-| `GET /api/health` | | `{ok: true}` |
+| `GET /api/health` | | `{ok: true, pid, startedAt}` |
 | `GET /api/environments` | `list()` | `{environments, unreadable}` |
 | `POST /api/environments` | `create` | 201, the environment. Body `{name, proxy, memo?, os?, locale?, window?}`; `proxy` is a proxy or `false`. |
 | `PATCH /api/environments/:id` | `update` | The environment. Body `{name?, memo?, proxy?}`. |
