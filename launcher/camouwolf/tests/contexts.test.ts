@@ -372,7 +372,25 @@ async function berlin(): Promise<FakeBrowser> {
 
 const identityOf = (params: any) => JSON.parse(params.identity);
 
+/** NewContext runs only where the browser takes a context identity. */
+const onLinux = () => {
+	utils.utilsDeps.osName = () => "lin";
+};
+
 describe("NewContext", () => {
+	beforeEach(onLinux);
+
+	it("is refused off Linux before a context is created", async () => {
+		// A created context would start its HAR before the refusal, and closing
+		// it would overwrite the caller's file with an empty one.
+		const browser = await berlin();
+		utils.utilsDeps.osName = () => "mac";
+		await expect(
+			NewContext(browser as any, { recordHar: { path: "run.har" } }),
+		).rejects.toThrow("A context identity is supported only on Linux");
+		expect(browser.calls).toEqual([]);
+	});
+
 	it.each([
 		["userAgent", "x"],
 		["screen", { width: 1, height: 1 }],
@@ -485,7 +503,7 @@ describe("NewContext", () => {
 	it("closes the context the browser refuses an identity", async () => {
 		const browser = await berlin();
 		browser.identityError = new Error(
-			"Protocol error (Target.setBrowserContextIdentity): A context identity is supported only on Linux",
+			"Protocol error (Target.setBrowserContextIdentity): Not allowed",
 		);
 		await expect(NewContext(browser as any)).rejects.toThrow(
 			browser.identityError.message,
@@ -517,6 +535,7 @@ describe("NewContext behind a proxy", () => {
 	};
 	let lookedUp: Array<string | undefined>;
 	beforeEach(() => {
+		onLinux();
 		lookedUp = [];
 		utils.utilsDeps.geoipAllowed = () => undefined;
 		utils.utilsDeps.publicIp = (async (p?: string) => {
