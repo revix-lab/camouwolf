@@ -132,14 +132,14 @@ export function keepProxyPassword(
 ): ProxyConfig {
 	if (next.password !== undefined || !previous || !previous.password)
 		return next;
-	const merged = { ...next, password: previous.password };
-	const a = parseProxy(merged);
-	const b = parseProxy(previous);
+	// The endpoints alone: the credentials are checked once merged, by the caller.
+	const a = parseProxy({ server: next.server });
+	const b = parseProxy({ server: previous.server });
 	return a.scheme === b.scheme &&
 		a.host === b.host &&
 		a.port === b.port &&
-		a.username === b.username
-		? merged
+		(next.username ?? "") === (previous.username ?? "")
+		? { ...next, password: previous.password }
 		: next;
 }
 

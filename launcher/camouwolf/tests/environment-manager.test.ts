@@ -219,6 +219,22 @@ it.each([
 	expect((await fixture.store.read(id)).proxy).toEqual(next);
 });
 
+it.each([
+	"http://proxy.invalid:8080",
+	"https://proxy.invalid:8080",
+	"socks5://proxy.invalid:1080",
+])("switches from an authenticated %s proxy to an unauthenticated SOCKS5 one", async (server) => {
+	const { id } = await create({ ...storedProxy, server });
+	const next = { server: "socks5://127.0.0.1:1080" };
+	const fresh = vi.spyOn(utils.utilsDeps, "freshPublicIp");
+	await manager.update(id, { proxy: next });
+	expect(fresh).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({ scheme: "socks5", username: "", password: "" }),
+		4,
+	);
+	expect((await fixture.store.read(id)).proxy).toEqual(next);
+});
+
 it("keeps the same account's omitted password, accepts a replacement and allows direct", async () => {
 	const { id } = await create(storedProxy);
 	const next = {
