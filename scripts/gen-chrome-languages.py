@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the launcher's data/chrome-languages.json, in a camoucore checkout, from a Chromium tree.
+"""Write the launcher's data/chrome-languages.json from a Chromium tree.
 
 Chrome keeps one default language list per UI language (IDS_ACCEPT_LANGUAGES
 in components/strings/components_locale_settings_*.xtb): German is
@@ -13,7 +13,7 @@ This runs Chromium's own generator (generate_incognito_language_list_map.py)
 and converts its header, so the table is exactly what the pinned build
 compiled. Rerun it when the Chromium pin moves:
 
-    scripts/gen-chrome-languages.py <chromium>/src [--camoucore DIR]
+    scripts/gen-chrome-languages.py <chromium>/src
 """
 
 import argparse
@@ -26,7 +26,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from ci.launcher_data import add_camoucore_argument, camoucore_launcher_source  # noqa: E402
+from ci.launcher_data import LAUNCHER  # noqa: E402
+
 GENERATOR = Path('components/language/core/browser/generate_incognito_language_list_map.py')
 GRD = Path('components/components_locale_settings.grd')
 # language_prefs.h kFallbackInputMethodLocale: the key whose list is appended
@@ -38,10 +39,9 @@ ENTRY = re.compile(r'^\s*\{"([^"]+)", "([^"]+)"\},$')
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('chromium_src', type=Path)
-    add_camoucore_argument(ap)
     args = ap.parse_args()
     src = args.chromium_src
-    out = camoucore_launcher_source(args.camoucore) / 'data' / 'chrome-languages.json'
+    out = LAUNCHER / 'data' / 'data' / 'chrome-languages.json'
     with tempfile.TemporaryDirectory() as tmp:
         header = Path(tmp) / 'map.h'
         subprocess.run([sys.executable, str(src / GENERATOR), str(src / GRD), str(header)], check=True)

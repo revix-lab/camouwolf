@@ -7,23 +7,12 @@
 #   forbidden   no file under `paths` (globs from the repository root, minus
 #               `except`) matches `pattern`
 #   required    every file under `paths` matches `pattern`
-#   identical   the files in `files` are byte-identical
 #
 # Add a rule when a review comment would otherwise have to be made twice.
 
 schema: 1
 
 rules:
-  - id: properties-one-schema
-    decision: browser/settings/properties.json and the launcher's copy are one file.
-    why: >-
-      The launcher validates a config against its copy and the build ships the
-      other; a key in one and not the other is sent and ignored, silently.
-    identical:
-      files:
-        - browser/settings/properties.json
-        - "{launcher}/data/properties.json"
-
   - id: binary-is-named-by-the-caller
     decision: No stage or test has a default browser path.
     why: >-
@@ -96,7 +85,7 @@ rules:
       machines. Only an identity the browser holds for the context reaches them
       all.
     forbidden:
-      paths: ["{launcher}/**/*.py"]
+      paths: ["launcher/*/src/**/*.ts"]
       pattern: 'Emulation\.set(UserAgentOverride|TimezoneOverride|LocaleOverride)'
 
   - id: storage-quota-is-stock
@@ -106,7 +95,7 @@ rules:
       of 10 GiB or more, so the host's disk does not show. A configured quota
       is a fixed number that does not grow with usage the way Chrome's does.
     forbidden:
-      paths: ["browser/patches/*.patch", "browser/settings/properties.json", "{launcher}/**/*.py"]
+      paths: ["browser/patches/*.patch", "browser/settings/properties.json", "launcher/*/src/**/*.ts"]
       pattern: 'storage\.quota'
 
   - id: platform-codec-claims-fail-at-use
@@ -134,8 +123,8 @@ rules:
       wrong; a Chrome claim needs the rest of Chrome (network voices, Widevine)
       to be coherent, and that is what Pro adds.
     forbidden:
-      paths: ["browser/patches/*.patch", "browser/settings/properties.json", "{launcher}/**/*.py"]
-      pattern: 'Google Chrome|["'']userAgentData\.(brands|fullVersionList)'
+      paths: ["browser/patches/*.patch", "browser/settings/properties.json", "launcher/*/src/**/*.ts"]
+      pattern: 'Google Chrome|["''`]userAgentData\.(brands|fullVersionList)'
 
   - id: hosted-runners-only
     decision: >-
@@ -228,5 +217,5 @@ rules:
         - browser/patches/*.patch
         - browser/additions/**/*
         - browser/settings/properties.json
-        - "{launcher}/**/*.py"
+        - "launcher/*/src/**/*.ts"
       pattern: '(?i)canvas:seed|randomizeReadback|randomizeSamples|quantizeTextMetrics|audio_?noise'
