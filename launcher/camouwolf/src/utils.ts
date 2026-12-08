@@ -7,8 +7,10 @@ import { ensureModel, ValueError as FpgenValueError } from "fpgen-js";
 import { largestDisplay } from "../../core/src/display.js";
 import { geoipAllowed, getGeolocation } from "../../core/src/geolocation.js";
 import {
+	parseProxy,
+	type ParsedProxy,
 	type ProxyConfig,
-	ProxyHelper,
+	proxyServer,
 	publicIP,
 	publicIPv6,
 	validIPv4,
@@ -837,7 +839,7 @@ export function launchFullVersion(fromOptions: Config): string {
 
 /** What NewContext draws a context's identity from. */
 export interface ContextIdentityOptions {
-	proxy?: ProxyConfig | null;
+	proxy?: ParsedProxy;
 	os?: string | null;
 	fingerprint?: Record<string, any> | null;
 	config?: Config | null;
@@ -1046,37 +1048,47 @@ export function warnAddonsWithoutProfile(fromOptions: Config): void {
 
 const LAUNCH_OPTIONS = Symbol("camouwolfLaunchOptions");
 
-/**
- * A context's options with its proxy's credentials taken off. The browser
- * answers proxy auth itself, for every context, from the launch's
- * proxy:credentials (`launched`), so a context may name credentials only for
- * a launch proxy and only the launch's. Playwright would answer every
- * origin's challenge with any it saw.
- */
-export function contextProxyOptions(
-	options: Config | undefined,
+// NewContext and Playwright's newPage both call the wrapped newContext.
+const parsedContextProxies = new WeakMap<ProxyConfig, ParsedProxy>();
+
+export function playwrightContextProxy(parsed: ParsedProxy): ProxyConfig {
+	const options = playwrightProxy(parsed);
+	parsedContextProxies.set(options, parsed);
+	return options;
+}
+
+export function validateContextProxyAccount(
+	parsed: ParsedProxy,
 	launched: Config,
-): Config | undefined {
-	if (!options?.proxy?.username && !options?.proxy?.password) return options;
-	const [stripped, credentials] = splitProxyCredentials(
-		ProxyHelper.normalize(options.proxy),
-	);
-	const [key, given] = Object.entries(credentials ?? {})[0] ?? [];
-	const ours = key === undefined ? undefined : launched[key];
+): void {
+	const { username, password } = parsed;
+	if (!username && !password) return;
+	const ours = launched["proxy:credentials"]?.[proxyServer(parsed)];
 	if (!ours) {
 		throw new ValueError(
 			"The browser answers proxy authentication only for the launch's proxy. Give this " +
 				"proxy to a launch (proxy=), or use one without a username and password here.",
 		);
 	}
-	if (ours.username !== given.username || ours.password !== given.password) {
+	if (ours.username !== username || ours.password !== password) {
 		throw new ValueError(
 			"This proxy is the launch's, and the browser answers it with the launch's username " +
 				"and password: one account per proxy per launch. Leave them off this context, or " +
 				"use another launch for the other account.",
 		);
 	}
-	return { ...options, proxy: stripped };
+}
+
+/** Keep context proxy credentials out of Playwright, which would answer origin challenges with them. */
+export function contextProxyOptions(
+	options: Config | undefined,
+	launched: Config,
+): Config | undefined {
+	if (options?.proxy == null) return options;
+	const parsed =
+		parsedContextProxies.get(options.proxy) ?? parseProxy(options.proxy);
+	validateContextProxyAccount(parsed, launched);
+	return { ...options, proxy: playwrightContextProxy(parsed) };
 }
 
 /**
@@ -1089,7 +1101,7 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 		launchGeolocation(fromOptions),
 		launchIsPassthrough(fromOptions),
 	);
-	const launched: Config = launchConfig(fromOptions)["proxy:credentials"] ?? {};
+	const launched = launchConfig(fromOptions);
 	for (const name of ["newPage", "newContext"] as const) {
 		const original = (browser as any)[name];
 		if (typeof original !== "function") continue;
@@ -1253,65 +1265,18 @@ export function osesForCpu(cpu: unknown, os: ListOrString): ListOrString {
 	return typeof os === "string" ? os : fits;
 }
 
-/** Chromium's port for a proxy scheme the browser authenticates to (net::ProxyServer); no scheme is http. */
-export const PROXY_DEFAULT_PORTS: Record<string, number> = {
-	http: 80,
-	https: 443,
-	socks5: 1080,
-};
-
-/**
- * The "scheme://host:port" the browser looks a proxy's credentials up by: the
- * scheme it speaks to the proxy, and the proxy's canonical host and port as
- * net::HostPortPair prints them. With the scheme in the key, credentials given
- * for a TLS proxy are never answered to a plaintext one at the same address.
- */
-export function proxyCredentialsKey(server: string): string {
-	const scheme = proxyScheme(server);
-	const endpoint = server.replace(/^\w+:\/\//, "");
-	// As http, the URL parser canonicalizes the host as Chromium does:
-	// lowercase, IPv4 in dotted decimal, IPv6 in its one bracketed form. A
-	// scheme it does not know keeps the port as given, in decimal.
-	const host = new URL(`http://${endpoint}`).hostname;
-	const port = new URL(`proxy://${endpoint}`).port;
-	return `${scheme}://${host}:${port || PROXY_DEFAULT_PORTS[scheme]}`;
+function playwrightProxy(parsed: ParsedProxy): ProxyConfig {
+	return {
+		server: proxyServer(parsed),
+		...(parsed.bypass === undefined ? {} : { bypass: parsed.bypass }),
+	};
 }
 
-function proxyScheme(server: string): string {
-	return (ProxyHelper.parseServer(server).schema ?? "http").toLowerCase();
-}
-
-/**
- * An http, https or socks5 proxy without its credentials, for Playwright, and
- * the credentials as proxy:credentials, which the browser reads from its
- * config: it answers the proxy itself, so the credentials are never in argv
- * and Playwright never answers a challenge with them.
- */
-export function splitProxyCredentials(
-	proxy: ProxyConfig | null | undefined,
-): [ProxyConfig | null | undefined, Config | null] {
-	if (!proxy) return [proxy, null];
-	const schema = proxyScheme(proxy.server);
-	if (!Object.hasOwn(PROXY_DEFAULT_PORTS, schema)) return [proxy, null];
-	const { username = "", password = "", ...stripped } = proxy;
-	// A password alone is an account too (Basic sends ":password"); SOCKS5
-	// refuses its empty username below.
-	if (!username && !password) return [stripped, null];
-	if (schema === "socks5") {
-		for (const [field, value] of [
-			["username", username],
-			["password", password],
-		]) {
-			const bytes = Buffer.byteLength(value, "utf-8");
-			if (bytes < 1 || bytes > 255) {
-				throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
-			}
-		}
+function browserProxyCredentials(parsed: ParsedProxy): Config | undefined {
+	const { username, password } = parsed;
+	if (username || password) {
+		return { [proxyServer(parsed)]: { username, password } };
 	}
-	return [
-		stripped,
-		{ [proxyCredentialsKey(proxy.server)]: { username, password } },
-	];
 }
 
 /** The config with proxy credentials masked, for printing. */
@@ -1645,9 +1610,13 @@ export interface LaunchOptions {
 	/** Proxy to use for the browser: http, https or socks5 (socks5h is read as
 	 * socks5; names resolve at the proxy either way). host:port alone is http.
 	 * Without one the browser connects directly, never through the system
-	 * proxy; hosts to reach directly go in `bypass`.
-	 * It may carry a username and password: the browser answers that proxy's
-	 * challenge with them, and no other. They travel in the config's
+	 * proxy. Hosts to reach directly go in `bypass`. The launcher hands
+	 * Playwright a canonical `scheme://host:port` with an explicit port.
+	 * Playwright can omit a default port when it normalizes the URL. The
+	 * browser's effective port still matches the launcher credential key.
+	 * Supply credentials in `username` and `password`. The launcher refuses
+	 * credentials embedded in `server`. The browser uses the credentials to
+	 * answer challenges from that proxy. They travel in the config's
 	 * environment variables, never on the command line or to Playwright, so
 	 * Playwright's own Node-side requests (page.request, context.request,
 	 * route.fetch, the clientCertificates relay) do not authenticate to it;
@@ -1697,7 +1666,7 @@ export interface DrawIdentityOptions {
 	webgl_config?: [string, string] | null;
 	geoip?: string | boolean | null;
 	geoip_db?: string;
-	proxy?: ProxyConfig | null;
+	proxy?: ParsedProxy;
 	block_webrtc?: boolean | null;
 	locale?: string | string[] | null;
 	fingerprint?: Record<string, any> | null;
@@ -1767,9 +1736,7 @@ export async function drawIdentity(
 		utilsDeps.geoipAllowed(); // Assert that geoip is allowed
 		let ip = geoip as string | true;
 		if (ip === true) {
-			ip = await utilsDeps.publicIp(
-				proxy ? ProxyHelper.asString(proxy) : undefined,
-			);
+			ip = await utilsDeps.publicIp(proxy);
 		}
 		const geoConfig = (await utilsDeps.getGeolocation(ip, geoip_db)).asConfig();
 		for (const [key, value] of Object.entries(geoConfig)) {
@@ -1792,9 +1759,10 @@ export async function drawIdentity(
 		if (hasValue(proxy) && !block_webrtc)
 			setDefault(config, validIPv4(ip) ? "webrtc:ipv4" : "webrtc:ipv6", ip);
 	} else if (
-		hasValue(proxy) &&
-		!String(proxy?.server ?? "").includes("localhost") &&
-		!String(proxy?.server ?? "").includes("127.0.0.1") &&
+		proxy &&
+		proxy.host !== "localhost" &&
+		proxy.host !== "127.0.0.1" &&
+		proxy.host !== "[::1]" &&
 		!isDomainSet(config, "geolocation:")
 	) {
 		// This is a very bad idea; the warning cannot be silenced.
@@ -2125,8 +2093,9 @@ async function buildLaunchOptions({
 	config = { ...config };
 	addons = [...(addons ?? [])];
 	args = [...(args ?? [])];
-	if (proxy) proxy = ProxyHelper.normalize(proxy);
-	const [browserProxy, proxyCredentials] = splitProxyCredentials(proxy);
+	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
+	const browserProxy = parsedProxy && playwrightProxy(parsedProxy);
+	const proxyCredentials = parsedProxy && browserProxyCredentials(parsedProxy);
 	readCertificatePaths(config);
 
 	headless ??= true;
@@ -2149,7 +2118,7 @@ async function buildLaunchOptions({
 	let targetOs: TargetOS;
 	if (passthrough) {
 		// The host's own device: no identity, so nothing to place, size or name.
-		warnPassthrough(PRODUCT, proxy, i_know_what_im_doing);
+		warnPassthrough(PRODUCT, parsedProxy, i_know_what_im_doing);
 		targetOs = utilsDeps.osName();
 	} else {
 		if (!i_know_what_im_doing) warnManualConfig(config);
@@ -2208,7 +2177,7 @@ async function buildLaunchOptions({
 			webgl_config,
 			geoip,
 			geoip_db,
-			proxy,
+			proxy: parsedProxy,
 			block_webrtc,
 			locale,
 			fingerprint,

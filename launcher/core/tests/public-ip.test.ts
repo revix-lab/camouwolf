@@ -3,10 +3,12 @@
  * ignored the tunnelled socket and connected to the IP service itself, so
  * the lookup "through" a proxy answered with the host's own address.
  */
+import * as http from "node:http";
 import * as net from "node:net";
 import { expect, it } from "vitest";
 import { InvalidIP } from "../src/exceptions.js";
-import { publicIP } from "../src/ip.js";
+import { parseProxy, publicIP } from "../src/ip.js";
+import { expectCredentialFree } from "./proxy-errors.js";
 
 it("fails with the proxy's tunnel rather than going around it", async () => {
 	const targets: string[] = [];
@@ -21,11 +23,50 @@ it("fails with the proxy's tunnel rather than going around it", async () => {
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as net.AddressInfo;
 	try {
-		await expect(publicIP(`http://127.0.0.1:${port}`)).rejects.toThrow(
-			InvalidIP,
-		);
+		await expect(
+			publicIP(parseProxy({ server: `127.0.0.1:${port}` })),
+		).rejects.toThrow(InvalidIP);
 	} finally {
 		server.close();
 	}
 	expect(targets[0]).toBe("api.ipify.org:443");
+});
+
+it("shares a pending IP lookup only for the same proxy account", async () => {
+	const seen = new Set<string | undefined>();
+	const server = http.createServer();
+	server.on("connect", (request, socket) => {
+		const auth = request.headers["proxy-authorization"];
+		seen.add(auth);
+		socket.end(`HTTP/1.1 407 ${auth}\r\nConnection: close\r\n\r\n`);
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port } = server.address() as net.AddressInfo;
+	const username = "fixture-first-user";
+	const other = "fixture-second-user";
+	const password = "fixture-password";
+	const config = { server: `127.0.0.1:${port}`, username, password };
+	try {
+		const first = publicIP(parseProxy(config));
+		const repeated = publicIP(
+			parseProxy({ ...config, server: `http://${config.server}/` }),
+		);
+		const second = publicIP(parseProxy({ ...config, username: other }));
+		const errors = await Promise.all(
+			[first, repeated, second].map((lookup) => lookup.catch((error) => error)),
+		);
+		expect(repeated).toBe(first);
+		expect(second).not.toBe(first);
+		const tokens = [username, other].map((user) =>
+			Buffer.from(`${user}:${password}`).toString("base64"),
+		);
+		expect(seen).toEqual(new Set(tokens.map((token) => `Basic ${token}`)));
+		for (const error of errors) {
+			expect(error).toBeInstanceOf(InvalidIP);
+			expect(error.message).toContain("407");
+			expectCredentialFree(error, username, other, password, ...tokens);
+		}
+	} finally {
+		server.close();
+	}
 });

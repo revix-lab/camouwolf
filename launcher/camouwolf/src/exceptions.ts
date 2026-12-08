@@ -6,6 +6,8 @@
  * here. Every relationship that callers actually catch on -- LocaleError,
  */
 
+import { ValueError } from "../../core/src/exceptions.js";
+
 // The core's own errors, so callers catch one class whichever side raised it.
 export {
 	CorruptedDownload,
@@ -18,6 +20,7 @@ export {
 	UnknownLanguage,
 	UnknownTerritory,
 	UnsupportedOS,
+	ValueError,
 } from "../../core/src/exceptions.js";
 
 /** The Python twin relies on the builtin FileNotFoundError; JS has no such
@@ -55,11 +58,6 @@ export class InvalidOS extends Error {
 		super(message ?? "The target OS is invalid.");
 		this.name = "InvalidOS";
 	}
-}
-
-/** Python's ValueError. */
-export class ValueError extends Error {
-	name = "ValueError";
 }
 
 /** Python's RuntimeError. */

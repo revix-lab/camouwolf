@@ -11,9 +11,12 @@ import * as path from "node:path";
 import { chromium } from "playwright-core";
 import { launchServer } from "../src/server.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ParsedProxy } from "../../core/src/ip.js";
+import * as ip from "../../core/src/ip.js";
 import {
 	IncoherentIdentity,
 	InvalidIP,
+	InvalidProxy,
 	NonChromeFingerprint,
 	NotImplementedError,
 	UnknownIPLocation,
@@ -294,8 +297,10 @@ describe("NewBrowser", () => {
 			proxy,
 			i_know_what_im_doing: true,
 		});
-		await browser.newContext({ proxy: { ...proxy } });
-		await browser.newPage({ proxy: { server: "socks5://other.example:1080" } });
+		await browser.newContext({
+			proxy: { ...proxy, server: "Proxy.Example:08080/" },
+		});
+		await browser.newPage({ proxy: { server: "SOCKS5://Other.Example" } });
 		await expect(
 			browser.newContext({ proxy: { ...proxy, username: "other" } }),
 		).rejects.toThrow("one account per proxy per launch");
@@ -319,6 +324,29 @@ describe("NewBrowser", () => {
 			{ server: "http://proxy.example:8080" },
 			{ server: "socks5://other.example:1080" },
 		]);
+	});
+
+	it("parses a page proxy once when Playwright delegates to newContext", async () => {
+		const type = new FakeBrowserType();
+		type.browser.newPage = (options) => type.browser.newContext(options);
+		const browser = await NewBrowser(type as any, base());
+		const parse = vi.spyOn(ip, "parseProxy");
+
+		await browser.newPage({ proxy: { server: "Proxy.Example" } });
+
+		expect(parse).toHaveBeenCalledTimes(1);
+		expect(type.browser.calls[0][1].proxy).toEqual({
+			server: "http://proxy.example:80",
+		});
+	});
+
+	it("refuses an unsupported proxy scheme in Playwright context options", async () => {
+		const type = new FakeBrowserType();
+		const browser = await NewBrowser(type as any, base());
+		await expect(
+			browser.newContext({ proxy: { server: "socks4://proxy.example:1080" } }),
+		).rejects.toThrow(InvalidProxy);
+		expect(type.browser.calls).toEqual([]);
 	});
 
 	it("gives every context the launch's geolocation without granting the permission", async () => {
@@ -568,15 +596,15 @@ describe("NewContext", () => {
 
 describe("NewContext behind a proxy", () => {
 	const proxy = { server: "http://203.0.113.5:1" };
-	let lookedUp: Array<string | undefined>;
+	let lookedUp: Array<ParsedProxy | undefined>;
 	beforeEach(() => {
 		onLinux();
 		lookedUp = [];
 		utils.utilsDeps.geoipAllowed = () => undefined;
-		utils.utilsDeps.publicIp = (async (p?: string) => {
-			lookedUp.push(p);
+		utils.utilsDeps.publicIp = async (proxy) => {
+			lookedUp.push(proxy);
 			return "198.51.100.7";
-		}) as any;
+		};
 		utils.utilsDeps.getGeolocation = (async () => ({
 			longitude: 139.7,
 			latitude: 35.7,
@@ -594,9 +622,17 @@ describe("NewContext behind a proxy", () => {
 	it("is placed where the proxy exits", async () => {
 		// Otherwise the context keeps the launch's place beside the proxy's IP.
 		const browser = await berlin();
-		await NewContext(browser as any, { proxy });
+		await NewContext(browser as any, { proxy: { server: "203.0.113.5:01/" } });
 		await NewContext(browser as any, { proxy, timezoneId: "Asia/Osaka" });
-		expect(lookedUp).toEqual(Array(2).fill("http://203.0.113.5:1"));
+		expect(lookedUp).toEqual(
+			Array(2).fill({
+				scheme: "http",
+				host: "203.0.113.5",
+				port: 1,
+				username: "",
+				password: "",
+			}),
+		);
 		const [tokyo, osaka] = browser.identities;
 		for (const [params, timezone] of [
 			[tokyo, "Asia/Tokyo"],
@@ -624,19 +660,45 @@ describe("NewContext behind a proxy", () => {
 		expect(browser.calls).toEqual([]);
 	});
 
+	it("refuses a password-only context account before the exit lookup", async () => {
+		const browser = await berlin();
+		const lookup = vi.fn(async (_proxy?: ParsedProxy) => {
+			throw new InvalidIP("Failed to get IP address");
+		});
+		utils.utilsDeps.publicIp = lookup;
+		const error = await NewContext(browser as any, {
+			proxy: { ...proxy, password: "fixture-password" },
+		}).catch((error) => error);
+
+		expect([
+			lookup.mock.calls.length,
+			error.name,
+			browser.calls.length,
+		]).toEqual([0, "ValueError", 0]);
+	});
+
 	it("reads the context's proxy scheme as a launch's", async () => {
 		const browser = await berlin();
 		await NewContext(browser as any, {
 			proxy: { server: "socks5h://203.0.113.5:1" },
 		});
-		expect(lookedUp).toEqual(["socks5://203.0.113.5:1"]);
+		expect(lookedUp).toEqual([
+			{
+				scheme: "socks5",
+				host: "203.0.113.5",
+				port: 1,
+				username: "",
+				password: "",
+			},
+		]);
 		expect(browser.calls[0][1].proxy.server).toBe("socks5://203.0.113.5:1");
 		await expect(
 			NewContext(browser as any, {
 				proxy: { server: "socks4://203.0.113.5:1" },
 			}),
-		).rejects.toThrow("http, https, socks5");
+		).rejects.toThrow(InvalidProxy);
 		expect(browser.calls).toHaveLength(1);
+		expect(lookedUp).toHaveLength(1);
 	});
 
 	it("throws when the exit lookup fails", async () => {

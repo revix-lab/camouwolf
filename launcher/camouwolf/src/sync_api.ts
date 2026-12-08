@@ -4,7 +4,7 @@ import {
 	type BrowserType,
 	chromium,
 } from "playwright-core";
-import { type ProxyConfig, ProxyHelper } from "../../core/src/ip.js";
+import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
 import { launchWithCrashpad } from "./crashpad.js";
 import { attach } from "./_humanize_playwright.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
@@ -16,6 +16,7 @@ import {
 	contextIdentity,
 	createdContextId,
 	type GeolocationOption,
+	launchConfig,
 	type LaunchOptions,
 	launchDefaults,
 	launchOptions,
@@ -23,9 +24,11 @@ import {
 	launchOs,
 	newContextOptions,
 	persistentContextOptions,
+	playwrightContextProxy,
 	refuseContextOptions,
 	setContextIdentityParams,
 	utilsDeps,
+	validateContextProxyAccount,
 	warnAddonsWithoutProfile,
 } from "./utils.js";
 
@@ -141,7 +144,7 @@ async function launchWith(
 }
 
 export interface NewContextOptions
-	extends ContextIdentityOptions,
+	extends Omit<ContextIdentityOptions, "proxy">,
 		Record<string, any> {
 	/** Per-context proxy, in Playwright's format. */
 	proxy?: ProxyConfig;
@@ -213,27 +216,27 @@ export async function NewContext(
 		);
 	}
 	refuseContextOptions(contextOptions);
-	if (proxy) proxy = ProxyHelper.normalize(proxy);
-	const { identity, languages } = await contextIdentity(
-		launchOptionsOf(browser),
-		{
-			proxy,
-			os,
-			fingerprint,
-			config,
-			webgl_config,
-			webrtc_ip,
-			fonts,
-			custom_fonts_only,
-			locale,
-			timezoneId,
-			i_know_what_im_doing,
-		},
-	);
+	const parsedProxy = proxy == null ? undefined : parseProxy(proxy);
+	const fromOptions = launchOptionsOf(browser);
+	if (parsedProxy)
+		validateContextProxyAccount(parsedProxy, launchConfig(fromOptions));
+	const { identity, languages } = await contextIdentity(fromOptions, {
+		proxy: parsedProxy,
+		os,
+		fingerprint,
+		config,
+		webgl_config,
+		webrtc_ip,
+		fonts,
+		custom_fonts_only,
+		locale,
+		timezoneId,
+		i_know_what_im_doing,
+	});
 	const options = newContextOptions(
 		contextOptions,
 		identity,
-		proxy,
+		parsedProxy && playwrightContextProxy(parsedProxy),
 		geolocation,
 	);
 	// The new context is the one getBrowserContexts gains, and it takes its

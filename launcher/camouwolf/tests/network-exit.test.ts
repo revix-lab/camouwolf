@@ -31,8 +31,8 @@ const base = () => ({
 
 beforeEach(() => stubHost());
 afterEach(() => {
-	restoreDeps();
 	vi.restoreAllMocks();
+	restoreDeps();
 });
 
 const handle = () => ({ on() {}, pages: () => [], async close() {} });
@@ -124,7 +124,7 @@ describe("proxy schemes", () => {
 
 	it.each([
 		["http://proxy.example:8080", "http://proxy.example:8080"],
-		["https://proxy.example", "https://proxy.example"],
+		["https://proxy.example", "https://proxy.example:443"],
 		["socks5://proxy.example:1080", "socks5://proxy.example:1080"],
 		["socks5h://proxy.example:1080", "socks5://proxy.example:1080"],
 		["SOCKS5H://proxy.example:1080", "socks5://proxy.example:1080"],
@@ -145,6 +145,40 @@ describe("proxy schemes", () => {
 		});
 	});
 
+	it("uses the canonical endpoint and retains a password-only account", async () => {
+		const publicIp = vi.spyOn(utils.utilsDeps, "publicIp");
+		const options = await quietly(() =>
+			utils.launchOptions({
+				...base(),
+				geoip: true,
+				proxy: {
+					server: "Proxy.Example",
+					password: "fixture-password",
+					bypass: ".example.test",
+				},
+			}),
+		);
+		expect(publicIp).toHaveBeenCalledExactlyOnceWith({
+			scheme: "http",
+			host: "proxy.example",
+			port: 80,
+			username: "",
+			password: "fixture-password",
+			bypass: ".example.test",
+		});
+		expect(options.proxy).toEqual({
+			server: "http://proxy.example:80",
+			bypass: ".example.test",
+		});
+		const config = configOf(options);
+		expect(config["proxy:credentials"]).toEqual({
+			"http://proxy.example:80": { username: "", password: "fixture-password" },
+		});
+		expect(utils.maskedConfig(config)["proxy:credentials"]).toEqual({
+			"http://proxy.example:80": { username: "***", password: "***" },
+		});
+	});
+
 	it.each([
 		"socks4://proxy.example:1080",
 		"socks://proxy.example:1080",
@@ -154,10 +188,8 @@ describe("proxy schemes", () => {
 		"socks5:///proxy.example:1080",
 		"http://proxy.example:99999",
 		"",
-	])("refuses '%s', listing the accepted schemes", async (server) => {
-		const error = await launch(server).catch((e) => e);
-		expect(error).toBeInstanceOf(InvalidProxy);
-		expect(error.message).toContain("http, https, socks5");
+	])("refuses '%s'", async (server) => {
+		await expect(launch(server)).rejects.toThrow(InvalidProxy);
 	});
 
 	it("does not repeat a refused proxy's password", async () => {

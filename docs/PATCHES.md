@@ -924,17 +924,20 @@ credentials for that proxy, and sends them if the proxy picks that method; a
 refusal fails the connection. The page path (CONNECT) and WebRTC's relay
 (UDP ASSOCIATE) share the greeting and request builders.
 
-The launcher takes the credentials off the proxy Playwright sees and writes
-them to `proxy:credentials`, keyed by the proxy as `scheme://host:port` (the
-scheme the browser speaks to it, the canonical host, IPv6 in brackets, and the
-scheme's default port when none is given), so they never appear in argv.
+The launcher parses the proxy once. Playwright receives a canonical
+`scheme://host:port` with IPv6 in brackets and an explicit port. The host
+must be a name or IP address. The launcher rejects Chromium proxy-rule
+delimiters in the host, including percent-encoded forms. When the caller
+omits the port, the launcher uses the scheme's default. Set
+credentials in `proxy.username` and `proxy.password`. Inline credentials
+in `proxy.server` are refused. The launcher writes the account to
+`proxy:credentials` under that same canonical server and keeps it out of argv.
 `ProxyCredentialsFor` reads the key for 0041 (as `socks5`) and 0050 (as the
 challenger's `http` or `https`) alike. The scheme is in the key so that an
 account given for a TLS proxy is never sent in plaintext to another proxy
-named at the same address. Each field is 1 to
-255 bytes of UTF-8, as RFC 1929 allows; the launcher refuses a longer one. A
-context's proxy follows 0050's rule: it may repeat the launch proxy's
-credentials, which the launcher drops, and nothing else.
+named at the same address. When a SOCKS5 account is supplied, each field
+must be 1 to 255 bytes of UTF-8, as RFC 1929 requires. A context may repeat
+the launch proxy's credentials under the same rule as 0050.
 
 ### 0042 — closed shadow roots for automation
 
@@ -1038,10 +1041,10 @@ own Kerberos ticket, if any) before Basic still gets the Basic answer.
 
 The key is one per proxy for the whole process, so every context of the
 launch answers that proxy with the launch's account. The launcher's
-`newContext`/`newPage` wrapper therefore drops a context proxy's credentials
-when they repeat the launch's, and throws `ValueError` for any others: other
-credentials at the same endpoint would be answered with the launch's account,
-and credentials at another endpoint would go to Playwright. Only raw
+`newContext`/`newPage` wrapper validates and canonicalizes each context
+proxy, including unauthenticated proxies. It strips credentials when they
+match the launch account for that canonical server and throws `ValueError`
+for any other account. Only raw
 Playwright objects the launcher never wraps, such as the browser a
 `launchServer` client connects to, can still hand credentials to Playwright. Playwright's own Node-side requests (`page.request`,
 `context.request`, `route.fetch`, the relay `clientCertificates` installs) use

@@ -6,7 +6,8 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { afterEach, expect, it } from "vitest";
 import { InvalidIP } from "../src/exceptions.js";
-import { proxyExitGeo } from "../src/ip.js";
+import { parseProxy, proxyExitGeo } from "../src/ip.js";
+import { expectCredentialFree } from "./proxy-errors.js";
 
 const EXIT = {
 	status: "success",
@@ -37,7 +38,11 @@ async function proxy(body: unknown, status = 200): Promise<[string, Seen]> {
 		seen.url = request.url;
 		seen.host = request.headers.host;
 		seen.auth = request.headers["proxy-authorization"];
-		response.writeHead(status, { "Content-Type": "application/json" });
+		if (status === 407) {
+			response.writeHead(status, seen.auth ?? "");
+		} else {
+			response.writeHead(status, { "Content-Type": "application/json" });
+		}
 		response.end(JSON.stringify(body));
 	});
 	await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
@@ -46,8 +51,9 @@ async function proxy(body: unknown, status = 200): Promise<[string, Seen]> {
 }
 
 it("reads the exit whole, asking the proxy in absolute form with its credentials", async () => {
-	const [address, seen] = await proxy(EXIT);
-	expect(await proxyExitGeo(`http://u%40x:p%23w@${address}`)).toEqual({
+	const [server, seen] = await proxy(EXIT);
+	const account = parseProxy({ server, username: "u@x", password: "p#w" });
+	expect(await proxyExitGeo(account)).toEqual({
 		ip: "203.0.113.7",
 		timezone: "Europe/Paris",
 		country: "FR",
@@ -57,6 +63,26 @@ it("reads the exit whole, asking the proxy in absolute form with its credentials
 	expect(seen.url).toMatch(/^http:\/\/ip-api\.com\/json\?fields=/);
 	expect(seen.host).toBe("ip-api.com");
 	expect(seen.auth).toBe(`Basic ${Buffer.from("u@x:p#w").toString("base64")}`);
+});
+
+it("sends a password-only account in Basic auth", async () => {
+	const [server, seen] = await proxy(EXIT);
+	await proxyExitGeo(parseProxy({ server, password: "pw" }));
+	expect(seen.auth).toBe(`Basic ${Buffer.from(":pw").toString("base64")}`);
+});
+
+it("does not leak credentials when the proxy echoes them in its 407 reason", async () => {
+	const [server, seen] = await proxy({}, 407);
+	const username = "fixture-user";
+	const password = "fixture-password";
+	const basic = Buffer.from(`${username}:${password}`).toString("base64");
+	const error = await proxyExitGeo(
+		parseProxy({ server, username, password }),
+	).catch((error) => error);
+	expect(seen.auth).toBe(`Basic ${basic}`);
+	expect(error).toBeInstanceOf(InvalidIP);
+	expect(error.message).toContain("407");
+	expectCredentialFree(error, username, password, basic);
 });
 
 it.each([
@@ -69,7 +95,7 @@ it.each([
 	const partial: Record<string, unknown> = { ...EXIT };
 	delete partial[missing];
 	const [address] = await proxy(partial);
-	await expect(proxyExitGeo(`http://${address}`)).rejects.toThrow(
+	await expect(proxyExitGeo(parseProxy({ server: address }))).rejects.toThrow(
 		/webrtc_ip, timezoneId, locale and geolocation/,
 	);
 });
@@ -79,14 +105,22 @@ it.each([
 	["a proxy error", {}, 502],
 ])("raises InvalidIP on %s", async (_, body, status) => {
 	const [address] = await proxy(body, status);
-	await expect(proxyExitGeo(`http://${address}`)).rejects.toThrow(InvalidIP);
+	await expect(proxyExitGeo(parseProxy({ server: address }))).rejects.toThrow(
+		InvalidIP,
+	);
 });
 
-it("raises InvalidIP when the proxy is unreachable", async () => {
+it("omits credentials from InvalidIP when the proxy is unreachable", async () => {
 	const [address] = await proxy(EXIT);
-	server?.close();
-	await new Promise((resolve) => server?.once("close", resolve));
-	await expect(proxyExitGeo(`http://${address}`)).rejects.toThrow(InvalidIP);
+	await new Promise<void>((resolve) => server?.close(() => resolve()));
+	server = undefined;
+	const username = "unreachable-fixture-user";
+	const password = "unreachable-fixture-password";
+	const error = await proxyExitGeo(
+		parseProxy({ server: address, username, password }),
+	).catch((error) => error);
+	expect(error).toBeInstanceOf(InvalidIP);
+	expectCredentialFree(error, username, password);
 });
 
 it.each([
@@ -104,7 +138,11 @@ it.each([
 		let step = 0;
 		socket.on("data", (chunk) => {
 			buffered = Buffer.concat([buffered, chunk]);
-			if (step === 0 && buffered.length >= 4) {
+			if (
+				step === 0 &&
+				buffered.length >= 2 &&
+				buffered.length >= 2 + buffered[1]
+			) {
 				buffered = buffered.subarray(2 + buffered[1]);
 				socket.write(Buffer.from([5, 2]));
 				step = 1;
@@ -140,7 +178,13 @@ it.each([
 	});
 	await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as net.AddressInfo;
-	const exit = await proxyExitGeo(`${scheme}://u:p@127.0.0.1:${port}`);
+	const exit = await proxyExitGeo(
+		parseProxy({
+			server: `${scheme}://127.0.0.1:${port}`,
+			username: "u",
+			password: "p",
+		}),
+	);
 	expect(exit.ip).toBe("203.0.113.7");
 	expect(seen).toEqual({
 		auth: "u:p",
