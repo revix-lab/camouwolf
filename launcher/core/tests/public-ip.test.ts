@@ -3,12 +3,17 @@
  * ignored the tunnelled socket and connected to the IP service itself, so
  * the lookup "through" a proxy answered with the host's own address.
  */
+import { EventEmitter } from "node:events";
 import * as http from "node:http";
+import * as https from "node:https";
 import * as net from "node:net";
-import { expect, it } from "vitest";
+import { Readable } from "node:stream";
+import { expect, it, vi } from "vitest";
 import { InvalidIP } from "../src/exceptions.js";
-import { freshPublicIP, parseProxy, publicIP } from "../src/ip.js";
+import { freshPublicIP, parseProxy, publicIP, publicIPv6 } from "../src/ip.js";
 import { expectCredentialFree } from "./proxy-errors.js";
+
+vi.mock("node:https", { spy: true });
 
 it("fails with the proxy's tunnel rather than going around it", async () => {
 	const targets: string[] = [];
@@ -75,5 +80,56 @@ it("shares a pending IP lookup only for the same proxy account and bypasses it f
 		}
 	} finally {
 		server.close();
+	}
+});
+
+type GetIp = (
+	url: URL,
+	options: https.RequestOptions,
+	callback: (response: http.IncomingMessage) => void,
+) => http.ClientRequest;
+
+function stubIpResponse(answer: () => string) {
+	return vi
+		.mocked<GetIp>(https.get)
+		.mockImplementation((_url, _options, callback) => {
+			const response = Object.assign(Readable.from([Buffer.from(answer())]), {
+				statusCode: 200,
+			});
+			queueMicrotask(() =>
+				callback(response as unknown as http.IncomingMessage),
+			);
+			return new EventEmitter() as http.ClientRequest;
+		});
+}
+
+it.each([
+	[4, "2001:db8::1", "203.0.113.7"],
+	[6, "203.0.113.7", "2001:db8::1"],
+] as const)("ignores answers in the opposite family during IPv%s exit checks", async (family, wrong, right) => {
+	const answer = vi.fn<() => string>().mockReturnValue(wrong);
+	const get = stubIpResponse(answer);
+	try {
+		await expect(freshPublicIP(undefined, family)).rejects.toThrow(InvalidIP);
+		expect(get.mock.calls.length).toBeGreaterThan(1);
+		answer.mockReturnValueOnce(wrong).mockReturnValue(right);
+		await expect(freshPublicIP(undefined, family)).resolves.toBe(right);
+	} finally {
+		get.mockRestore();
+	}
+});
+
+it("reads public IPv6 again when the host's address changes", async () => {
+	const answer = vi
+		.fn<() => string>()
+		.mockReturnValueOnce("2001:db8::1")
+		.mockReturnValue("2001:db8::2");
+	const get = stubIpResponse(answer);
+	try {
+		await expect(publicIPv6()).resolves.toBe("2001:db8::1");
+		await expect(publicIPv6()).resolves.toBe("2001:db8::2");
+		expect(get).toHaveBeenCalledTimes(2);
+	} finally {
+		get.mockRestore();
 	}
 });
