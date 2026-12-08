@@ -175,18 +175,16 @@ describe("coherence", () => {
 		expect(misfit(INTEL_MAC, "win", 7, 1512, 982)).toBeNull();
 	});
 
-	it("makes depth and touch agree with the machine", () => {
+	it("makes touch agree with the machine", () => {
 		const config = {
 			...windows(),
-			"screen.colorDepth": 30,
-			"screen.pixelDepth": 24,
 			"navigator.maxTouchPoints": 10,
 		};
 		expect(coherence.apply(config, "mac").length).toBeGreaterThan(0);
-		expect(config["screen.pixelDepth"]).toBe(30);
 		expect(config["navigator.maxTouchPoints"]).toBe(0);
-		const left = rules(coherence.validate(config, "mac"));
-		expect(left.has("pixel-depth") || left.has("touch-points")).toBe(false);
+		expect(rules(coherence.validate(config, "mac")).has("touch-points")).toBe(
+			false,
+		);
 		// A Windows laptop can have a touchscreen.
 		const touch = { ...windows(), "navigator.maxTouchPoints": 10 };
 		expect(rules(coherence.validate(touch, "win")).has("touch-points")).toBe(
@@ -236,31 +234,6 @@ describe("coherence", () => {
 				"lin",
 			),
 		).toEqual([null, []]);
-	});
-
-	it("names the CPU whose arithmetic the browser reproduces", () => {
-		const intelIgpu =
-			"ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)";
-		const discrete = windows()["webGl:renderer"];
-		expect(
-			coherence.cpuIdentity(
-				"ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
-				8,
-				"mac",
-				"arm",
-				null,
-			),
-		).toBe("arm64");
-		expect(coherence.cpuIdentity(intelIgpu, 8, "win", "x86", null)).toBe(
-			"intel",
-		);
-		expect(coherence.cpuIdentity(discrete, 14, "win", "x86", null)).toBe(
-			"intel",
-		);
-		expect(coherence.cpuIdentity(discrete, 16, "win", "x86", "amd")).toBe(
-			"amd",
-		);
-		expect(coherence.cpuIdentity(discrete, 16, "win", "x86", null)).toBeNull();
 	});
 
 	it("names a CPU the machine cannot have", () => {

@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/cpu.h"
 #include "base/environment.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
@@ -17,7 +16,6 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock.h"
-#include "build/build_config.h"
 
 namespace base {
 
@@ -205,26 +203,6 @@ std::optional<bool> CamouwolfConfig::GetBool(std::string_view key) const {
 
 bool CamouwolfConfig::CheckBool(std::string_view key) const {
   return dict_.FindBool(key).value_or(false);
-}
-
-CamouwolfConfig::Cpu CamouwolfConfig::EmulatedCpu() const {
-  const std::optional<std::string> claim = GetString("cpu:identity");
-  if (!claim) {
-    return Cpu::kHost;
-  }
-  // The launcher writes only these; anything else is a config no real machine
-  // has, and running it as the host would hide that.
-  CHECK(*claim == "intel" || *claim == "amd" || *claim == "arm64") << "cpu:identity " << *claim;
-#if defined(ARCH_CPU_X86_FAMILY)
-  const Cpu claimed = *claim == "intel" ? Cpu::kIntel : *claim == "amd" ? Cpu::kAmd : Cpu::kArm64;
-  static const Cpu host = [] {
-    const std::string vendor = base::CPU().vendor_name();
-    return vendor == "GenuineIntel" ? Cpu::kIntel : vendor == "AuthenticAMD" ? Cpu::kAmd : Cpu::kHost;
-  }();
-  return claimed == host ? Cpu::kHost : claimed;
-#else
-  return Cpu::kHost;
-#endif
 }
 
 std::vector<std::string> CamouwolfConfig::GetStringList(

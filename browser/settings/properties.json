@@ -92,10 +92,6 @@
     "type": "uint"
   },
   {
-    "property": "screen.pixelDepth",
-    "type": "uint"
-  },
-  {
     "property": "screen.isExtended",
     "type": "bool"
   },
@@ -165,10 +161,6 @@
   },
   {
     "property": "canvas:farblingToken",
-    "type": "str"
-  },
-  {
-    "property": "cpu:identity",
     "type": "str"
   },
   {

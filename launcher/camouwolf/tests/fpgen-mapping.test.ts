@@ -304,7 +304,7 @@ describe("fromFpgen", () => {
 		);
 	});
 
-	it("maps touch points and pixel depth", () => {
+	it("maps touch points, and pixel depth as the colour depth the browser reports", () => {
 		const config = fromFpgen(
 			{
 				...WINDOWS_FINGERPRINT,
@@ -314,7 +314,7 @@ describe("fromFpgen", () => {
 			152,
 		);
 		expect(config["navigator.maxTouchPoints"]).toBe(0);
-		expect(config["screen.pixelDepth"]).toBe(24);
+		expect(config).not.toHaveProperty("screen.pixelDepth");
 		utils.validateConfig(config);
 	});
 });

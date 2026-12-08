@@ -17,6 +17,7 @@ components/embedder_support/user_agent_utils.cc
 # --- display / locale --------------------------------------------------------
 third_party/blink/renderer/core/frame/screen.cc
 third_party/blink/renderer/core/css/media_values.cc
+ui/display/display_util.cc
 third_party/blink/renderer/core/timezone/timezone_controller.cc
 base/i18n/icu_util.cc
 
@@ -77,10 +78,6 @@ third_party/blink/renderer/core/css/css_font_selector_base.cc
 third_party/blink/renderer/core/css/css_font_selector.cc
 third_party/blink/renderer/core/css/offscreen_font_selector.cc
 
-# --- the platform UI font (system-ui + the CSS2 keywords) --------------------
-third_party/blink/renderer/platform/fonts/font_cache.cc
-third_party/blink/renderer/core/layout/layout_theme_font_provider_default.cc
-
 # --- the product name --------------------------------------------------------
 chrome/app/theme/chromium/BRANDING
 chrome/app/chromium_strings.grd
@@ -94,6 +91,9 @@ ui/display/display.cc
 
 # --- ICU default locale (Intl, toLocaleString) -------------------------------
 base/i18n/icubridge/default_icu_locale.cc
+
+# --- the UI language on macOS (--lang) ---------------------------------------
+ui/base/l10n/l10n_util_mac.mm
 
 # --- IPv4-only network -------------------------------------------------------
 net/base/ip_address.h
@@ -160,9 +160,6 @@ third_party/blink/renderer/platform/peerconnection/video_codec_factory.cc
 # --- battery status ---------------------------------------------------------
 third_party/blink/renderer/modules/battery/battery_dispatcher.cc
 
-# --- speech synthesis engine -----------------------------------------------
-content/browser/speech/tts_linux.cc
-
 # --- protocol input (wheel ticks, drag buttons) ------------------------------
 content/browser/devtools/protocol/input_handler.cc
 
@@ -192,32 +189,3 @@ chrome/browser/net/profile_network_context_service.cc
 
 # --- show cursor --------------------------------------------------------------
 third_party/blink/renderer/core/exported/web_dev_tools_agent_impl.cc
-
-# --- CPU arithmetic: Opus ---
-content/common/BUILD.gn
-content/common/DEPS
-third_party/opus/BUILD.gn
-third_party/opus/src/celt/cpu_support.h
-third_party/opus/src/celt/x86/pitch_sse.h
-third_party/opus/src/celt/x86/vq_sse.h
-third_party/opus/src/celt/x86/vq_sse2.c
-third_party/opus/src/celt/x86/x86_celt_map.c
-third_party/opus/src/celt/x86/x86cpu.c
-third_party/opus/src/silk/x86/x86_silk_map.c
-third_party/opus/src/src/opus_multistream_encoder.c
-
-# --- CPU arithmetic: Skia -----------------------------------------------------
-skia/BUILD.gn
-content/common/skia_utils.cc
-third_party/skia/src/core/SkBitmapProcState_opts.cpp
-third_party/skia/src/core/SkBlitMask_opts.cpp
-third_party/skia/src/core/SkBlitRow_D32.cpp
-third_party/skia/src/core/SkBlitRow_opts.cpp
-third_party/skia/src/core/SkConvertPixels.cpp
-third_party/skia/src/core/SkOpts.cpp
-third_party/skia/src/core/SkSwizzler_opts.cpp
-third_party/skia/src/opts/SkBitmapProcState_opts.h
-third_party/skia/src/opts/SkBlitMask_opts.h
-third_party/skia/src/opts/SkBlitRow_opts.h
-third_party/skia/src/opts/SkRasterPipeline_opts.h
-third_party/skia/src/opts/SkSwizzler_opts.inc

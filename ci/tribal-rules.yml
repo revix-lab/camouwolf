@@ -136,22 +136,6 @@ rules:
       paths: [browser/patches/0019-platform-web-features.patch]
       pattern: 'bluetooth::mojom::CentralState::ABSENT'
 
-  - id: cpu-identity-draws-avx2
-    decision: >-
-      A launch whose identity names a CPU (cpu:identity) never takes Skia's
-      AVX-512 tier; Skia runs the AVX2 tier with that vendor's estimates, or
-      its AArch64 code for arm64 (0048). Without the key the host's tiers run.
-    why: >-
-      Chromium 158 Skia uses AVX-512's RCP14/RSQRT14 on AMD and on Intel with
-      VBMI2, so the same claim drawn on a Zen 4 and on an older host would
-      read two ways, and the tables recorded for an AVX2 machine would not
-      apply. Every vendor's AVX2 machines are real and common; the AVX-512 tier
-      runs only on some generations (AMD Zen 4 and later, Intel with VBMI2),
-      which nothing in the identity names.
-    required:
-      paths: [browser/patches/0048-cpu-arithmetic.patch]
-      pattern: 'SkCpu::Supports\(SkX64::ML4\) && !sk_cpu_pinned\(\)'
-
   - id: no-readback-noise
     decision: >-
       Audio, WebGL readPixels and text metrics are what Chromium computes, and

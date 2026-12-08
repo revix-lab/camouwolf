@@ -20,6 +20,9 @@
 # the ICU default locale behind Intl and toLocaleString(). Numbered by when it
 # was written; it is independent of the rest and applies anywhere after 0001.
 0026-icu-default-locale.patch
+# 0049 makes --lang the UI language on macOS, as it is elsewhere; the UI
+# locale is what 0026's ICU default and Chrome's page-visible strings follow.
+0049-mac-ui-language.patch
 0006-timezone-spoofing.patch
 
 # --- graphics ----------------------------------------------------------------
@@ -33,9 +36,6 @@
 
 # --- devices -----------------------------------------------------------------
 0012-speech-voices-spoofing.patch
-# 0032 speaks 0012's voices: speak() starts, reports the claimed OS's
-# boundary events and ends at a real engine's pace, silently.
-0032-speech-synthesis-engine.patch
 0013-media-device-spoofing.patch
 0014-keyboard-layout-spoofing.patch
 0015-network-information.patch
@@ -61,12 +61,6 @@
 # config.fonts. Until this patch nothing read it, so every identity on a given
 # target OS reported the same bundled list — a fleet-wide clone marker.
 0021-font-list-spoofing.patch
-
-# --- the platform UI font -----------------------------------------------------
-# `system-ui` and the six CSS2 system-font keywords answer the same question
-# through two APIs, so they must agree — which is why they are one patch and not
-# the two Camoufox carries.
-0022-system-ui-font.patch
 
 # --- the product name --------------------------------------------------------
 # The application calls itself Camouwolf in its own UI: window titles, the
@@ -145,13 +139,6 @@
 # identity on another OS, or claiming a GPU this host lacks. canvas:farblingToken
 # turns it on; without it every readback is what Chromium computes.
 0047-canvas-farbling.patch
-
-# --- Another CPU's arithmetic: Skia and Opus ---------------------------------
-# cpu:identity names the identity's CPU. Skia draws and Opus codes as that CPU
-# does: another x86 vendor's RCPPS/RSQRTPS from recorded tables, their AArch64
-# code for arm64, and never Skia's AVX-512 tier, so the output follows the claim
-# and not the host.
-0048-cpu-arithmetic.patch
 
 # --- protocol wheel ticks -----------------------------------------------------
 # A protocol wheel event is one tick whatever its delta; count ticks in the

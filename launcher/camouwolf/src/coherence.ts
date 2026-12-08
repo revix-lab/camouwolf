@@ -302,30 +302,6 @@ export function cpuMisfit(
 }
 
 /**
- * The CPU whose arithmetic the browser reproduces (`cpu:identity`): "arm64",
- * "intel" or "amd", or null where any x86 maker fits and the host's serves.
- */
-export function cpuIdentity(
-	gpuRenderer: unknown,
-	cores: unknown,
-	targetOs: string,
-	arch: unknown,
-	maker: string | null,
-): string | null {
-	if (arch === "arm") return "arm64";
-	if (arch !== "x86") return null;
-	const [, makers] = gpuCpu(gpuRenderer, targetOs);
-	if (maker === null && makers.length === 1) maker = makers[0];
-	if (
-		maker === null &&
-		Number.isInteger(cores) &&
-		INTEL_ONLY_CORE_COUNTS.has(Number(cores))
-	)
-		maker = "intel";
-	return maker;
-}
-
-/**
  * Why no Mac with this GPU has these cores and this screen, or null.
  *
  * It checks drawn records, which are rejected, as well as finished identities.
@@ -410,19 +386,6 @@ function checkColorDepth(config: Config, _targetOs: string): string | null {
 
 function repairColorDepth(config: Config, _targetOs: string): void {
 	config["screen.colorDepth"] = 24;
-}
-
-function checkPixelDepth(config: Config, _targetOs: string): string | null {
-	const pixel = config["screen.pixelDepth"];
-	const color = config["screen.colorDepth"];
-	if (!isNone(pixel) && !isNone(color) && Number(pixel) !== Number(color)) {
-		return `screen.pixelDepth ${String(pixel)} differs from colorDepth ${String(color)}; Chrome reports one number for both`;
-	}
-	return null;
-}
-
-function repairPixelDepth(config: Config, _targetOs: string): void {
-	config["screen.pixelDepth"] = config["screen.colorDepth"];
 }
 
 function checkTouchPoints(config: Config, targetOs: string): string | null {
@@ -588,7 +551,6 @@ export const RULES: readonly Rule[] = [
 	},
 	{ name: "mac-hardware", check: checkMacHardware, repair: null },
 	{ name: "color-depth", check: checkColorDepth, repair: repairColorDepth },
-	{ name: "pixel-depth", check: checkPixelDepth, repair: repairPixelDepth },
 	{ name: "touch-points", check: checkTouchPoints, repair: repairTouchPoints },
 	{
 		name: "device-memory",
