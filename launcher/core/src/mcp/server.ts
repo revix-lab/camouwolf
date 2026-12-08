@@ -19,6 +19,8 @@ import type {
 	Browser,
 	BrowserContext,
 	BrowserType,
+	Frame,
+	Locator,
 	Page,
 } from "playwright-core";
 import { z } from "zod";
@@ -86,6 +88,7 @@ const PROFILE_SKIP = new Set([
 	"Cache",
 	"Code Cache",
 	"GPUCache",
+	"Crashpad",
 ]);
 
 /**
@@ -102,11 +105,16 @@ function copyProfile(source: string): string {
 	}
 	// mkdtemp makes the directory 0700: the copy holds the person's cookies.
 	const copy = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-profile-"));
-	fs.cpSync(source, copy, {
-		recursive: true,
-		filter: (from) => !PROFILE_SKIP.has(path.basename(from)),
-	});
-	return copy;
+	try {
+		fs.cpSync(source, copy, {
+			recursive: true,
+			filter: (from) => !PROFILE_SKIP.has(path.basename(from)),
+		});
+		return copy;
+	} catch (error) {
+		fs.rmSync(copy, { recursive: true, force: true });
+		throw error;
+	}
 }
 
 /**
@@ -148,8 +156,6 @@ interface Session {
 	pages: Page[];
 	page: Page;
 	visible: boolean;
-	/** A main-frame URL outside the allowed domains, not yet reported. */
-	blocked?: string;
 }
 
 /**
@@ -160,9 +166,9 @@ interface Session {
 async function treeOf(
 	page: Page,
 	secrets: Secrets,
-	{ ref, depth }: { ref?: string | undefined; depth?: number | undefined } = {},
+	root: Page | Locator,
+	depth?: number,
 ): Promise<string> {
-	const root = ref ? page.locator(`aria-ref=${ref}`) : page;
 	let tree = await root.ariaSnapshot({
 		mode: "ai",
 		...(depth === undefined ? {} : { depth }),
@@ -171,7 +177,7 @@ async function treeOf(
 		for (const field of await frame.locator("input[type=password]").all()) {
 			const value = await field.inputValue().catch(() => "");
 			// A configured secret keeps its name, from the redaction of every result.
-			if (value && !secrets.contains(value)) {
+			if (value && !secrets.matchesValue(value)) {
 				tree = redactValue(tree, value, "<hidden password>");
 			}
 		}
@@ -186,7 +192,7 @@ export interface ServerOptions {
 	 */
 	profile?: string;
 	secrets?: Secrets;
-	/** URL patterns, as for secrets, that pages may load; empty allows any. */
+	/** URL patterns for pages the tools can use. Subresource requests are unrestricted. */
 	allowedDomains?: string[];
 	/**
 	 * The one directory upload_file may attach files from; without one there
@@ -217,6 +223,20 @@ export function createServer(
 		!allowed.length ||
 		url === "about:blank" ||
 		allowed.some((pattern) => pattern.matches(url));
+	const frameInScope = (frame: Frame): boolean => {
+		const url = frame.url();
+		const parent = frame.parentFrame();
+		if (parent && !/^https?:/i.test(url)) return frameInScope(parent);
+		return isAllowed(url);
+	};
+	const crossedScope = () =>
+		new Error(
+			"A frame navigated outside the allowed domains during this tool call.",
+		);
+	const scope = new WeakMap<
+		Page,
+		{ blocked?: string; disallowedCommits: number }
+	>();
 
 	// Every result passes through redaction, so a secret the page shows back
 	// (a field's value in the snapshot, an echo in an error) reaches the model
@@ -240,7 +260,17 @@ export function createServer(
 		};
 	};
 
-	/** Tracks a tab and keeps its main frame inside the allowed domains. */
+	const outside = (url: string) =>
+		new Error(
+			`${url} is outside the allowed domains: ${allowedDomains.join(", ")}.`,
+		);
+
+	const assertAllowedPage = (page: Page) => {
+		const frame = page.frames().find((frame) => !frameInScope(frame));
+		if (frame) throw outside(frame.url());
+	};
+
+	/** The tool boundary applies to committed documents, including subframes. */
 	function watch(session: Session, page: Page): void {
 		session.pages.push(page);
 		page.on("close", () => {
@@ -249,16 +279,30 @@ export function createServer(
 				session.page = session.pages[session.pages.length - 1];
 			}
 		});
-		page.on("framenavigated", (frame) => {
-			if (frame !== page.mainFrame() || isAllowed(frame.url())) return;
-			session.blocked = frame.url();
-			page.goto("about:blank").catch(() => {});
-		});
+		const state: { blocked?: string; disallowedCommits: number } = {
+			disallowedCommits: 0,
+		};
+		scope.set(page, state);
+		if (!allowed.length) return;
+		const checkFrame = (frame: Frame) => {
+			const url = frame.url();
+			if (frameInScope(frame)) {
+				if (frame === page.mainFrame() && url !== "about:blank")
+					delete state.blocked;
+				return;
+			}
+			state.disallowedCommits++;
+			if (frame === page.mainFrame()) state.blocked = url;
+			void frame.goto("about:blank").catch(() => {});
+		};
+		page.on("framenavigated", checkFrame);
+		for (const frame of page.frames()) checkFrame(frame);
 	}
 
 	/** A tool on an open session: an unknown id and any failure are refusals. */
 	function onSession<A extends { session_id: string }>(
 		work: (session: Session, args: A) => Promise<ToolResult>,
+		scoped = true,
 	): (args: A) => Promise<ToolResult> {
 		return async (args) => {
 			const session = sessions.get(args.session_id);
@@ -269,39 +313,54 @@ export function createServer(
 					),
 				);
 			}
+			const page = session.page;
 			try {
-				// Before and after, since a click's navigation can commit after the
-				// click returns: no tool reads or acts on a page outside the domains.
-				await keepInside(session);
+				if (!scoped || !allowed.length) return await work(session, args);
+				await keepInside(page);
+				const before = scope.get(page)?.disallowedCommits;
 				const result = await work(session, args);
-				await keepInside(session);
+				await keepInside(page);
+				if (scope.get(page)?.disallowedCommits !== before) throw crossedScope();
 				return result;
 			} catch (error) {
-				// A navigation off the domains that commits during the work detaches
-				// the frames it was reading; that, not the detach, is what failed.
-				try {
-					await keepInside(session);
-				} catch (outside) {
-					return refuse(outside);
+				if (scoped && allowed.length) {
+					try {
+						await keepInside(page);
+					} catch (blocked) {
+						return refuse(blocked);
+					}
 				}
 				return refuse(error);
 			}
 		};
 	}
 
-	async function keepInside(session: Session): Promise<void> {
-		const url = session.page.url();
-		const blocked = session.blocked ?? (isAllowed(url) ? undefined : url);
-		if (!blocked) return;
-		session.blocked = undefined;
-		if (!isAllowed(url)) await session.page.goto("about:blank");
-		throw new Error(
-			`The page went to ${blocked}, outside the allowed domains, and was sent back to about:blank.`,
-		);
+	async function keepInside(page: Page): Promise<void> {
+		const state = scope.get(page);
+		const url = page.url();
+		const blocked = state?.blocked ?? (isAllowed(url) ? undefined : url);
+		if (blocked !== undefined) {
+			if (state) delete state.blocked;
+			if (!isAllowed(url)) await page.goto("about:blank");
+			throw outside(blocked);
+		}
+		assertAllowedPage(page);
 	}
 
-	const locate = (session: Session, ref: string) =>
-		session.page.locator(`aria-ref=${ref}`);
+	const locate = async (session: Session, ref: string) => {
+		const target = session.page.locator(`aria-ref=${ref}`);
+		if (allowed.length) {
+			const handle = await target.elementHandle();
+			try {
+				const frame = await handle.ownerFrame();
+				if (!frame) throw new Error(`${ref} is no longer in the page.`);
+				if (!frameInScope(frame)) throw outside(frame.url());
+			} finally {
+				await handle.dispose();
+			}
+		}
+		return target;
+	};
 	const sessionId = z.string().describe("From session_open.");
 	const ref = z
 		.string()
@@ -322,7 +381,8 @@ export function createServer(
 					? " No secrets are configured."
 					: ` Secrets, by the URLs they may be typed on: ${JSON.stringify(secrets.names())}.`) +
 				(allowed.length
-					? ` Pages may load only: ${allowedDomains.join(", ")}.`
+					? ` Tools open, read and act only on pages matching: ${allowedDomains.join(", ")}. ` +
+						"This is not a network firewall. Allowed pages can load resources from elsewhere."
 					: "") +
 				(uploads
 					? ` upload_file attaches files from ${uploads}, by name.`
@@ -368,6 +428,7 @@ export function createServer(
 				passthrough = false,
 			} = args;
 			let copy: string | undefined;
+			let launched: Browser | BrowserContext | undefined;
 			let closing = false;
 			/**
 			 * Never throws: it runs from the browser's own events, where a throw
@@ -407,7 +468,7 @@ export function createServer(
 					if (!profile) throw new Error("No profile is configured.");
 					copy = copyProfile(profile);
 				}
-				const launched = await launcher.NewBrowser(browserType, {
+				launched = await launcher.NewBrowser(browserType, {
 					headless: !visible,
 					humanize,
 					...(identityOs === undefined ? {} : { os: identityOs }),
@@ -450,6 +511,13 @@ export function createServer(
 				else (browser as Browser).on("disconnected", ended);
 				return answer({ session_id: session.id });
 			} catch (error) {
+				await launched
+					?.close()
+					.catch((closeError: Error) =>
+						console.error(
+							`camoucore-mcp: could not close a failed session: ${closeError.message}`,
+						),
+					);
 				await removeCopy();
 				return refuse(error);
 			}
@@ -474,11 +542,7 @@ export function createServer(
 			annotations: { title: "Navigate", openWorldHint: true },
 		},
 		onSession(async (session, { url }: { session_id: string; url: string }) => {
-			if (!isAllowed(url)) {
-				throw new Error(
-					`${url} is outside the allowed domains: ${allowedDomains.join(", ")}.`,
-				);
-			}
+			if (!isAllowed(url)) throw outside(url);
 			const response = await session.page.goto(url);
 			return answer({
 				url: session.page.url(),
@@ -525,8 +589,9 @@ export function createServer(
 			) => {
 				const url = session.page.url();
 				// Searched once redacted, so `find` cannot test for a secret's value.
+				const root = args.ref ? await locate(session, args.ref) : session.page;
 				let snapshot = secrets.redact(
-					await treeOf(session.page, secrets, args),
+					await treeOf(session.page, secrets, root, args.depth),
 				);
 				if (args.find !== undefined) {
 					snapshot =
@@ -553,7 +618,7 @@ export function createServer(
 			annotations: { title: "Click", openWorldHint: true },
 		},
 		onSession(async (session, args: { session_id: string; ref: string }) => {
-			await locate(session, args.ref).click();
+			await (await locate(session, args.ref)).click();
 			return answer({ clicked: args.ref, url: session.page.url() });
 		}),
 	);
@@ -587,7 +652,7 @@ export function createServer(
 						"type sends its text as written. type_secret types a secret by name.",
 					);
 				}
-				const target = locate(session, args.ref);
+				const target = await locate(session, args.ref);
 				await target.click();
 				await target.pressSequentially(args.text);
 				if (args.submit) await target.press("Enter");
@@ -623,13 +688,15 @@ export function createServer(
 						submit?: boolean | undefined;
 					},
 				) => {
-					const target = locate(session, args.ref);
+					const target = await locate(session, args.ref);
 					// The frame the keys go to, which for a field in an iframe is
 					// not the page's URL.
 					const handle = await target.elementHandle();
 					const frame = await handle.ownerFrame();
 					await handle.dispose();
 					if (!frame) throw new Error(`${args.ref} is no longer in the page.`);
+					if (allowed.length && !frameInScope(frame))
+						throw outside(frame.url());
 					const value = secrets.valueFor(args.name, frame.url());
 					await target.click();
 					await target.pressSequentially(value);
@@ -658,7 +725,7 @@ export function createServer(
 				session,
 				args: { session_id: string; ref: string; options: string[] },
 			) => {
-				const selected = await locate(session, args.ref).selectOption(
+				const selected = await (await locate(session, args.ref)).selectOption(
 					args.options,
 				);
 				return answer({ selected });
@@ -710,12 +777,23 @@ export function createServer(
 		onSession(async (session) =>
 			answer({
 				tabs: await Promise.all(
-					session.pages.map(async (page, index) => ({
-						index,
-						url: page.url(),
-						title: await page.title(),
-						current: page === session.page,
-					})),
+					session.pages.map(async (page, index) => {
+						const state = scope.get(page);
+						const commits = state?.disallowedCommits;
+						const url = page.url();
+						const title =
+							!state?.blocked && isAllowed(url) ? await page.title() : "";
+						const hidden =
+							state?.blocked !== undefined ||
+							state?.disallowedCommits !== commits ||
+							!isAllowed(page.url());
+						return {
+							index,
+							url: hidden ? "about:blank" : url,
+							title: hidden ? "" : title,
+							current: page === session.page,
+						};
+					}),
 				),
 			}),
 		),
@@ -749,10 +827,28 @@ export function createServer(
 						`There is no tab ${args.index}; the session has ${session.pages.length}.`,
 					);
 				}
-				if (args.close && target !== session.page) await session.page.close();
+				const state = scope.get(target);
+				const commits = state?.disallowedCommits;
+				const checkTarget = () => {
+					if (!allowed.length) return;
+					if (state?.blocked !== undefined) throw outside(state.blocked);
+					assertAllowedPage(target);
+					if (state?.disallowedCommits !== commits) throw crossedScope();
+				};
+				checkTarget();
+				const url = target.url();
+				const title = await target.title();
+				checkTarget();
+				if (args.close && target !== session.page) {
+					await session.page.close();
+					checkTarget();
+				}
+				if (session.visible) {
+					await target.bringToFront();
+					checkTarget();
+				}
 				session.page = target;
-				if (session.visible) await target.bringToFront();
-				return answer({ url: target.url(), title: await target.title() });
+				return answer({ url, title });
 			},
 		),
 	);
@@ -776,7 +872,7 @@ export function createServer(
 				session,
 				args: { session_id: string; ref: string; delta_y?: number | undefined },
 			) => {
-				const target = locate(session, args.ref);
+				const target = await locate(session, args.ref);
 				await target.scrollIntoViewIfNeeded();
 				if (args.delta_y !== undefined) {
 					await target.hover();
@@ -796,7 +892,7 @@ export function createServer(
 			annotations: { title: "Hover", openWorldHint: true },
 		},
 		onSession(async (session, args: { session_id: string; ref: string }) => {
-			await locate(session, args.ref).hover();
+			await (await locate(session, args.ref)).hover();
 			return answer({ hovered: args.ref });
 		}),
 	);
@@ -860,7 +956,7 @@ export function createServer(
 					args: { session_id: string; ref: string; files: string[] },
 				) => {
 					const paths = args.files.map((name) => uploadable(uploads, name));
-					const target = locate(session, args.ref);
+					const target = await locate(session, args.ref);
 					const isInput = await target.evaluate(
 						(element) =>
 							element instanceof HTMLInputElement && element.type === "file",
@@ -922,7 +1018,7 @@ export function createServer(
 			sessions.delete(session.id);
 			await session.close();
 			return answer({ closed: true });
-		}),
+		}, false),
 	);
 
 	return {

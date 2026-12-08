@@ -4,7 +4,7 @@
  * TypeScript twin of python/core/src/settings.py. The packaged
  * `<name>.defaults.json` documents each option as
  * `{"default": ..., "about": "...", "examples": [...]}`; a user's file of the
- * same shape, or the short form `{"telemetry": false}`, overrides it. A value
+ * same shape, or the short form `{"block_webrtc": true}`, overrides it. A value
  * a caller passes to the launch wins over both.
  */
 import fs from "node:fs";

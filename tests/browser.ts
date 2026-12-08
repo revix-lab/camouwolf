@@ -59,7 +59,6 @@ export class BrowserRun {
 			executable_path: executable,
 			os: "macos",
 			headless,
-			telemetry: false,
 			exclude_addons: ["UBO"],
 			env: {
 				...process.env,
@@ -87,7 +86,6 @@ export class BrowserRun {
 		);
 		const browser = await Camouwolf({
 			from_options: options,
-			telemetry: false,
 		});
 		this.running.add(browser);
 		return {

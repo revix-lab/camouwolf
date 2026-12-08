@@ -21,13 +21,6 @@
       true
     ]
   },
-  "telemetry": {
-    "default": false,
-    "about": "Anonymous proxy telemetry. What is collected: per anti-bot provider (Cloudflare, Cloudflare Turnstile, DataDome, Akamai, PerimeterX, Kasada, Imperva, AWS WAF, hCaptcha, reCAPTCHA, Arkose Labs, Queue-it, Shape (F5), ThreatMetrix, Google BotGuard), how many encounters ended in success, challenge, block or unknown; and the launch's launcher name, launcher version, browser version, whether it is cross-OS (an identity OS other than this machine's), whether it is passthrough, and the proxy provider's domain only ('none' without a proxy). What is never collected: URLs, sites, page content, cookies, IP addresses, the proxy's username, password, host or port, or any identifier of you or this machine. What it is used for: publishing the success rates of proxy providers against no proxy, by release and cross-OS or not, on the Camoufox website. How to turn it off: set this to false, set CAMOUWOLF_TELEMETRY=0, or set DO_NOT_TRACK=1.",
-    "examples": [
-      false
-    ]
-  },
   "geoip": {
     "default": false,
     "about": "Place the identity where its IP address is: timezone, locale, geolocation and WebRTC address from the public IP (through the proxy when there is one). Needs the geoip extra. The launch call also takes an IP address string.",
@@ -55,13 +48,9 @@
   },
   "os": {
     "default": null,
-    "about": "Operating system of the identity: \"windows\", \"macos\", \"linux\", or a list to choose from. null is what this host can pass for (its own OS, and Windows on a Linux host).",
+    "about": "The identity is macOS on this Apple Silicon launcher. Leave it unset or pass macos explicitly.",
     "examples": [
-      "windows",
-      [
-        "windows",
-        "linux"
-      ]
+      "macos"
     ]
   },
   "proxy": {

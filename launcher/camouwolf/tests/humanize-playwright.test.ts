@@ -747,14 +747,28 @@ describe("the setting", () => {
 
 	it("NewBrowser attaches the parts to what it launched", async () => {
 		const browser = fakeBrowser();
-		const launch = vi.fn(async () => browser);
+		let disconnected: (() => void) | undefined;
+		const launch = vi.fn(async () =>
+			Object.assign(browser, {
+				on: (_event: string, listener: () => void) => {
+					disconnected = listener;
+				},
+				async close() {
+					disconnected?.();
+				},
+			}),
+		);
 		const { seen, mouse } = recording();
 		const launched: any = await NewBrowser({ launch } as any, {
 			from_options: { headless: true },
 			humanize: { mouse, keyboard: raw(), scroll: raw() },
 		});
-		await (await launched.newPage()).mouse.move(1, 2);
-		expect(seen).toEqual([[1, 2]]);
+		try {
+			await (await launched.newPage()).mouse.move(1, 2);
+			expect(seen).toEqual([[1, 2]]);
+		} finally {
+			await launched.close();
+		}
 	});
 
 	it("NewBrowser checks the setting before it launches", async () => {
