@@ -14,6 +14,7 @@ import {
 import * as localBrowser from "../src/local-browser.js";
 import {
 	LOCK_FILE,
+	lockHeld,
 	SERVICE_FILE,
 	type Service,
 	TOKEN_HEADER,
@@ -320,14 +321,26 @@ it("sends manager events as data lines and unsubscribes on client disconnect", a
 		.toBe(baseline);
 });
 
-it("ends an open event stream during service shutdown", async () => {
+it("answers an HTTP stop promptly and ends the event stream on a separate connection", async () => {
 	const service = await fixture.launch();
 	const stream = await events(service);
 	try {
 		expect(await stream.frame()).toBe(": events");
-		const stopping = service.shutdown();
-		await expect(stream.frame()).resolves.toBeUndefined();
-		await expect(deadline(stopping, "service shutdown")).resolves.toBe(0);
+		const stopping = ask(service, "/api/service/stop", { method: "POST" });
+		const response = await deadline(
+			stopping,
+			"stop answer with an open event stream",
+			1000,
+		);
+		expect(response.status).toBe(200);
+		expect(JSON.parse(response.body)).toEqual({ ok: true });
+		await expect(
+			deadline(
+				Promise.all([stream.frame(), service.closed]),
+				"service shutdown",
+				1000,
+			),
+		).resolves.toEqual([undefined, 0]);
 		await expect
 			.poll(() => fixture.manager.listenerCount("environment"))
 			.toBe(0);
@@ -357,8 +370,25 @@ it("retries after acquiring the inode of an unlinked service lock", async () => 
 	await expect(fixture.start()).resolves.toBeNull();
 });
 
-it("answers after draining, then removes the service files and closes the port", async () => {
+it("completes HTTP-only shutdown after draining and releases the lock descriptor", async () => {
+	const lockFile = join(fixture.root, LOCK_FILE);
+	const actual = await vi.importActual<typeof fsSync>("node:fs");
+	let descriptor: number | undefined;
+	vi.spyOn(fsSync, "openSync").mockImplementation((path, flags, mode) => {
+		const fd = actual.openSync(path, flags, mode);
+		if (
+			path === lockFile &&
+			typeof flags === "number" &&
+			flags & actual.constants.O_RDWR
+		)
+			descriptor = fd;
+		return fd;
+	});
 	const service = await fixture.launch();
+	if (descriptor === undefined)
+		throw new Error("The service did not acquire a lock descriptor");
+	const lock = descriptor;
+	expect(lockHeld(lockFile)).toBe(true);
 	const drain = Promise.withResolvers<void>();
 	const entered = Promise.withResolvers<void>();
 	fixture.manager.stopAll.mockImplementationOnce(() => {
@@ -386,11 +416,15 @@ it("answers after draining, then removes the service files and closes the port",
 	expect(response.status).toBe(200);
 	expect(JSON.parse(response.body)).toEqual({ ok: true });
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(0);
+	expect(() => actual.fstatSync(lock)).toThrow(
+		expect.objectContaining({ code: "EBADF" }),
+	);
 	expect(fixture.manager.stopAll).toHaveBeenCalledTimes(1);
 	for (const file of [SERVICE_FILE, LOCK_FILE])
 		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
 			code: "ENOENT",
 		});
+	expect(lockHeld(lockFile)).toBe(false);
 	await expect(ask(service, "/api/health")).rejects.toMatchObject({
 		code: "ECONNREFUSED",
 	});
@@ -823,4 +857,54 @@ it("keeps at most the 16 newest session codes", async () => {
 	expect(JSON.parse(evicted.body).error.code).toBe("code");
 	expect(accepted.status).toBe(200);
 	expect(JSON.parse(accepted.body)).toEqual({ token: service.token });
+});
+
+it("bounds shutdown when HTTP stop is pipelined behind an event stream", async () => {
+	const service = await fixture.launch();
+	const socket = createConnection({ host: "127.0.0.1", port: service.port });
+	const opening = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	fixture.manager.stopAll.mockImplementationOnce(async () => {
+		entered.resolve();
+	});
+	let received = "";
+	socket.on("data", (chunk) => {
+		received += chunk.toString();
+		if (received.includes(": events\n\n")) opening.resolve();
+	});
+	socket.on("error", () => socket.destroy());
+	const disconnected = new Promise<void>((resolve) =>
+		socket.once("close", () => resolve()),
+	);
+	const request = (line: string, headers: string[] = []) =>
+		[
+			line,
+			`Host: 127.0.0.1:${service.port}`,
+			`${TOKEN_HEADER}: ${service.token}`,
+			...headers,
+			"",
+			"",
+		].join("\r\n");
+	try {
+		socket.write(request("GET /api/events HTTP/1.1"));
+		await deadline(opening.promise, "event stream opening");
+		expect(fixture.manager.listenerCount("environment")).toBe(1);
+		socket.write(
+			request("POST /api/service/stop HTTP/1.1", ["Content-Length: 0"]),
+		);
+		await deadline(entered.promise, "pipelined stop reaching the manager");
+		await expect(
+			deadline(service.closed, "pipelined shutdown", 3000),
+		).resolves.toBe(0);
+		await deadline(disconnected, "pipelined stream disconnection");
+		expect(fixture.manager.listenerCount("environment")).toBe(0);
+		expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(false);
+		for (const file of [SERVICE_FILE, LOCK_FILE])
+			await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
+				code: "ENOENT",
+			});
+	} finally {
+		socket.destroy();
+		await disconnected;
+	}
 });
