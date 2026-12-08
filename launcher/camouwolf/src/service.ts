@@ -207,7 +207,9 @@ export async function startService(
 				await manager.stopAll();
 			} catch (error) {
 				code = 1;
-				logger(`service: ${(error as Error).message}`);
+				logger(
+					`service: ${error instanceof EnvironmentError ? error.message : `stopping failed: ${errorClass(error)}`}`,
+				);
 			}
 			for (const stream of streams) stream.end();
 			server.closeAllConnections();
