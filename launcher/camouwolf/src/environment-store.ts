@@ -257,11 +257,11 @@ export class EnvironmentStore {
 }
 
 /**
- * The only writer of an environment's files: a new 0600 file beside the
- * target, synced, renamed over it, and the directory synced, so a crash leaves
- * the old file or the new one, never a part.
+ * The only writer of an environment's files and of the service's state: a new
+ * 0600 file beside the target, synced, renamed over it, and the directory
+ * synced, so a crash leaves the old file or the new one, never a part.
  */
-async function writeAtomic(file: string, text: string): Promise<void> {
+export async function writeAtomic(file: string, text: string): Promise<void> {
 	const dir = path.dirname(file);
 	const temp = path.join(dir, `.${path.basename(file)}.${randomUUID()}`);
 	const handle = await fs.open(temp, "wx", 0o600);

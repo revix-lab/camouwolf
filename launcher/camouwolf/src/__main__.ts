@@ -134,6 +134,68 @@ program
 		}
 	});
 
+/** `--root` and `--log`, so a store other than the default can be served. */
+function serviceCommand(parent: Command, name: string): Command {
+	return parent
+		.command(name)
+		.option("--root <dir>", "The environment store's directory")
+		.option("--log <file>", "The service's log file");
+}
+
+async function serviceModule() {
+	return import("./service-cli.js");
+}
+
+serviceCommand(program, "ui")
+	.description("Open the environment manager, starting its service if needed")
+	.action(async ({ root, log }) => {
+		const { openUi } = await serviceModule();
+		const port = await openUi({ root, logFile: log });
+		console.log(`Opened the environment manager on port ${port}.`);
+	});
+
+const service = program
+	.command("service")
+	.description("The background service that runs saved environments");
+
+serviceCommand(service, "start")
+	.description("Start the service in the background")
+	.action(async ({ root, log }) => {
+		const { ensureService } = await serviceModule();
+		const { port } = await ensureService({ root, logFile: log });
+		console.log(`The service is running on port ${port}.`);
+	});
+
+serviceCommand(service, "stop")
+	.description("Stop every environment, then the service")
+	.action(async ({ root }) => {
+		const { stopService } = await serviceModule();
+		console.log(
+			(await stopService({ root }))
+				? "The service has stopped."
+				: "The service is not running.",
+		);
+	});
+
+serviceCommand(service, "status")
+	.description("Whether the service runs, its port and running environments")
+	.action(async ({ root }) => {
+		const { serviceStatus } = await serviceModule();
+		const status = await serviceStatus(root);
+		console.log(
+			status.running
+				? `Running on port ${status.port} (pid ${status.pid}), ${status.environments} environment(s) running.`
+				: "The service is not running.",
+		);
+	});
+
+serviceCommand(service, "run")
+	.description("Run the service in this process")
+	.action(async ({ root, log }) => {
+		const { DEFAULT_LOG, runService } = await serviceModule();
+		process.exit(await runService({ root, logFile: log ?? DEFAULT_LOG }));
+	});
+
 program.command("mcp").description("Serve browser tools over MCP stdio");
 
 try {

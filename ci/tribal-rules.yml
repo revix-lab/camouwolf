@@ -301,15 +301,39 @@ rules:
 
   - id: environment-files-are-written-atomically
     decision: >-
-      An environment's file is written only through the store's writeAtomic:
-      a new 0600 file, synced, renamed over the old one, the directory synced.
+      An environment's file, and the service's service.json, are written only
+      through the store's writeAtomic: a new 0600 file, synced, renamed over
+      the old one, the directory synced.
     why: >-
-      The file holds the proxy password and the identity. Written in place, a
-      crash leaves it cut short, and a file made wider and then narrowed is
-      readable in between.
+      The files hold the proxy password, the identity and the service's
+      token. Written in place, a crash leaves one cut short, and a file made
+      wider and then narrowed is readable in between.
     forbidden:
-      paths: ["launcher/camouwolf/src/environment-*.ts"]
+      paths: ["launcher/camouwolf/src/environment-*.ts", "launcher/camouwolf/src/service.ts"]
       pattern: '(?<!handle\.)\b(?:writeFile|appendFile|createWriteStream|copyFile|truncate|chmod)\w*\s*\(|\bopen\([^)]*,\s*["''](?:w|a|r\+|w\+|a\+)["'']'
+
+  - id: the-service-sends-no-cors-headers
+    decision: >-
+      The service never sends an Access-Control header, to a preflight or to
+      anything else.
+    why: >-
+      Its API answers only a request carrying the token in a custom header.
+      Without CORS headers a browser refuses to send that header from another
+      origin, so no web page can call the API.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      pattern: '(?i)access-control-'
+
+  - id: the-service-token-is-compared-in-constant-time
+    decision: >-
+      A request's token is compared only in the service's tokenMatches: the
+      lengths, then timingSafeEqual.
+    why: >-
+      A comparison that stops at the first differing byte lets a page that can
+      time requests to 127.0.0.1 recover the token byte by byte.
+    forbidden:
+      paths: ["launcher/camouwolf/src/service*.ts"]
+      pattern: '(?i)\btoken\w*\s*[!=]==?|[!=]==?\s*[\w.]*\btoken\b|\bBuffer\.compare\(|\.equals\(|\btimingSafeEqual\([\s\S]*\btimingSafeEqual\('
 
   - id: identity-is-a-launch-entry-option
     decision: >-

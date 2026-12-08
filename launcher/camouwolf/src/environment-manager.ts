@@ -696,7 +696,7 @@ const ERROR_CLASSES = new Set([
 	"UnsupportedOSSpoof",
 ]);
 
-function errorClass(error: unknown): string {
+export function errorClass(error: unknown): string {
 	const name = (error as Error)?.name;
 	return typeof name === "string" && ERROR_CLASSES.has(name) ? name : "Error";
 }
