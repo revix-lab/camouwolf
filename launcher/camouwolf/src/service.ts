@@ -410,11 +410,10 @@ export async function startService(
 			method: "POST",
 			path: /^\/api\/service\/stop$/,
 			run: async ({ response }) => {
-				const outcome = await drain();
-				// Answered with the outcome, then shut down; "close" also comes
-				// when the client has gone before the answer.
+				// Subscribed before the drain: a client gone during it still shuts
+				// the service down, and one still there gets the outcome first.
 				response.once("close", () => void shutdown());
-				return ok(outcome);
+				return ok(await drain());
 			},
 		},
 	];
