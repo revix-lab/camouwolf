@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { userConfigDir } from "../../core/src/host.js";
-import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
+import { type ProxyConfig, parseProxy } from "../../core/src/ip.js";
 import { PRODUCT } from "./product.js";
 import type { SavedIdentity } from "./utils.js";
 import { isPlainObject } from "./values.js";
