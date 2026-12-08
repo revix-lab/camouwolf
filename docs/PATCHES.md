@@ -1042,8 +1042,8 @@ launch answers that proxy with the launch's account. The launcher's
 when they repeat the launch's, and throws `ValueError` for any others: other
 credentials at the same endpoint would be answered with the launch's account,
 and credentials at another endpoint would go to Playwright. Only raw
-Playwright objects the launcher never wraps can still hand credentials to
-Playwright. Playwright's own Node-side requests (`page.request`,
+Playwright objects the launcher never wraps, such as the browser a
+`launchServer` client connects to, can still hand credentials to Playwright. Playwright's own Node-side requests (`page.request`,
 `context.request`, `route.fetch`, the relay `clientCertificates` installs) use
 the proxy without credentials and get its 407; that is the price of keeping
 the credentials out of Playwright. A caller who needs them passes the proxy
