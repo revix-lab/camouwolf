@@ -171,6 +171,9 @@ net/socket/socks5_client_socket.h
 net/socket/socks5_client_socket.cc
 net/socket/socks_connect_job.cc
 
+# --- HTTP(S) proxy authentication ---------------------------------------------
+net/http/http_auth_controller.cc
+
 # --- closed shadow roots for automation ---------------------------------------
 third_party/blink/renderer/core/dom/element.idl
 third_party/blink/renderer/core/dom/element.h

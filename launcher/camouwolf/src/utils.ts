@@ -1215,56 +1215,70 @@ export function osesForCpu(cpu: unknown, os: ListOrString): ListOrString {
 	return typeof os === "string" ? os : fits;
 }
 
-export const SOCKS5_DEFAULT_PORT = 1080;
+/** Chromium's port for a proxy scheme the browser authenticates to (net::ProxyServer); no scheme is http. */
+export const PROXY_DEFAULT_PORTS: Record<string, number> = {
+	http: 80,
+	https: 443,
+	socks5: 1080,
+};
 
 /**
- * The "host:port" the browser looks a SOCKS5 proxy's credentials up by: the
- * proxy's canonical host and port, as net::HostPortPair prints them.
+ * The "host:port" the browser looks a proxy's credentials up by: the proxy's
+ * canonical host and port, as net::HostPortPair prints them.
  */
-export function socks5ProxyKey(server: string): string {
+export function proxyCredentialsKey(server: string): string {
 	const { url, port } = ProxyHelper.parseServer(server);
-	let host = url.replace(/^\[|\]$/g, "").toLowerCase();
-	// The URL parser writes an IPv6 address in its one canonical form.
-	if (host.includes(":")) host = new URL(`http://[${host}]`).hostname;
-	return `${host}:${port || SOCKS5_DEFAULT_PORT}`;
+	const host = url.replace(/^\[|\]$/g, "");
+	// The URL parser canonicalizes a host as Chromium's does: lowercase, IPv4
+	// in dotted decimal, IPv6 in its one bracketed form.
+	const canonical = new URL(`http://${host.includes(":") ? `[${host}]` : host}`)
+		.hostname;
+	return `${canonical}:${port || PROXY_DEFAULT_PORTS[proxyScheme(server)]}`;
+}
+
+function proxyScheme(server: string): string {
+	return (ProxyHelper.parseServer(server).schema ?? "http").toLowerCase();
 }
 
 /**
- * A socks5 proxy without its credentials, for Playwright (which refuses them
- * for Chromium), and the credentials as proxy:socks5Credentials, which the
- * browser reads from its config rather than from argv.
+ * An http, https or socks5 proxy without its credentials, for Playwright, and
+ * the credentials as proxy:credentials, which the browser reads from its
+ * config: it answers the proxy itself, so the credentials are never in argv
+ * and Playwright never answers a challenge with them.
  */
-export function splitSocks5Credentials(
+export function splitProxyCredentials(
 	proxy: ProxyConfig | null | undefined,
 ): [ProxyConfig | null | undefined, Config | null] {
-	if (
-		!proxy?.username ||
-		ProxyHelper.parseServer(proxy.server).schema !== "socks5"
-	) {
-		return [proxy, null];
-	}
-	const username = proxy.username;
-	const password = proxy.password || "";
-	for (const [field, value] of [
-		["username", username],
-		["password", password],
-	]) {
-		const bytes = Buffer.byteLength(value, "utf-8");
-		if (bytes < 1 || bytes > 255) {
-			throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
+	if (!proxy) return [proxy, null];
+	const schema = proxyScheme(proxy.server);
+	if (!Object.hasOwn(PROXY_DEFAULT_PORTS, schema)) return [proxy, null];
+	const { username, password: given, ...stripped } = proxy;
+	if (!username) return [stripped, null];
+	const password = given || "";
+	if (schema === "socks5") {
+		for (const [field, value] of [
+			["username", username],
+			["password", password],
+		]) {
+			const bytes = Buffer.byteLength(value, "utf-8");
+			if (bytes < 1 || bytes > 255) {
+				throw new ValueError(`A SOCKS5 ${field} is 1 to 255 bytes (RFC 1929)`);
+			}
 		}
 	}
-	const { username: _u, password: _p, ...stripped } = proxy;
-	return [stripped, { [socks5ProxyKey(proxy.server)]: { username, password } }];
+	return [
+		stripped,
+		{ [proxyCredentialsKey(proxy.server)]: { username, password } },
+	];
 }
 
 /** The config with proxy credentials masked, for printing. */
 export function maskedConfig(config: Config): Config {
-	const credentials = config["proxy:socks5Credentials"];
+	const credentials = config["proxy:credentials"];
 	if (!hasValue(credentials)) return config;
 	return {
 		...config,
-		"proxy:socks5Credentials": Object.fromEntries(
+		"proxy:credentials": Object.fromEntries(
 			Object.entries(credentials as Config).map(([key, entry]) => [
 				key,
 				{ username: entry.username, password: "***" },
@@ -1589,9 +1603,9 @@ export interface LaunchOptions {
 	 * socks5; names resolve at the proxy either way). host:port alone is http.
 	 * Without one the browser connects directly, never through the system
 	 * proxy; hosts to reach directly go in `bypass`.
-	 * A socks5:// proxy may carry a username and password: the browser answers the proxy's RFC 1929 challenge with
-	 * them. They travel in the config's environment variables, never on the
-	 * command line. */
+	 * It may carry a username and password: the browser answers that proxy's
+	 * challenge with them, and no other. They travel in the config's
+	 * environment variables, never on the command line or to Playwright. */
 	proxy?: ProxyConfig;
 	/** Keep the HTTP cache. On by default: a page sees a missing cache in what it re-fetches. */
 	enable_cache?: boolean;
@@ -2064,7 +2078,7 @@ async function buildLaunchOptions({
 	addons = [...(addons ?? [])];
 	args = [...(args ?? [])];
 	if (proxy) proxy = ProxyHelper.normalize(proxy);
-	const [browserProxy, socks5Credentials] = splitSocks5Credentials(proxy);
+	const [browserProxy, proxyCredentials] = splitProxyCredentials(proxy);
 	readCertificatePaths(config);
 
 	headless ??= true;
@@ -2175,7 +2189,7 @@ async function buildLaunchOptions({
 		config.instantAnimations = true;
 	}
 	if (show_cursor) config.showcursor = true;
-	if (socks5Credentials) config["proxy:socks5Credentials"] = socks5Credentials;
+	if (proxyCredentials) config["proxy:credentials"] = proxyCredentials;
 
 	// ---- switches ----------------------------------------------------------
 	if (block_images) {

@@ -173,42 +173,62 @@ describe("the environment", () => {
 });
 
 describe("launcher-only keys", () => {
-	it("keys SOCKS5 credentials by the proxy's canonical host and port", () => {
-		expect(utils.socks5ProxyKey("socks5://Proxy.Example:1081")).toBe(
+	it("keys proxy credentials by the proxy's canonical host and port", () => {
+		expect(utils.proxyCredentialsKey("socks5://Proxy.Example:1081")).toBe(
 			"proxy.example:1081",
 		);
-		expect(utils.socks5ProxyKey("socks5://127.0.0.1")).toBe("127.0.0.1:1080");
-		expect(utils.socks5ProxyKey("socks5://[0:0::1]:9050")).toBe("[::1]:9050");
+		expect(utils.proxyCredentialsKey("socks5://127.0.0.1")).toBe(
+			"127.0.0.1:1080",
+		);
+		expect(utils.proxyCredentialsKey("socks5://[0:0::1]:9050")).toBe(
+			"[::1]:9050",
+		);
+		expect(utils.proxyCredentialsKey("http://127.1")).toBe("127.0.0.1:80");
+		expect(utils.proxyCredentialsKey("HTTPS://proxy.example")).toBe(
+			"proxy.example:443",
+		);
+		expect(utils.proxyCredentialsKey("proxy.example")).toBe("proxy.example:80");
 	});
 
-	it("takes SOCKS5 credentials off the proxy Playwright sees", () => {
-		const [proxy, credentials] = utils.splitSocks5Credentials({
-			server: "socks5://proxy.example:1081",
+	it.each([
+		["http://proxy.example:8080", "proxy.example:8080"],
+		["https://proxy.example", "proxy.example:443"],
+		["proxy.example", "proxy.example:80"],
+		["socks5://proxy.example:1081", "proxy.example:1081"],
+	])("takes %s's credentials off the proxy Playwright sees", (server, key) => {
+		const [proxy, credentials] = utils.splitProxyCredentials({
+			server,
 			username: "user",
 			password: "pass",
 		});
-		expect(proxy).toEqual({ server: "socks5://proxy.example:1081" });
+		expect(proxy).toEqual({ server });
 		expect(credentials).toEqual({
-			"proxy.example:1081": { username: "user", password: "pass" },
+			[key]: { username: "user", password: "pass" },
 		});
-		const http = {
-			server: "http://proxy.example:8080",
-			username: "u",
-			password: "p",
-		};
-		expect(utils.splitSocks5Credentials(http)).toEqual([http, null]);
+		expect(
+			utils.maskedConfig({ "proxy:credentials": credentials })[
+				"proxy:credentials"
+			],
+		).toEqual({ [key]: { username: "user", password: "***" } });
+	});
+
+	it("checks only a SOCKS5 credential's RFC 1929 length", () => {
 		expect(() =>
-			utils.splitSocks5Credentials({
+			utils.splitProxyCredentials({
 				server: "socks5://proxy.example",
 				username: "u",
 				password: "x".repeat(256),
 			}),
 		).toThrow("A SOCKS5 password is 1 to 255 bytes (RFC 1929)");
 		expect(
-			utils.maskedConfig({ "proxy:socks5Credentials": credentials })[
-				"proxy:socks5Credentials"
-			],
-		).toEqual({ "proxy.example:1081": { username: "user", password: "***" } });
+			utils.splitProxyCredentials({
+				server: "http://proxy.example",
+				username: "u",
+				password: "x".repeat(256),
+			})[1],
+		).toEqual({
+			"proxy.example:80": { username: "u", password: "x".repeat(256) },
+		});
 	});
 
 	it("reads certificatePaths into base64 DER certificates", () => {

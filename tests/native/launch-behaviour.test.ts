@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:https";
@@ -9,6 +8,7 @@ import type { Page } from "playwright-core";
 import { PNG } from "pngjs";
 import { expect } from "vitest";
 import { test } from "../browser.js";
+import { issueCertificate, tlsHost } from "./network-fixture.js";
 
 test.for([
 	[true, "finished"],
@@ -89,100 +89,7 @@ test.for([
 	}
 });
 
-const tlsHost = "127.0.0.1";
 const tlsBody = "<!doctype html><title>trusted</title>";
-
-function issue(directory: string) {
-	const ca = join(directory, "ca.pem");
-	const key = join(directory, "leaf.key");
-	const cert = join(directory, "leaf.pem");
-	const config = join(directory, "cert.cnf");
-	writeFileSync(
-		config,
-		`
-[req]
-distinguished_name = dn
-[dn]
-[ca]
-basicConstraints = critical, CA:true
-keyUsage = critical, keyCertSign
-[leaf]
-basicConstraints = critical, CA:false
-subjectAltName = IP:${tlsHost}
-`,
-	);
-	const openssl = (...args: string[]) =>
-		execFileSync("/usr/bin/openssl", args, { timeout: 10_000, stdio: "pipe" });
-	const caKey = join(directory, "ca.key");
-	const csr = join(directory, "leaf.csr");
-	openssl(
-		"req",
-		"-sha256",
-		"-new",
-		"-newkey",
-		"ec",
-		"-pkeyopt",
-		"ec_paramgen_curve:P-256",
-		"-pkeyopt",
-		"ec_param_enc:named_curve",
-		"-nodes",
-		"-subj",
-		"/CN=Test CA",
-		"-x509",
-		"-days",
-		"30",
-		"-config",
-		config,
-		"-extensions",
-		"ca",
-		"-keyout",
-		caKey,
-		"-out",
-		ca,
-	);
-	openssl(
-		"req",
-		"-sha256",
-		"-new",
-		"-newkey",
-		"ec",
-		"-pkeyopt",
-		"ec_paramgen_curve:P-256",
-		"-pkeyopt",
-		"ec_param_enc:named_curve",
-		"-nodes",
-		"-subj",
-		`/CN=${tlsHost}`,
-		"-config",
-		config,
-		"-keyout",
-		key,
-		"-out",
-		csr,
-	);
-	openssl(
-		"x509",
-		"-sha256",
-		"-req",
-		"-in",
-		csr,
-		"-CA",
-		ca,
-		"-CAkey",
-		caKey,
-		"-set_serial",
-		"1",
-		"-days",
-		"30",
-		"-extfile",
-		config,
-		"-extensions",
-		"leaf",
-		"-out",
-		cert,
-	);
-	return { ca, key: readFileSync(key), cert: readFileSync(cert) };
-}
 
 test.for([
 	true,
@@ -190,7 +97,7 @@ test.for([
 ])("0045 accepts locally issued certificates only with the configured CA (%s)", async (trusted, {
 	run,
 }) => {
-	const { ca, key, cert } = issue(run.directory);
+	const { ca, key, cert } = issueCertificate(run.directory);
 	const tlsErrors: string[] = [];
 	const server = createServer({ key, cert }, (_, response) => {
 		response.setHeader("Content-Type", "text/html");

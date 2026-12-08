@@ -203,3 +203,28 @@ rules:
         - launcher/camouwolf/src/utils.ts
         - tests/native/network-exit.test.ts  # reads the running browser's
       pattern: '--(?:no-proxy-server|proxy-(?:server|pac-url|auto-detect|bypass-list))'
+
+  - id: proxy-auth-is-the-browsers
+    decision: >-
+      The browser answers a proxy's auth challenge itself, from
+      proxy:credentials, and only for a proxy challenge (AUTH_PROXY) whose
+      challenger is a configured proxy; a server's challenge never gets them.
+    why: >-
+      Credentials answered by the automation driver answer every origin's
+      challenge: Playwright's httpCredentials sent the proxy's username and
+      password to a site's 401. It also turns on Fetch interception and
+      disables the HTTP cache to do so, and a page can observe both.
+    required:
+      paths: [browser/patches/0050-proxy-auth.patch]
+      pattern: '^\+  if \(target != HttpAuth::AUTH_PROXY\) \{\n\+    return std::nullopt;'
+
+  - id: proxy-credentials-skip-playwright
+    decision: >-
+      The launcher never gives Playwright HTTP credentials for the launch's
+      proxy: splitProxyCredentials moves them into proxy:credentials.
+    why: >-
+      Playwright answers with httpCredentials for any origin, so the proxy's
+      credentials reach websites (proxy-auth-is-the-browsers).
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      pattern: 'httpCredentials|authenticateProxyViaCredentials'

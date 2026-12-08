@@ -914,7 +914,7 @@ untrusted; the same choice by a user is trusted. An event dispatched from a
 `kInspectorIsolated` world is now trusted. Page script, the main-world
 `dispatch_event` and extension worlds still dispatch untrusted events.
 
-### 0041 — SOCKS5 username and password (`proxy:socks5Credentials`)
+### 0041 — SOCKS5 username and password (`proxy:credentials`)
 
 `net/socket/socks5_client_socket.{h,cc}`, `socks_connect_job.cc`, and 0031's
 `ProxiedUdpSocket`. Chromium speaks SOCKS5 without authentication only, so a
@@ -925,11 +925,11 @@ refusal fails the connection. The page path (CONNECT) and WebRTC's relay
 (UDP ASSOCIATE) share the greeting and request builders.
 
 The launcher takes the credentials off the proxy Playwright sees and writes
-them to `proxy:socks5Credentials`, keyed by the proxy as `host:port` (lowercase,
-IPv6 in brackets, port 1080 by default), so they never appear in argv. Each
-field is 1 to 255 bytes of UTF-8, as RFC 1929 allows; the launcher refuses a
-longer one. A context-level SOCKS5 proxy with a password is still refused by
-Playwright.
+them to `proxy:credentials`, keyed by the proxy as `host:port` (the canonical
+host, IPv6 in brackets, port 1080 by default), so they never appear in argv.
+`ProxyCredentialsFor` reads the key for 0041 and 0050 alike. Each field is 1 to
+255 bytes of UTF-8, as RFC 1929 allows; the launcher refuses a longer one. A
+context-level SOCKS5 proxy with a password is still refused by Playwright.
 
 ### 0042 — closed shadow roots for automation
 
@@ -996,6 +996,36 @@ The launcher sets the key only when the identity is on another OS than the
 host (`no-readback-noise` in `ci/tribal-rules.yml`). On the host's OS it claims
 the host's GPU where fpgen recorded it and leaves the canvas unfarbled either
 way: a farbled canvas is a tell a page finds without any database.
+
+### 0050 — HTTP(S) proxy authentication (`proxy:credentials`)
+
+`net/http/http_auth_controller.cc`. The launcher used to hand an http or https
+proxy's username and password to Playwright, which answers challenges with
+them for any origin: a site's own 401 Basic challenge got the proxy's
+credentials. Playwright also turns on Fetch interception and disables the HTTP
+cache to answer them, and both can be observed. Now the launcher keeps them
+out of Playwright, and the network stack answers the challenge itself.
+
+For a proxy challenge (`AUTH_PROXY`) whose challenger, as `host:port`, has
+credentials in `proxy:credentials`, the controller uses them as the proxy's
+embedded identity: once per transaction, as Chromium uses a URL's
+`user:pass@`. Accepted credentials go into the HTTP auth cache, so later
+requests send them preemptively, as after a user signs in. If the proxy
+refuses them, from the cache or as that one answer, the request fails with
+`ERR_INVALID_AUTH_CREDENTIALS`. That is the same error a stock Chrome
+navigation reports before its login prompt, and here no prompt follows. A
+server challenge, and a proxy the launch gave no credentials for, keep
+Chromium's handling.
+
+The hook is in the network stack, not in the browser's `CreateLoginDelegate`.
+On that path DevTools' Fetch domain sees the challenge first, which is
+Playwright whenever a route is active. Several requests also never reach it:
+a service worker's `respondWith(fetch())`, prerendering (which is cancelled),
+requests that must not prompt, requests without a network observer, and
+WebSockets. In net, every consumer of the configured proxy is answered and no
+DevTools client sees the 407. `tests/native/proxy-auth.test.ts` covers an http
+and an https site through a Basic proxy (launch and persistent context), the
+site's 401, the cache, refused and revoked credentials.
 
 ## Audit for the macOS build
 

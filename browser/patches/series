@@ -157,7 +157,7 @@
 
 # --- SOCKS5 username/password -------------------------------------------------
 # Chromium speaks SOCKS5 without authentication only. This adds RFC 1929 for a
-# proxy the launch gave credentials for (proxy:socks5Credentials), on the TCP
+# proxy the launch gave credentials for (proxy:credentials), on the TCP
 # path here and on 0031's UDP ASSOCIATE path, which shares the helpers.
 0041-socks5-password-auth.patch
 
@@ -186,3 +186,9 @@
 # showcursor: DevTools' click visualization on every automation session, for
 # watching or recording a run. Opt-in.
 0046-show-cursor.patch
+
+# --- HTTP(S) proxy authentication ---------------------------------------------
+# The network stack answers the configured proxy's challenge with
+# proxy:credentials, once per request, so the credentials never pass through
+# the automation driver. It reads them through 0041's ProxyCredentialsFor.
+0050-proxy-auth.patch

@@ -93,7 +93,7 @@ uint16_t PortAt(base::span<const uint8_t> data, size_t at) {
 
 std::unique_ptr<net::DatagramServerSocket> CreateUdpSocket(
     std::optional<net::IPEndPoint> socks5,
-    std::optional<net::Socks5Credentials> credentials,
+    std::optional<net::ProxyCredentials> credentials,
     net::ClientSocketFactory* client_socket_factory,
     const net::NetworkTrafficAnnotationTag& traffic_annotation,
     net::NetLog* net_log) {
@@ -142,7 +142,7 @@ void ProxiedP2P::OnProxyResolved(int result) {
     Done(Route::kProxied);
     return;
   }
-  credentials_ = net::Socks5CredentialsFor(
+  credentials_ = net::ProxyCredentialsFor(
       proxy_info_.proxy_chain().First().host_port_pair());
   host_request_ = context_->host_resolver()->CreateRequest(
       proxy_info_.proxy_chain().First().host_port_pair(),
@@ -234,7 +234,7 @@ P2PSocketUdp::DatagramServerSocketFactory ProxiedP2P::UdpSocketFactory(
 
 ProxiedUdpSocket::ProxiedUdpSocket(
     std::optional<net::IPEndPoint> socks5,
-    std::optional<net::Socks5Credentials> credentials,
+    std::optional<net::ProxyCredentials> credentials,
     net::ClientSocketFactory* client_socket_factory,
     const net::NetworkTrafficAnnotationTag& traffic_annotation,
     net::NetLog* net_log)
