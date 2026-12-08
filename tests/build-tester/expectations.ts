@@ -433,7 +433,7 @@ export function compare(
 	}
 
 	{
-		const { check, claim } = category("Screen & Window");
+		const { check, same, claim } = category("Screen & Window");
 		const { screen, window } = got;
 		for (const prop of [
 			"width",
@@ -443,10 +443,10 @@ export function compare(
 			"availLeft",
 			"availTop",
 			"colorDepth",
-			"pixelDepth",
 		]) {
 			claim(`screen.${prop}`, screen[prop], `screen.${prop}`);
 		}
+		same("screen.pixelDepth", screen.pixelDepth, screen.colorDepth);
 		for (const prop of ["outerWidth", "outerHeight", "screenX", "screenY"])
 			claim(`window.${prop}`, window[prop], `window.${prop}`);
 		check(

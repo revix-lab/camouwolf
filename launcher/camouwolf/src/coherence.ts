@@ -388,19 +388,6 @@ function repairColorDepth(config: Config, _targetOs: string): void {
 	config["screen.colorDepth"] = 24;
 }
 
-function checkPixelDepth(config: Config, _targetOs: string): string | null {
-	const pixel = config["screen.pixelDepth"];
-	const color = config["screen.colorDepth"];
-	if (!isNone(pixel) && !isNone(color) && Number(pixel) !== Number(color)) {
-		return `screen.pixelDepth ${String(pixel)} differs from colorDepth ${String(color)}; Chrome reports one number for both`;
-	}
-	return null;
-}
-
-function repairPixelDepth(config: Config, _targetOs: string): void {
-	config["screen.pixelDepth"] = config["screen.colorDepth"];
-}
-
 function checkTouchPoints(config: Config, targetOs: string): string | null {
 	const touch = config["navigator.maxTouchPoints"];
 	if (targetOs === "mac" && hasValue(touch)) {
@@ -564,7 +551,6 @@ export const RULES: readonly Rule[] = [
 	},
 	{ name: "mac-hardware", check: checkMacHardware, repair: null },
 	{ name: "color-depth", check: checkColorDepth, repair: repairColorDepth },
-	{ name: "pixel-depth", check: checkPixelDepth, repair: repairPixelDepth },
 	{ name: "touch-points", check: checkTouchPoints, repair: repairTouchPoints },
 	{
 		name: "device-memory",

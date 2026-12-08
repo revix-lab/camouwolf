@@ -134,8 +134,8 @@ display's colour spaces, which the compositor draws with. Headless they answer
 `srgb` and `standard` at either depth, where a real Mac reporting 30 bits has
 an HDR display and matches `p3` and `(dynamic-range: high)`.
 
-`screen.pixelDepth` falls back to `screen.colorDepth` when absent, which is
-Chrome's own invariant; the key exists because Camoufox fingerprints carry both.
+`screen.pixelDepth` is `screen.colorDepth`, as in Chrome; there is no key for
+it.
 
 `availWidth`/`availHeight` are separate keys rather than derived, because the
 launcher enforces `availHeight < height`: CreepJS computes

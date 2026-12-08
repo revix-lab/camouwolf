@@ -175,18 +175,16 @@ describe("coherence", () => {
 		expect(misfit(INTEL_MAC, "win", 7, 1512, 982)).toBeNull();
 	});
 
-	it("makes depth and touch agree with the machine", () => {
+	it("makes touch agree with the machine", () => {
 		const config = {
 			...windows(),
-			"screen.colorDepth": 30,
-			"screen.pixelDepth": 24,
 			"navigator.maxTouchPoints": 10,
 		};
 		expect(coherence.apply(config, "mac").length).toBeGreaterThan(0);
-		expect(config["screen.pixelDepth"]).toBe(30);
 		expect(config["navigator.maxTouchPoints"]).toBe(0);
-		const left = rules(coherence.validate(config, "mac"));
-		expect(left.has("pixel-depth") || left.has("touch-points")).toBe(false);
+		expect(rules(coherence.validate(config, "mac")).has("touch-points")).toBe(
+			false,
+		);
 		// A Windows laptop can have a touchscreen.
 		const touch = { ...windows(), "navigator.maxTouchPoints": 10 };
 		expect(rules(coherence.validate(touch, "win")).has("touch-points")).toBe(

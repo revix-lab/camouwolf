@@ -23,7 +23,6 @@ screen:
   height: screen.height
   width: screen.width
   colorDepth: screen.colorDepth
-  pixelDepth: screen.pixelDepth
 
 window:
   # Carried by the launcher as --window-size / --window-position.

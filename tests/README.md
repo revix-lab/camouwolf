@@ -21,7 +21,7 @@ Camouwolf processes after Vitest exits.
 | Project | Coverage |
 | --- | --- |
 | `build-tester` | Four macOS identity draws and comparisons with the unmodified local page probes, including request headers and workers. Headless and WebGPU observations run and are reported separately. |
-| `native` | Process and profile cleanup, crash recovery, canvas readback, WebRTC, Bluetooth and launch behavior. The Bluetooth control uses Apple's controller inventory. |
+| `native` | Process and profile cleanup, crash recovery, canvas readback, WebRTC, Bluetooth, the UI language, colour depth, the refused per-context identity and launch behavior. The Bluetooth control uses Apple's controller inventory. |
 | `protocols` | macOS wheel deltas, drag buttons, trusted automation input and closed shadow roots. The native SOCKS5 fixture exercises authenticated page and WebRTC traffic for patch 0041. |
 
 To run one project after building the launcher, use

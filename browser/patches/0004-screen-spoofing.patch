@@ -40,22 +40,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
    return GetRect(/*available=*/false).width();
  }
  
-@@ -115,30 +131,51 @@
- }
- 
- unsigned Screen::pixelDepth() const {
-+  // CAMOUWOLF: Chrome ties pixelDepth to colorDepth, and so does this when only
-+  // colorDepth is configured. The separate key exists for schema parity with
-+  // Camoufox, whose fingerprints carry both; the launcher writes them equal.
-+  if (!DomWindow()) {
-+    return colorDepth();
-+  }
-+  if (const auto v = base::CamouwolfConfig::Get().GetUint32("screen.pixelDepth")) {
-+    return *v;
-+  }
-   return colorDepth();
- }
- 
+@@ -121,24 +137,36 @@
  int Screen::availLeft() const {
    if (!DomWindow())
      return 0;
@@ -92,7 +77,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
    return GetRect(/*available=*/true).width();
  }
  
-@@ -163,6 +200,15 @@
+@@ -163,6 +191,15 @@
    auto* context = GetExecutionContext();
    if (!context->IsFeatureEnabled(
            network::mojom::PermissionsPolicyFeature::kWindowManagement)) {
