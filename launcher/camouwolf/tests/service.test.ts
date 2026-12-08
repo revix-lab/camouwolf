@@ -5,6 +5,7 @@ import { lstat, mkdir, symlink } from "node:fs/promises";
 import * as http from "node:http";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { type BrowserContext, chromium } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	EnvironmentError,
@@ -17,6 +18,9 @@ import {
 	type Service,
 	TOKEN_HEADER,
 } from "../src/service.js";
+import { serviceRequest, serviceStatus } from "../src/service-cli.js";
+import { Camouwolf } from "../src/sync_api.js";
+import { fakePersistentBrowser } from "./browser-process-fixture.js";
 import {
 	BUNDLE_EXE,
 	BUNDLE_VERSION,
@@ -632,7 +636,6 @@ it("health and status leave an interrupted-creation notice for the actual list",
 		executable_path: BUNDLE_EXE,
 	});
 	expect((await ask(service, "/api/health")).status).toBe(200);
-	const { serviceStatus } = await import("../src/service-cli.js");
 	await expect(serviceStatus(fixture.root)).resolves.toMatchObject({
 		state: "running",
 	});
@@ -687,4 +690,137 @@ it("finishes shutdown after the stop client disconnects during drain", async () 
 		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
 			code: "ENOENT",
 		});
+});
+
+it("delivers the HTTP stop outcome when a signal also starts shutdown during drain", async () => {
+	const service = await fixture.launch();
+	const status = await serviceStatus(fixture.root);
+	if (status.state !== "running") throw new Error("Expected a running service");
+	const entered = Promise.withResolvers<void>();
+	const drain = Promise.withResolvers<void>();
+	fixture.manager.stopAll.mockImplementationOnce(() => {
+		entered.resolve();
+		return drain.promise;
+	});
+	const answer = serviceRequest(status.service, "POST", "/api/service/stop");
+	void answer.catch(() => undefined);
+	let shutdown: Promise<number>;
+	try {
+		await deadline(entered.promise, "HTTP stop entering the drain");
+		shutdown = service.shutdown();
+	} finally {
+		drain.resolve();
+	}
+	await expect(answer).resolves.toEqual({ status: 200, body: { ok: true } });
+	await expect(shutdown).resolves.toBe(0);
+	await expect(service.closed).resolves.toBe(0);
+	expect(fixture.manager.stopAll).toHaveBeenCalledTimes(1);
+});
+
+it("honors the configured session code lifetime and gives the unknown-code error", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		const service = await fixture.launch({ codeTtlMs: 50 });
+		const code = await issueCode(service);
+		const stillValid = await issueCode(service);
+		const issuedAt = Date.now();
+		const unknown = await redeem(
+			service,
+			`${code[0] === "a" ? "b" : "a"}${code.slice(1)}`,
+		);
+		vi.setSystemTime(issuedAt + 49);
+		expect((await redeem(service, stillValid)).status).toBe(200);
+		vi.setSystemTime(issuedAt + 50);
+		const expired = await redeem(service, code);
+		expect(unknown.status).toBe(401);
+		expect(JSON.parse(unknown.body).error.code).toBe("code");
+		expect(expired.status).toBe(401);
+		expect(expired.body).toBe(unknown.body);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([
+	["short", 1],
+	["near the body limit", 1024 * 1024 - 64],
+] as const)("rejects a code %s before converting it for comparison", async (_size, length) => {
+	const service = await fixture.launch();
+	await issueCode(service);
+	const invalid = "x".repeat(length);
+	const toBytes = vi.spyOn(Buffer, "from");
+	const response = await redeem(service, invalid);
+	expect(response.status).toBe(401);
+	expect(JSON.parse(response.body).error.code).toBe("code");
+	expect(toBytes.mock.calls.some(([value]) => value === invalid)).toBe(false);
+});
+
+it("returns route-not-found for an absent static directory without logging its path", async () => {
+	const missing = join(fixture.sandbox, "missing-static");
+	const service = await fixture.launch({ staticDir: missing });
+	const response = await ask(service, "/index.html");
+	expect(response.status).toBe(404);
+	expect(JSON.parse(response.body).error.code).toBe("route");
+	expect(fixture.logger.mock.calls.flat().join("\n")).not.toContain(missing);
+});
+
+it("disables Playwright signal handlers at the persistent context launch", async () => {
+	stubHost();
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(BUNDLE_VERSION);
+	vi.spyOn(utils.utilsDeps, "ensureModel").mockResolvedValue(undefined);
+	vi.spyOn(utils.utilsDeps, "generateFingerprint").mockImplementation(() =>
+		structuredClone(MACOS_RECORD),
+	);
+	let context: Awaited<ReturnType<typeof fakePersistentBrowser>> | undefined;
+	const launch = vi
+		.spyOn(chromium, "launchPersistentContext")
+		.mockImplementation(async (profile) => {
+			context = await fakePersistentBrowser(profile);
+			return context as unknown as BrowserContext;
+		});
+	const service = await fixture.launch({
+		manager: undefined,
+		executable_path: BUNDLE_EXE,
+		launch: Camouwolf,
+	});
+	try {
+		const created = await ask(service, "/api/environments", {
+			method: "POST",
+			chunks: [Buffer.from(JSON.stringify({ name: "Fixture", proxy: false }))],
+		});
+		expect(created.status).toBe(201);
+		const { id } = JSON.parse(created.body);
+		const launched = await ask(service, `/api/environments/${id}/launch`, {
+			method: "POST",
+		});
+		expect(launched.status, launched.body).toBe(200);
+		expect(JSON.parse(launched.body).state).toBe("running");
+		expect(launch).toHaveBeenCalledExactlyOnceWith(
+			expect.any(String),
+			expect.objectContaining({
+				handleSIGINT: false,
+				handleSIGTERM: false,
+				handleSIGHUP: false,
+			}),
+		);
+	} finally {
+		try {
+			await service.shutdown();
+		} finally {
+			await context?.process.close();
+		}
+	}
+});
+
+it("keeps at most the 16 newest session codes", async () => {
+	const service = await fixture.launch();
+	const oldest = await issueCode(service);
+	for (let i = 0; i < 15; i++) await issueCode(service);
+	const newest = await issueCode(service);
+	const evicted = await redeem(service, oldest);
+	const accepted = await redeem(service, newest);
+	expect(evicted.status).toBe(401);
+	expect(JSON.parse(evicted.body).error.code).toBe("code");
+	expect(accepted.status).toBe(200);
+	expect(JSON.parse(accepted.body)).toEqual({ token: service.token });
 });

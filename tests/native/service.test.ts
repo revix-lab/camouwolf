@@ -28,7 +28,7 @@ async function startDaemon(run: BrowserRun, page?: string) {
 	if (!executable)
 		throw new Error("The browser test harness must provide an executable");
 	const baseline = new Set(browserPids(executable));
-	const { DEBUG: _debug, ...childEnv } = env ?? {};
+	const { DEBUG: _debug, NODE_DEBUG: _nodeDebug, ...childEnv } = env ?? {};
 	await mkdir(trash, { mode: 0o700 });
 	const child = spawn(
 		process.execPath,

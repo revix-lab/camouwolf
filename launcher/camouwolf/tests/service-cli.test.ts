@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as childProcess from "node:child_process";
 import { once } from "node:events";
 import * as fsSync from "node:fs";
@@ -5,6 +6,7 @@ import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -38,6 +40,7 @@ let fixture: Awaited<ReturnType<typeof serviceFixture>>;
 beforeEach(async () => {
 	fixture = await serviceFixture();
 	vi.stubEnv("DEBUG", undefined);
+	vi.stubEnv("NODE_DEBUG", undefined);
 });
 afterEach(async () => {
 	vi.restoreAllMocks();
@@ -262,7 +265,7 @@ it("opens the UI on loopback with a one-time code and no token in the URL", asyn
 	expect(target).not.toContain(service.token);
 });
 
-it("spawns the detached daemon without inheriting DEBUG", () => {
+it("spawns the detached daemon without inheriting DEBUG or NODE_DEBUG", () => {
 	const unref = vi.fn();
 	const spawn = vi
 		.spyOn(childProcess, "spawn")
@@ -271,6 +274,7 @@ it("spawns the detached daemon without inheriting DEBUG", () => {
 		CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
 	});
 	vi.stubEnv("DEBUG", "pw:api");
+	vi.stubEnv("NODE_DEBUG", "child_process");
 	vi.stubEnv("CAMOUWOLF_SERVICE_TEST_VALUE", "untouched");
 
 	spawnService(fixture.root, fixture.logFile);
@@ -294,6 +298,7 @@ it("spawns the detached daemon without inheriting DEBUG", () => {
 	]);
 	const options = spawn.mock.calls[0][2];
 	expect(options?.env).not.toHaveProperty("DEBUG");
+	expect(options?.env).not.toHaveProperty("NODE_DEBUG");
 	expect(unref).toHaveBeenCalledTimes(1);
 });
 
@@ -724,15 +729,18 @@ it("reports an unwritable log once and continues serving until stopped", async (
 	}
 });
 
-it("refuses DEBUG before creating the service lock or log", async () => {
-	vi.stubEnv("DEBUG", "pw:api");
+it.each([
+	["DEBUG", "pw:api"],
+	["NODE_DEBUG", "child_process"],
+])("refuses %s before creating the service lock or log", async (name, value) => {
+	vi.stubEnv(name, value);
 	const completion = runService({
 		...fixture.options,
 		logFile: fixture.logFile,
 	});
 	try {
-		await expect(deadline(completion, "DEBUG refusal", 750)).rejects.toThrow(
-			"Unset DEBUG",
+		await expect(deadline(completion, `${name} refusal`, 750)).rejects.toThrow(
+			`Unset ${name}`,
 		);
 		for (const path of [fixture.logFile, join(fixture.root, LOCK_FILE)])
 			await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
@@ -742,4 +750,179 @@ it("refuses DEBUG before creating the service lock or log", async () => {
 			await ask(current.service, "/api/service/stop", { method: "POST" });
 		await completion.catch(() => undefined);
 	}
+});
+
+it("retries when the first detached start loses the service lock", async () => {
+	await staleState();
+	const attempts: Promise<Service | null>[] = [];
+	const lost = Promise.withResolvers<Service | null>();
+	const start = vi.fn(() => {
+		const attempt =
+			attempts.length === 0
+				? withHeldLock(() => fixture.start({ lockWaitMs: 10 })).then(
+						(service) => {
+							lost.resolve(service);
+							return service;
+						},
+					)
+				: fixture.start();
+		attempts.push(attempt);
+	});
+	try {
+		const current = await ensureService({
+			root: fixture.root,
+			logFile: fixture.logFile,
+			start,
+			timeoutMs: 2200,
+		});
+		await expect(
+			deadline(lost.promise, "first start outcome"),
+		).resolves.toBeNull();
+		expect(start.mock.calls.length).toBeGreaterThan(1);
+		await expect(serviceStatus(fixture.root)).resolves.toMatchObject({
+			state: "running",
+			service: current,
+		});
+	} finally {
+		await Promise.all(attempts);
+	}
+});
+
+it.each([
+	"request",
+	"ensureService",
+] as const)("enforces an elapsed deadline for %s despite a trickling response", async (operation) => {
+	const server = createHttpServer((_request, response) => {
+		response.writeHead(200, { "Content-Type": "application/json" });
+		response.write("{");
+		const trickle = setInterval(() => response.write(" "), 100);
+		response.once("close", () => clearInterval(trickle));
+	});
+	await once(server.listen(0, "127.0.0.1"), "listening");
+	const state = {
+		port: (server.address() as AddressInfo).port,
+		pid: process.pid,
+		startedAt: "2000-01-01T00:00:00.000Z",
+		token: "trickle-fixture",
+	};
+	try {
+		await writeFile(join(fixture.root, SERVICE_FILE), JSON.stringify(state));
+		await withHeldLock(async () => {
+			const start = vi.fn();
+			const client =
+				operation === "request"
+					? serviceRequest(state, "GET", "/api/health", 500)
+					: ensureService({
+							root: fixture.root,
+							logFile: fixture.logFile,
+							start,
+							timeoutMs: 1000,
+						});
+			await expect(
+				deadline<unknown>(client, "elapsed client deadline", 2000),
+			).rejects.toThrow(
+				operation === "request"
+					? "The service did not answer in time."
+					: "holds the lock and does not answer",
+			);
+			expect(start).not.toHaveBeenCalled();
+		});
+	} finally {
+		server.closeAllConnections();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+});
+
+it("gives up concurrent losing starters and leaves no service after an immediate stop", async () => {
+	const callers = 6;
+	const actual = await vi.importActual<typeof fsSync>("node:fs");
+	const lock = join(fixture.root, LOCK_FILE);
+	const starter = new AsyncLocalStorage<number>();
+	const refused = new Set<number>();
+	const contenders = Promise.withResolvers<void>();
+	vi.spyOn(fsSync, "openSync").mockImplementation((path, flags, mode) => {
+		try {
+			return actual.openSync(path, flags, mode);
+		} catch (error) {
+			const id = starter.getStore();
+			if (
+				id !== undefined &&
+				path === lock &&
+				(error as NodeJS.ErrnoException).code === "EAGAIN"
+			) {
+				refused.add(id);
+				if (refused.size === callers - 1) contenders.resolve();
+			}
+			throw error;
+		}
+	});
+	const started = Promise.withResolvers<Service>();
+	const starts = Array.from({ length: callers }, (_, id) =>
+		starter.run(id, async () => {
+			const service = await fixture.start();
+			if (service) started.resolve(service);
+			return service;
+		}),
+	);
+	const results = Promise.all(starts);
+	void results.catch(() => undefined);
+	try {
+		const winner = await deadline(started.promise, "first service startup");
+		await deadline(contenders.promise, "each losing starter to contend");
+		const status = await serviceStatus(fixture.root);
+		expect(status.state).toBe("running");
+		if (status.state === "running")
+			expect(status.service.port).toBe(winner.port);
+
+		const [outcome, settled] = await Promise.all([
+			stopService({ root: fixture.root, timeoutMs: 1500 }),
+			deadline(results, "losing starters to give up", 1000),
+		]);
+		expect(outcome).toEqual({ ok: true });
+		expect(settled.filter((service) => service !== null)).toHaveLength(1);
+		expect(settled).toContain(winner);
+
+		const until = performance.now() + 3000;
+		do {
+			expect((await serviceStatus(fixture.root)).state).toBe("absent");
+			await sleep(100);
+		} while (performance.now() < until);
+	} finally {
+		await Promise.allSettled(starts);
+	}
+});
+
+it.each([
+	["without another lock holder", 1],
+	["when a probe holds the replacement", 2],
+] as const)("gives up if the contended lock vanishes %s", async (_scenario, refusals) => {
+	const file = join(fixture.root, LOCK_FILE);
+	const actual = await vi.importActual<typeof fsSync>("node:fs");
+	await withHeldLock(async () => {
+		let refused = 0;
+		vi.spyOn(fsSync, "openSync").mockImplementation((path, flags, mode) => {
+			if (path !== file) return actual.openSync(path, flags, mode);
+			let probe: number | undefined;
+			if (refused === 1 && refusals === 2) {
+				// Another losing starter created the replacement, which a probe now holds.
+				actual.closeSync(actual.openSync(file, "a", 0o600));
+				probe = actual.openSync(file, actual.constants.O_RDONLY | 0x20);
+			}
+			try {
+				return actual.openSync(path, flags, mode);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "EAGAIN") {
+					if (refused === 0) actual.unlinkSync(file);
+					refused++;
+				}
+				throw error;
+			} finally {
+				if (probe !== undefined) actual.closeSync(probe);
+			}
+		});
+		const service = await fixture.start();
+		expect(refused).toBe(refusals);
+		expect(service === null).toBe(true);
+		expect((await serviceStatus(fixture.root)).state).toBe("absent");
+	});
 });
