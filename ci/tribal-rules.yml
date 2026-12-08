@@ -285,6 +285,19 @@ rules:
       paths: ["launcher/camouwolf/src/environment-*.ts"]
       pattern: '\b(?:rm|rmSync|rmdir|rmdirSync)\s*\('
 
+  - id: a-browser-is-owned-by-its-launch
+    decision: >-
+      The launcher finds a browser's processes from its launch: the pid in its
+      profile's SingletonLock, this process's child leading its own process
+      group. It never lists every process to search command lines.
+    why: >-
+      A command-line search picked unrelated processes for SIGKILL (a path
+      inside another argument), failed on a long process list, and carried
+      other programs' arguments into errors.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      pattern: '["''](?:/bin/)?ps["''],\s*\[[^\]]*["'']-[a-zA-Z]*[aAe]|\b(?:pgrep|pkill)\b'
+
   - id: environment-files-are-written-atomically
     decision: >-
       An environment's file is written only through the store's writeAtomic:
