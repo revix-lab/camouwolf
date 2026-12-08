@@ -28,7 +28,7 @@ rules:
     why: A test run on a workstation must leave desktop focus with its user unless they opt in.
     required:
       paths: [tests/browser.ts]
-      pattern: 'const headless = process\.env\.CAMOUWOLF_TEST_HEADED !== "1"'
+      pattern: 'const headless = process\.env\.CAMOUWOLF_TEST_HEADED !== "1"[\s\S]*^\s*headless,'
 
   - id: no-window-on-a-desktop-node-tests
     decision: Node browser tests use the framework's launch mode.
@@ -36,7 +36,7 @@ rules:
     forbidden:
       paths: ["tests/**/*.ts"]
       except: ["tests/browser.ts"]
-      pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|no-headless)'
+      pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|headless|no-headless|visible)'
 
   - id: no-window-on-a-desktop-python-stages
     decision: Legacy Python browser stages still run in a private display.

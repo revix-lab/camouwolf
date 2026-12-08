@@ -1,3 +1,4 @@
+import type { Page } from "playwright-core";
 import { expect } from "vitest";
 import { test } from "../browser.js";
 
@@ -19,15 +20,32 @@ const GATHER = `async () => {
 
 type Candidates = { candidates: string[]; sdp: string[] };
 
-test("unblocked WebRTC gathers a host candidate without an ICE server", async ({ run }) => {
- const got = await run.page((page) => page.evaluate<Candidates>(GATHER));
- expect(got.candidates.some((candidate) => candidate.includes(" typ host ")), JSON.stringify(got)).toBe(true);
+async function gather(page: Page) {
+	const url = "http://127.0.0.1:18080/webrtc";
+	await page.route(url, (route) =>
+		route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+	);
+	await page.goto(url);
+	return page.evaluate<Candidates>(`(${GATHER})()`);
+}
+
+test("unblocked WebRTC gathers a host candidate without an ICE server", async ({
+	run,
+}) => {
+	const got = await run.page(gather);
+	expect(
+		got.candidates.some((candidate) => candidate.includes(" typ host ")),
+		JSON.stringify(got),
+	).toBe(true);
 });
 
-test.for([false, true])("0030 suppresses UDP candidates with proxy=%s", async (proxied, { run }) => {
- const got = await run.page((page) => page.evaluate<Candidates>(GATHER), {
-  block_webrtc: true,
-  ...(proxied ? { proxy: { server: "socks5://127.0.0.1:1" } } : {}),
- });
- expect(got).toEqual({ candidates: [], sdp: ["c=IN IP4 0.0.0.0"] });
+test.for([
+	false,
+	true,
+])("0030 suppresses UDP candidates with proxy=%s", async (proxied, { run }) => {
+	const got = await run.page(gather, {
+		block_webrtc: true,
+		...(proxied ? { proxy: { server: "socks5://127.0.0.1:1" } } : {}),
+	});
+	expect(got).toEqual({ candidates: [], sdp: ["c=IN IP4 0.0.0.0"] });
 });

@@ -46,6 +46,7 @@ describe("camouwolf mcp against the local browser", () => {
 	let url: string;
 	let client: Client;
 	let uploads: string;
+	let secretsDir: string;
 
 	beforeAll(async () => {
 		site = http.createServer((request, response) => {
@@ -63,10 +64,8 @@ describe("camouwolf mcp against the local browser", () => {
 		url = `${origin}/`;
 		// The secret and the allowed domain are this origin; localhost, the
 		// same server under another name, is outside both.
-		const secrets = path.join(
-			fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-")),
-			"secrets.json",
-		);
+		secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-"));
+		const secrets = path.join(secretsDir, "secrets.json");
 		fs.writeFileSync(
 			secrets,
 			JSON.stringify({ [origin]: { password: PASSWORD } }),
@@ -110,6 +109,7 @@ describe("camouwolf mcp against the local browser", () => {
 		await client?.close();
 		site?.close();
 		if (uploads) fs.rmSync(uploads, { recursive: true, force: true });
+		if (secretsDir) fs.rmSync(secretsDir, { recursive: true, force: true });
 	});
 
 	const call = async (name: string, args: Record<string, unknown> = {}) => {
