@@ -24,18 +24,29 @@ rules:
       pattern: 'browser-cache/|/home/[a-z]|\.camouwolf-build/chromium/src/out'
 
   - id: no-window-on-a-desktop
-    decision: Every stage that launches a browser does it inside ci.browser.private_display().
-    why: >-
-      A CI stage run by hand on a workstation must not open a window on, or take
-      input focus from, the desktop of whoever is sitting at it.
+    decision: The Node browser test framework runs headless by default.
+    why: A test run on a workstation must leave desktop focus with its user unless they opt in.
+    required:
+      paths: [tests/browser.ts]
+      pattern: 'const headless = process\.env\.CAMOUWOLF_TEST_HEADED !== "1"'
+
+  - id: no-window-on-a-desktop-node-tests
+    decision: Node browser tests use the framework's launch mode.
+    why: A test file must not override the framework's headless default.
+    forbidden:
+      paths: ["tests/**/*.ts"]
+      except: ["tests/browser.ts"]
+      pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|no-headless)'
+
+  - id: no-window-on-a-desktop-python-stages
+    decision: Legacy Python browser stages still run in a private display.
+    why: These stages keep desktop focus with the user until they are retired.
     required:
       paths:
         - ci/run_playwright.py
         - ci/run_skiplist_audit.py
-        - ci/run_build_tester.py
         - ci/run_sundial.py
         - ci/run_install.py
-        - ci/run_native.py
       pattern: 'private_display\('
 
   - id: launches-go-through-the-launcher

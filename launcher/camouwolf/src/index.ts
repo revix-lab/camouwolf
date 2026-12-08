@@ -29,6 +29,7 @@ export {
 } from "./sync_api.js";
 export {
 	type LaunchOptions,
+	launchConfig,
 	launchOptions,
 	launchOptions as launch_options,
 } from "./utils.js";

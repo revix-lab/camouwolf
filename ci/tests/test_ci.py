@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from ci import _pytest as pytest_helpers
-from ci import release, results, run_build, run_build_tester, run_install, run_playwright, summarize, targets, versions
+from ci import release, results, run_build, run_install, run_playwright, summarize, targets, versions
 from ci._util import BINARY_ENV, REPO_ROOT, binary_from, read_upstream_sh
 from ci.pw_camouwolf_plugin import load_skiplist, merge_launch, parse_shard, shard_of, skip_reason
 from ci.run_prepare import is_transient
@@ -271,64 +271,6 @@ def test_playwright_runs_through_the_plugin_as_full_chromium() -> None:
 
 
 # ------------------------------------------------------------- build-tester policy
-
-
-def test_build_tester_imports_the_launcher_from_the_tree() -> None:
-    # CI's suite Python does not have the launcher installed, so a plain
-    # `import camouwolf` in the driver fails there and nowhere else.
-    import ast  # noqa: PLC0415
-
-    tree = ast.parse((REPO_ROOT / "tests" / "build-tester" / "run_tests.py").read_text())
-    named = [node.lineno for node in ast.walk(tree)
-             if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "camouwolf"
-             or isinstance(node, ast.Import) and any(a.name.split(".")[0] == "camouwolf" for a in node.names)]
-    assert not named, f"run_tests.py imports camouwolf directly at lines {named}; use ci.browser.import_launcher()"
-
-
-def test_build_tester_policy_names_every_category_once() -> None:
-    policy = run_build_tester.load_policy()
-    required, reported = set(policy["required_categories"]), set(policy["reported_categories"])
-    assert not required & reported
-    spec = importlib.util.spec_from_file_location("bt", REPO_ROOT / "tests" / "build-tester" / "run_tests.py")
-    source = (REPO_ROOT / "tests" / "build-tester" / "run_tests.py").read_text()
-    page = (REPO_ROOT / "tests" / "build-tester" / "page" / "checks.js").read_text()
-    emitted = set(re.findall(r'out\["([^"]+)"\] = \{\}', source)) | set(re.findall(r'checks\["([^"]+)"\] = \{\}', page))
-    emitted.add("Launch")
-    assert spec is not None
-    assert emitted == required | reported, (emitted - required - reported, (required | reported) - emitted)
-
-
-def build_tester_module():
-    spec = importlib.util.spec_from_file_location("bt", REPO_ROOT / "tests" / "build-tester" / "run_tests.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.mark.parametrize("languages, header", [
-    # Measured on Chromium 158: navigator.languages, then the Accept-Language tags.
-    (["ja-JP", "en-US", "en"], ["ja-JP", "ja", "en-US", "en"]),
-    (["fr-FR"], ["fr-FR", "fr"]),
-    (["de-DE", "de", "en-US", "en"], ["de-DE", "de", "en-US", "en"]),
-])
-def test_build_tester_expects_chromes_header_expansion(languages, header) -> None:
-    assert build_tester_module().header_languages(languages) == header
-
-
-@pytest.mark.parametrize("passed, served", [
-    ("de-DE,de", ["de-DE", "de", "en-US", "en"]),
-    ("ja-JP,ja", ["ja-JP", "en-US", "en"]),
-    ("fr-FR", ["fr-FR"]),
-])
-def test_build_tester_expects_the_off_the_record_language_list(passed, served) -> None:
-    options = {"args": ["--lang=x", f"--accept-lang={passed}"]}
-    assert build_tester_module().served_languages(options) == served
-
-
-def test_build_tester_flatten() -> None:
-    report = {"profiles": [{"name": "linux-0", "results": {"A": {"x": {"passed": True, "detail": ""}, "y": {"passed": False, "detail": "d"}}}}]}
-    assert run_build_tester.flatten(report) == [("linux-0", "A", "x", True, ""), ("linux-0", "A", "y", False, "d")]
 
 
 # ------------------------------------------------------------------ packaging
@@ -726,26 +668,6 @@ def test_packaging_fetches_the_font_bundle_first(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(run_build, "run", fake_run)
     assert run_build.main(["--results-dir", str(tmp_path)]) == 1
     assert calls[-1] == str(run_build.FETCH_FONTS)  # a failed fetch stops before packaging
-
-
-def test_the_suite_interpreter_has_what_tests_native_imports() -> None:
-    # run_native runs tests/native with the suite's interpreter, which once lacked psutil.
-    import ast
-    import sys
-
-    from ci import suite
-
-    native = REPO_ROOT / "tests" / "native"
-    local = {p.stem for p in native.glob("*.py")} | {"ci", "playwright"}
-    imported = set()
-    for path in native.glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Import):
-                imported |= {alias.name.split(".")[0] for alias in node.names}
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                imported.add(node.module.split(".")[0])
-    third_party = imported - set(sys.stdlib_module_names) - local
-    assert third_party <= set(suite._REQUIRED_MODULES), third_party - set(suite._REQUIRED_MODULES)
 
 
 def test_dead_patch_check_applies_the_series_in_order(tmp_path: Path) -> None:

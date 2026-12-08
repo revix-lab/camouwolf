@@ -16,9 +16,9 @@
   },
   "scripts": {
     "build": "rimraf dist && tsc",
-    "test": "pnpm build && vitest run --project core --project camouwolf --project mcp",
+    "test": "pnpm build && vitest run --config ../vitest.config.ts --project core --project camouwolf --project mcp",
     "typecheck": "tsc --noEmit",
-    "test:browser": "pnpm build && vitest run --project browser"
+    "test:browser": "pnpm build && vitest run --config ../vitest.config.ts --project mcp-browser"
   },
   "author": "JWriter20",
   "license": "MIT",
