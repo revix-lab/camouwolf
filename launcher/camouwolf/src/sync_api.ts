@@ -16,6 +16,7 @@ import {
 	contextIdentity,
 	createdContextId,
 	type GeolocationOption,
+	identityHumanize,
 	launchConfig,
 	type LaunchOptions,
 	launchDefaults,
@@ -94,7 +95,7 @@ export async function NewBrowser(
 	);
 	return attach(
 		browser,
-		kwargs.humanize,
+		identityHumanize(kwargs.humanize, kwargs.identity),
 		launchOs(resolved),
 		kwargs.i_know_what_im_doing,
 	);

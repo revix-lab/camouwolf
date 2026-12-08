@@ -725,6 +725,27 @@ export function handleScreenXY(
 	else camouwolfData["window.screenY"] = randomInt(screenY, 0);
 }
 
+/**
+ * The record with its window position settled, so fromFpgen reads it rather
+ * than drawing a screenY on every launch: a saved identity keeps its window
+ * where it was, as Chrome restores window bounds in a profile.
+ */
+export function settleWindowPosition(
+	fingerprint: Record<string, any>,
+): Record<string, any> {
+	const placed: Config = {};
+	castToProperties(placed, FPGEN_DATA, fingerprint);
+	handleScreenXY(placed, fingerprint);
+	const window = {
+		...(hasValue(fingerprint.window) ? fingerprint.window : {}),
+	};
+	for (const key of ["screenX", "screenY"]) {
+		const value = placed[`window.${key}`];
+		if (value !== undefined) window[key] = value;
+	}
+	return { ...fingerprint, window };
+}
+
 /** The OS key ('win', 'mac', 'lin') an fpgen fingerprint was recorded on. */
 export function fingerprintOs(fingerprint: Record<string, any>): OsKey | null {
 	const navigator = hasValue(fingerprint.navigator)
