@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { BrowserType } from "playwright-core";
+import {
+	type BrowserServer,
+	type BrowserType,
+	chromium,
+} from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Geolocation, Locale } from "../../core/src/locales.js";
 import { DefaultAddons } from "../src/addons.js";
@@ -16,6 +20,7 @@ import {
 } from "../src/exceptions.js";
 import { raw } from "../src/humanize.js";
 import * as localBrowser from "../src/local-browser.js";
+import { launchServer } from "../src/server.js";
 import { NewBrowser } from "../src/sync_api.js";
 import type {
 	CreateIdentityOptions,
@@ -24,7 +29,6 @@ import type {
 } from "../src/utils.js";
 import {
 	BUNDLE_EXE,
-	configOf,
 	DEFAULT_HOST,
 	fingerprints,
 	FIXTURES,
@@ -35,7 +39,7 @@ import {
 	warnings,
 } from "./launch-host.js";
 
-const { utilsDeps: deps } = utils;
+const { launchConfig, utilsDeps: deps } = utils;
 const M1 = "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)";
 const record = {
 	navigator: {
@@ -88,13 +92,28 @@ function create(options: CreateIdentityOptions = {}) {
 	);
 }
 
-function launch(identity: SavedIdentity, options: LaunchOptions = {}) {
-	return utils.launchOptions({ ...base, identity, ...options });
+async function launch(identity: SavedIdentity, options: LaunchOptions = {}) {
+	const browserType = stubBrowserType();
+	await NewBrowser(browserType.type, {
+		...base,
+		env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+		identity,
+		...options,
+	});
+	const recorded = browserType.launch.mock.lastCall?.[0];
+	if (!recorded) throw new Error("Expected NewBrowser to pass launch options");
+	return recorded;
 }
 
 function stubBrowserType() {
 	const browser = { contexts: () => [], newContext: vi.fn(), newPage: vi.fn() };
-	const launch = vi.fn().mockResolvedValue(browser);
+	const launch = vi
+		.fn<
+			(
+				options: NonNullable<Parameters<BrowserType["launch"]>[0]>,
+			) => Promise<typeof browser>
+		>()
+		.mockResolvedValue(browser);
 	return { browser, launch, type: { launch } as unknown as BrowserType };
 }
 
@@ -144,7 +163,7 @@ it("looks up the fresh exit exactly once per identity operation", async () => {
 	expect(freshIp).toHaveBeenCalledTimes(2);
 
 	const options = await quietly(() => launch(identity, { proxy }));
-	expect(configOf(options)["webrtc:ipv4"]).toBe(newIp);
+	expect(launchConfig(options)["webrtc:ipv4"]).toBe(newIp);
 	expect(freshIp).toHaveBeenCalledTimes(3);
 	expect(cachedIp).not.toHaveBeenCalled();
 });
@@ -172,7 +191,7 @@ it("saves the creation exit and keeps its place when only the IP changes", async
 		launch(identity, { proxy }),
 	);
 	expect(observed.error).toBeUndefined();
-	const config = configOf(observed.result!);
+	const config = launchConfig(observed.result!);
 	expect(config).toMatchObject({
 		timezone: paris.timezone,
 		"geolocation:latitude": 48.85,
@@ -198,8 +217,8 @@ it("replays the same config and switches after a JSON round trip", async () => {
 		.mockReturnValueOnce(secondToken);
 	const first = await quietly(() => launch(identity));
 	const second = await quietly(() => launch(identity));
-	const firstConfig = configOf(first);
-	const secondConfig = configOf(second);
+	const firstConfig = launchConfig(first);
+	const secondConfig = launchConfig(second);
 	for (const key of utils.PER_LAUNCH_KEYS)
 		expect(identity.configDigest).not.toHaveProperty([key]);
 	expect(firstConfig["canvas:farblingToken"]).toBe(firstToken);
@@ -250,9 +269,9 @@ it("keeps proxy data out of the saved identity and accepts a new password", asyn
 		Object.keys(identity.configDigest).some((key) => key.startsWith("webrtc:")),
 	).toBe(false);
 
-	const first = configOf(await quietly(() => launch(identity, { proxy })));
+	const first = launchConfig(await quietly(() => launch(identity, { proxy })));
 	const next = { ...proxy, password: "fixture-rotated-password" };
-	const second = configOf(
+	const second = launchConfig(
 		await quietly(() => launch(identity, { proxy: next })),
 	);
 	expect(Object.values(first["proxy:credentials"])).toEqual([
@@ -301,7 +320,7 @@ it("allows changing browser behaviour on an existing identity", async () => {
 			`--load-extension=${addon}`,
 		]),
 	);
-	expect(configOf(changed)).toMatchObject({
+	expect(launchConfig(changed)).toMatchObject({
 		allowAddonNewtab: true,
 		instantAnimations: true,
 		showcursor: true,
@@ -323,7 +342,7 @@ it("warns when only the saved user-agent digest is stale", async () => {
 
 it("warns for the config keys changed by a new browser version", async () => {
 	const identity = await create();
-	const before = configOf(await quietly(() => launch(identity)));
+	const before = launchConfig(await quietly(() => launch(identity)));
 	const newerVersion = localBrowser
 		.resolveVersion(BUNDLE_EXE)
 		.split(".")
@@ -332,7 +351,7 @@ it("warns for the config keys changed by a new browser version", async () => {
 	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(newerVersion);
 	const observed = await warnings.recordWarnings(() => launch(identity));
 	expect(observed.error).toBeUndefined();
-	const after = configOf(observed.result!);
+	const after = launchConfig(observed.result!);
 	const changes = Object.keys(identity.configDigest).filter(
 		(key) => !isDeepStrictEqual(before[key], after[key]),
 	);
@@ -431,7 +450,7 @@ it.each([
 		() => utils.checkExit(identity),
 		() => launch(identity),
 	]) {
-		const { error } = await warnings.recordWarnings(operation);
+		const { error } = await warnings.recordWarnings<unknown>(operation);
 		if (ipError || geoError) expect(error).toBe(ipError ?? geoError);
 		else expect(error).toBeInstanceOf(UnknownIPLocation);
 	}
@@ -457,7 +476,7 @@ it("reports only the changed host key and accepts its replacement digest", async
 	const options = await quietly(() =>
 		launch({ ...identity, configDigest: error.digest }),
 	);
-	expect(configOf(options)[key]).toBe(8);
+	expect(launchConfig(options)[key]).toBe(8);
 });
 
 it.each<[string, LaunchOptions]>([
@@ -502,7 +521,7 @@ it("allows unseeded humanize and browser config without a custom fingerprint war
 			}),
 		);
 		expect(observed.error).toBeUndefined();
-		expect(configOf(observed.result!)).toMatchObject({
+		expect(launchConfig(observed.result!)).toMatchObject({
 			certificates: ["AQID"],
 			allowAddonNewtab: true,
 		});
@@ -520,7 +539,7 @@ it("ignores identity options in the user's defaults file", async () => {
 	await withUserDefaults({ geoip: true, locale: "fr-FR" }, async () => {
 		const options = await quietly(() => launch(identity));
 		expect(options.args).toContain(`--lang=${identity.locale[0]}`);
-		expect(configOf(options).timezone).toBe(identity.timezone);
+		expect(launchConfig(options).timezone).toBe(identity.timezone);
 	});
 });
 
@@ -563,41 +582,82 @@ it("passes the saved seed to humanize when launching a browser", async () => {
 	);
 });
 
-it("rejects a saved identity alongside precomputed launch options", async () => {
+it.each([
+	["direct", {}],
+	["proxied", { proxy }],
+] as const)("launchOptions refuses a %s saved identity before checking its exit", async (_, options) => {
 	const identity = await create();
-	const options = await quietly(() =>
-		utils.launchOptions({ ...base, env: { BREAKPAD_DUMP_LOCATION: tmpdir() } }),
-	);
-	const { launch: launchStub, type } = stubBrowserType();
+	const freshIp = vi.spyOn(deps, "freshPublicIp");
+	const lookup = vi.spyOn(deps, "getGeolocation");
+	const probe = vi.spyOn(deps, "hostGpu");
+	const launchStub = vi
+		.spyOn(chromium, "launch")
+		.mockRejectedValue(new Error("unexpected browser launch"));
 	const { error } = await warnings.recordWarnings(() =>
-		NewBrowser(type, { from_options: options, identity }),
+		utils.launchOptions({ ...base, identity, ...options }),
 	);
 	expect.soft(error).toBeInstanceOf(ValueError);
-	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+	if (error instanceof ValueError) {
+		for (const entry of ["Camouwolf", "NewBrowser", "launchServer"])
+			expect.soft(error.message).toContain(entry);
+	}
+	expect.soft(freshIp.mock.calls.length, "fresh IP lookups").toBe(0);
+	expect.soft(lookup.mock.calls.length, "GeoIP lookups").toBe(0);
+	expect.soft(probe).not.toHaveBeenCalled();
+	expect(launchStub).not.toHaveBeenCalled();
 });
 
-it("rejects reuse and shallow copies of prepared identity launch options", async () => {
-	const identity = await create({ proxy });
-	const prepared = await quietly(() =>
-		launch(identity, { proxy, env: { BREAKPAD_DUMP_LOCATION: tmpdir() } }),
-	);
-	vi.spyOn(deps, "freshPublicIp").mockRejectedValue(
-		new InvalidIP("fixture exit is unavailable"),
-	);
+it("requires callers to pass an identity directly to NewBrowser", async () => {
+	const identity = await create();
 	const { launch: launchStub, type } = stubBrowserType();
-	for (const [attempt, from_options] of [
-		prepared,
-		prepared,
-		{ ...prepared },
-	].entries()) {
-		const { error } = await warnings.recordWarnings(() =>
-			NewBrowser(type, { from_options }),
-		);
-		expect.soft(error, `attempt ${attempt + 1}`).toBeInstanceOf(ValueError);
-		if (error instanceof ValueError)
-			expect.soft(error.message).toMatch(/\bpass\b.*\bidentity\b/i);
-	}
-	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+	const prepared = await warnings.recordWarnings(() =>
+		utils.launchOptions({ ...base, identity }),
+	);
+	expect.soft(prepared.error).toBeInstanceOf(ValueError);
+	const { error } = await warnings.recordWarnings(() =>
+		NewBrowser(type, {
+			from_options: { executablePath: BUNDLE_EXE },
+			identity,
+		}),
+	);
+	expect(error).toBeInstanceOf(ValueError);
+	expect(launchStub).not.toHaveBeenCalled();
+});
+
+it("launchServer checks the saved identity's fresh exit before launching", async () => {
+	const identity = await create({ proxy });
+	const freshIp = vi.spyOn(deps, "freshPublicIp").mockResolvedValue(newIp);
+	const server = {} as BrowserServer;
+	const launchStub = vi
+		.spyOn(chromium, "launchServer")
+		.mockImplementation(async () => {
+			expect(freshIp).toHaveBeenCalledTimes(1);
+			return server;
+		});
+	await expect(
+		quietly(() =>
+			launchServer({
+				...base,
+				identity,
+				proxy,
+				env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+			}),
+		),
+	).resolves.toBe(server);
+	expect(launchStub).toHaveBeenCalledTimes(1);
+	expect(launchConfig(launchStub.mock.calls[0][0]!)["webrtc:ipv4"]).toBe(newIp);
+});
+
+it("checkExit refuses an unknown saved identity version before lookup", async () => {
+	const identity = await create();
+	const freshIp = vi.spyOn(deps, "freshPublicIp");
+	const lookup = vi.spyOn(deps, "getGeolocation");
+	const { error } = await warnings.recordWarnings(() =>
+		utils.checkExit({ ...identity, version: 2 as SavedIdentity["version"] }),
+	);
+	expect.soft(error).toBeInstanceOf(ValueError);
+	expect.soft(freshIp).not.toHaveBeenCalled();
+	expect(lookup).not.toHaveBeenCalled();
 });
 
 it("uses the user's proxy and GeoIP defaults to create and check an identity", async () => {
@@ -682,7 +742,7 @@ it("replays the saved display bounds in both launch modes", async () => {
 		const options = await quietly(() => launch(identity, { headless }));
 		expect
 			.soft(
-				utils.launchConfig(options)["screen.width"],
+				launchConfig(options)["screen.width"],
 				headless ? "headless" : "headed",
 			)
 			.toBeLessThanOrEqual(display.width);
@@ -716,9 +776,9 @@ it("replays an identity after sorting its JSON object keys at every depth", asyn
 	expect(
 		Object.keys(identity.fingerprint.gpuInfo.adapter.default.limits),
 	).not.toEqual(Object.keys(limits).sort());
-	const original = configOf(await quietly(() => launch(identity)));
+	const original = launchConfig(await quietly(() => launch(identity)));
 	expect(original["webGpu:limits"]).toEqual(limits);
-	const reordered = configOf(await quietly(() => launch(sorted)));
+	const reordered = launchConfig(await quietly(() => launch(sorted)));
 	expect(reordered).toEqual(original);
 });
 
