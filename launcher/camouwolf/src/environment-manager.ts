@@ -518,8 +518,7 @@ export class EnvironmentManager extends EventEmitter {
 				([other, { state, browser }]) =>
 					other !== id &&
 					state === "running" &&
-					browser &&
-					browser.exit &&
+					browser?.exit !== undefined &&
 					canonicalIp(browser.exit.ip) === ip,
 			)
 			.map(([other]) => other);
