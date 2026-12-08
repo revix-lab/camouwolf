@@ -220,6 +220,83 @@ async function observedContext(
 	}
 }
 
+// A context of its own identity (0034) is Linux's: only there does the browser
+// hand a renderer the context's identity, and elsewhere it refuses NewContext
+// (tests/native/contexts.test.ts). The context half of each comparison runs
+// where contexts are supported.
+const perContextIdentity = process.platform === "linux";
+
+async function launchResults(
+	browser: Browser,
+	local: Awaited<ReturnType<typeof site>>,
+	config: Fields,
+	args: string[],
+): Promise<Report> {
+	const launch = await checkPage(
+		await browser.newPage({ viewport: null }),
+		local,
+		config,
+		servedLanguages(args),
+	);
+	return {
+		Launch: { launched: { passed: true, detail: "" } },
+		...launch,
+	};
+}
+
+async function contextResults(
+	browser: Browser,
+	local: Awaited<ReturnType<typeof site>>,
+	config: Fields,
+	args: string[],
+	index: number,
+): Promise<Report> {
+	const memory = config["navigator.deviceMemory"] === 8 ? 4 : 8;
+	const contextVariant = variants[(index + 2) % variants.length];
+	const { context, identity, languages } = await withIdentitySeed(
+		index + 5,
+		() =>
+			observedContext(browser, {
+				...contextVariant,
+				config: {
+					...contextVariant.config,
+					"navigator.deviceMemory": memory,
+				},
+				i_know_what_im_doing: true,
+			}),
+	);
+	try {
+		// Compare the launch after the new context exists so local settings cannot leak into it.
+		const results = await launchResults(browser, local, config, args);
+		results.Launch.contextIsAnotherMachine = {
+			passed:
+				identity["navigator.deviceMemory"] === memory &&
+				memory !== config["navigator.deviceMemory"],
+			detail: `expected context memory ${memory}; sent ${identity["navigator.deviceMemory"]}; launch ${config["navigator.deviceMemory"]}`,
+		};
+		const own = await checkPage(
+			await context.newPage(),
+			local,
+			identity,
+			languages,
+		);
+		for (const [category, checks] of Object.entries(own)) {
+			Object.assign(
+				(results[category] ??= {}),
+				Object.fromEntries(
+					Object.entries(checks).map(([name, check]) => [
+						`context:${name}`,
+						check,
+					]),
+				),
+			);
+		}
+		return results;
+	} finally {
+		await context.close();
+	}
+}
+
 test.for(
 	variants.map((options, index) => ({ options, index: String(index) })),
 )("identity macos-$index", async ({ options, index }, { run }) => {
@@ -229,67 +306,16 @@ test.for(
 	);
 	const local = await site();
 	try {
-		const memory = config["navigator.deviceMemory"] === 8 ? 4 : 8;
-		const contextVariant = variants[(Number(index) + 2) % variants.length];
-		const { context, identity, languages } = await withIdentitySeed(
-			Number(index) + 5,
-			() =>
-				observedContext(browser, {
-					...contextVariant,
-					config: {
-						...contextVariant.config,
-						"navigator.deviceMemory": memory,
-					},
-					i_know_what_im_doing: true,
-				}),
+		const results = perContextIdentity
+			? await contextResults(browser, local, config, args, Number(index))
+			: await launchResults(browser, local, config, args);
+		const result = summarize(results);
+		console.log(
+			`macos-${index}: ${result.passed} passed, ${result.failures.length} failed, ${result.observations.length} reported`,
 		);
-		try {
-			// Compare the launch after the new context exists so local settings cannot leak into it.
-			const launch = await checkPage(
-				await browser.newPage({ viewport: null }),
-				local,
-				config,
-				servedLanguages(args),
-			);
-			const own = await checkPage(
-				await context.newPage(),
-				local,
-				identity,
-				languages,
-			);
-			const results: Report = {
-				Launch: {
-					launched: { passed: true, detail: "" },
-					contextIsAnotherMachine: {
-						passed:
-							identity["navigator.deviceMemory"] === memory &&
-							memory !== config["navigator.deviceMemory"],
-						detail: `expected context memory ${memory}; sent ${identity["navigator.deviceMemory"]}; launch ${config["navigator.deviceMemory"]}`,
-					},
-				},
-				...launch,
-			};
-			for (const [category, checks] of Object.entries(own)) {
-				Object.assign(
-					(results[category] ??= {}),
-					Object.fromEntries(
-						Object.entries(checks).map(([name, check]) => [
-							`context:${name}`,
-							check,
-						]),
-					),
-				);
-			}
-			const result = summarize(results);
-			console.log(
-				`macos-${index}: ${result.passed} passed, ${result.failures.length} failed, ${result.observations.length} reported`,
-			);
-			for (const message of result.observations)
-				console.log(`reported: ${message}`);
-			expect(result.failures, result.failures.join("\n")).toEqual([]);
-		} finally {
-			await context.close();
-		}
+		for (const message of result.observations)
+			console.log(`reported: ${message}`);
+		expect(result.failures, result.failures.join("\n")).toEqual([]);
 	} finally {
 		try {
 			await run.close(browser);

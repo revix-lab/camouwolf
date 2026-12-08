@@ -67,11 +67,6 @@ chrome_version: >-
     the user agent and client hints then name a version whose features the binary does not have.
     Install the Camouwolf release built from that milestone instead.
 
-x86_identity_on_arm: >-
-    The identity claims an x86 CPU, but this host is ARM, and the browser reproduces another
-    CPU's arithmetic only on an x86 host. Canvas, audio and float results will be an ARM
-    machine's under an x86 identity. Launch on an x86 host for an x86 identity.
-
 canvas_noise: >-
     The identity is on another OS than this host, so canvas readback is farbled as Brave does
     it: per site, stable within a launch. A page that draws the same thing twice and compares

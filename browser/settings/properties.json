@@ -168,10 +168,6 @@
     "type": "str"
   },
   {
-    "property": "cpu:identity",
-    "type": "str"
-  },
-  {
     "property": "AudioContext:sampleRate",
     "type": "uint"
   },

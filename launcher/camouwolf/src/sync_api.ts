@@ -222,14 +222,20 @@ export async function NewContext(
 		try {
 			const before = await session.send("Target.getBrowserContexts");
 			const context = await browser.newContext(options);
-			const contextId = createdContextId(
-				before,
-				await session.send("Target.getBrowserContexts"),
-			);
-			await (session as any).send(
-				"Target.setBrowserContextIdentity",
-				setContextIdentityParams(contextId, identity, languages),
-			);
+			try {
+				const contextId = createdContextId(
+					before,
+					await session.send("Target.getBrowserContexts"),
+				);
+				await (session as any).send(
+					"Target.setBrowserContextIdentity",
+					setContextIdentityParams(contextId, identity, languages),
+				);
+			} catch (error) {
+				// A context without its identity would answer as the launch.
+				await context.close();
+				throw error;
+			}
 			return context;
 		} finally {
 			await session.detach();

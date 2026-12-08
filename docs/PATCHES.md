@@ -1,6 +1,6 @@
 # The patch series
 
-45 diffs in `browser/patches/`, applied in `series` order against the Chromium
+42 diffs in `browser/patches/`, applied in `series` order against the Chromium
 tag pinned in `browser/upstream.sh`.
 
 Two rules govern all of them:
@@ -116,9 +116,23 @@ brand is part of Camouwolf Pro.
 
 ### 0004 — screen
 
-`screen.cc`, `media_values.cc`. Width, height, avail rect, colour depth, pixel
-depth, `isExtended`, and the `device-width` / `device-height` media features,
-which a `matchMedia` probe would otherwise answer from the host's screen.
+`screen.cc`, `media_values.cc`, `display_util.cc`. Width, height, avail rect,
+colour depth, pixel depth, `isExtended`, and the `device-width` /
+`device-height` media features, which a `matchMedia` probe would otherwise
+answer from the host's screen.
+
+The colour depth is set where the browser turns a display into the
+`ScreenInfo` a renderer reads (`DisplayUtil::DisplayToScreenInfo`): `depth`
+from `screen.colorDepth` and `depth_per_component` as a third of it. Both
+`screen.colorDepth` and the `color` media feature read that `ScreenInfo`, so
+they agree, as on a real Mac: 24 bits matches `(color: 8)` and 30 bits, an
+HDR display's, matches `(color: 10)`. A getter override answered 30 while
+`(color: 8)` matched. Chrome without hardware acceleration reports an HDR
+display as 24 bits (`DisableHdrAndHighBitDepth`), and so does this build.
+`color-gamut` and `dynamic-range` are not claimed: they come from the
+display's colour spaces, which the compositor draws with. Headless they answer
+`srgb` and `standard` at either depth, where a real Mac reporting 30 bits has
+an HDR display and matches `p3` and `(dynamic-range: high)`.
 
 `screen.pixelDepth` falls back to `screen.colorDepth` when absent, which is
 Chrome's own invariant; the key exists because Camoufox fingerprints carry both.
@@ -444,38 +458,6 @@ Camoufox does this by pruning the platform font list behind
 `kFontSystemWhitelistPref`. Chromium has no such pref, so the gate goes on the
 selector instead.
 
-### 0022 — the platform UI font
-
-`font_cache.cc` (the `system-ui` generic) and
-`layout_theme_font_provider_default.cc` (the CSS2 system-font keywords).
-
-One patch, not the two Camoufox carries, because these are the same question asked
-through two APIs: *what is this platform's UI font?* A page that gets Segoe UI
-from `system-ui` and Arial from `font: menu` has found a machine that does not
-exist. CreepJS's headless detector probes all six CSS2 keywords —  `caption`,
-`icon`, `menu`, `message-box`, `small-caption`, `status-bar`.
-
-The detail worth reading upstream for rather than assuming: **only three of the
-six differ on Windows.** `layout_theme_font_provider_win.cc` routes
-`small-caption`, `menu` and `status-bar` through the NONCLIENTMETRICS the
-browser reads off the OS — normally Segoe UI — and lets `caption`, `icon` and
-`message-box` fall through to `DefaultGUIFont()`, which is `"Arial"` on every
-platform. Answering Segoe UI for all six would be exactly as wrong as answering
-Arial for all six.
-
-Linux needs no spoof: real Chrome on Linux uses the same `_default.cc` file, so
-the unspoofed answer is already right. macOS is untouched — `SystemFontPlatformData`
-is compiled out on Mac and `LayoutThemeMac` handles the keywords on a separate
-path, and `linux → macos` is refused by the launcher anyway.
-
-Keyed on `navigator.platform`, matching 0019, so it cannot drift out of step
-with the identity the rest of the series serves.
-
-There is also an interaction with 0021 worth knowing: these keywords resolve to
-a concrete family name, which then passes through the font-list gate. A Windows
-identity whose drawn font list omitted Segoe UI would get no system font at
-all — which is why the launcher's Windows font manifest always carries it.
-
 ### 0024 — touch points
 
 `navigator_events.cc`, `slow_web_preference_cache.cc`. `navigator.maxTouchPoints`
@@ -543,12 +525,29 @@ itself feeds ICU the UI locale; `en-US`, `en-GB`, `pt-BR`, `es-419`, `zh-CN`
 keep their region because those are UI locales. So the launcher should write
 the tag *real Chrome's UI would resolve* for the identity, not blindly
 `languages[0]` — a key of its own lets it. Unset, upstream's mapping of
-`--lang` applies, which is already Chrome's.
+`--lang` applies, which is already Chrome's; on macOS that needs 0049.
 
 It outranks CDP's `Emulation.setLocaleOverride` (Playwright's `locale`
 option), which funnels through the same function: with the key set that
 override is accepted and has no effect, so the two must not be set to
 different values.
+
+### 0049 — the UI language on macOS
+
+`ui/base/l10n/l10n_util_mac.mm`. Chrome on macOS ignores `--lang` and takes its
+UI language from the user's preferred languages in macOS
+(`OverrideLocaleWithCocoaLocale`). That language is the browser's application
+locale: the `.pak` whose strings a page sees (`validationMessage`), the
+`--lang` the browser hands every renderer, and through it ICU's default locale,
+which is Intl's. So a German identity launched with `--lang=de-DE` on a Mac set
+to Chinese read `zh-CN` from `Intl.DateTimeFormat().resolvedOptions()` and
+"请填写此字段。" from a required field. With the patch `--lang` stands in for the
+preferred language, as on Linux and Windows, and goes through the same
+`CheckAndResolveLocale` to a locale the app bundle ships (`de-DE` → `de`, whose
+`de.lproj/locale.pak` is in the framework). The values are real German
+Chrome's: Intl `de`, "Fülle dieses Feld aus.". Without `--lang` nothing
+changes. [`tests/native/ui-locale.test.ts`](../tests/native/ui-locale.test.ts)
+checks Intl in a window and a worker, and `validationMessage`.
 
 ### 0027 — AudioContext device properties
 
@@ -754,6 +753,12 @@ for the context.
 
 **How.**
 
+- **Linux only.** On every other platform the command fails with "A context
+  identity is supported only on Linux" before it changes anything, and the
+  launchers' `NewContext()` closes the context it made and throws: a renderer
+  takes its identity from a file only Linux hands it, so a context there would
+  answer as the launch in its pages and as itself in its headers. A plain
+  `new_context()` keeps the launch's identity.
 - `Target.setBrowserContextIdentity(browserContextId, identity, languages)`,
   a CDP command in chrome's `TargetHandler`, stores the identity (the same JSON
   as `CAMOU_CONFIG`) against the browser context with
@@ -777,8 +782,7 @@ for the context.
   `CamouwolfConfig::ForContext(context)`, or runs under a `ScopedIdentity`:
   client hints, the user agent of navigations, prefetches, shared and service
   workers, touch points (0024), the WebRTC addresses the socket dispatcher
-  hands the network service (0031), and the voices the speech engine lists
-  (0032).
+  hands the network service (0031), and the voices the speech engine lists.
 - The network service is shared by every context, so it is told rather than
   asked: `NetworkContext.SetUserAgent` gives a context's network context the
   user agent requests without one take, such as a worker's script fetch.
@@ -851,28 +855,6 @@ The launcher claims a desktop on mains power (charging, level 1): what Chrome
 reports for a machine with no battery on Windows, macOS and Linux, and fpgen
 records no battery. A caller can pass other values in `config`; a frozen
 discharging level is itself unusual, so only do so with a reason.
-
-### 0032 — speech synthesis engine
-
-`content/browser/speech/tts_linux.cc`. 0012 gives the page the identity's voices,
-but on a host without speech-dispatcher every `speak()` fired only `error`
-(`synthesis-failed`) within a few milliseconds, where a real machine starts,
-reports boundaries and ends. With a `voices` key the Linux TTS platform speaks
-those voices itself, silently, with the events of the claimed OS's engine:
-
-- a local voice fires `start`, a `word` boundary per whitespace-separated word
-  (macOS and Windows), a `sentence` boundary at each sentence (Windows' SAPI
-  sends both), and `end`. A Linux identity's voices fire `start` and `end`
-  only, as speech-dispatcher does.
-- a network voice (`Google …`) fires `start` and `end`, no boundaries.
-
-The pace is measured on macOS Chrome 153 with a 56-character sentence: a local
-voice starts after about 4 ms and ends after about 3.3 s (57 ms a character
-after a 110 ms lead); a network voice starts after about 409 ms and ends after
-about 5 s. Everything after `start` scales with `1 / rate`, as it did there.
-`pause()`, `resume()` and `cancel()` behave as on a real engine. With no
-`voices` key nothing changes. The voices are read when they are listed, under
-the calling context's identity (0034), so a context speaks its own.
 
 ### 0033 — platform key bindings
 
@@ -1015,41 +997,18 @@ host (`no-readback-noise` in `ci/tribal-rules.yml`). On the host's OS it claims
 the host's GPU where fpgen recorded it and leaves the canvas unfarbled either
 way: a farbled canvas is a tell a page finds without any database.
 
-### 0048 — another CPU's arithmetic in Skia and Opus (`cpu:identity`)
+## Audit for the macOS build
 
-`skia_utils.cc` and Skia's `opts` tiers, with the whole files in
-`browser/additions/camouwolfskia/`; ported from Camoufox. A software canvas
-reads differently by CPU: Intel's and AMD's `RCPPS`/`RSQRTPS` estimates differ
-in their low bits, and an ARM machine runs Skia's NEON code, which rounds its
-blends and unpremultiplies differently. `cpu:identity` (`intel`, `amd` or
-`arm64`) names the identity's CPU, and `InitializeSkia` tells Skia which one to
-reproduce before `SkGraphics::Init()` picks the tiers:
+The build is an arm64 Mac claiming macOS. A patch was removed only when reading
+its code proved it never changes what that build does: every hunk compiled out
+on the Mac, or acting only on a value that describes another OS or CPU.
 
-- another x86 vendor: the AVX2 and SSE estimates are read from that vendor's
-  recorded tables (`SkCpuEstimateTables.h`, generated by
-  `scripts/gen-cpu-estimate-tables.py` from `tests/cpu-estimates/recorded`);
-- `arm64` on an x86 host: the `_neonemu` builds of Skia's AArch64 code, with
-  `SkNeonEmu.h` standing in for `arm_neon.h`;
-- the host's own vendor: the host's instructions.
+| Patch | Decision | Evidence |
+| --- | --- | --- |
+| 0022 system-ui font | removed | The `system-ui` hunk sits inside `#if !BUILDFLAG(IS_MAC)` in `font_cache.cc`. The CSS2 keyword hunk acts only when `navigator.platform` is `Win32`, which a macOS identity never claims. |
+| 0032 speech engine | removed | It changes only `content/browser/speech/tts_linux.cc`, which a Mac build does not compile. macOS speaks with its own engine. |
+| 0048 CPU arithmetic | removed, with `browser/additions/camouwolfskia/`, `camouwolfopus/`, `tests/cpu-estimates/`, `scripts/gen-cpu-estimate-tables.py` and the `cpu:identity` key | `CamouwolfConfig::EmulatedCpu()` answered `kHost` off x86, so `sk_cpu_estimates()` is null and `sk_cpu_emulates_arm64()` false. Every Skia hook is under `SK_CPU_X86` or `!SK_ARM_HAS_NEON`. The NEON blends moved to `SkBlitRow_D32_neon.inc` were byte-identical to upstream's. Opus on arm64 presumes NEON without run-time detection, so `celt_inner_prod` ignores the `arch` the patch passed. |
+| 0019 web features | kept | Web Bluetooth answers as a machine without an adapter (`web-bluetooth-has-no-adapter`). |
+| 0018, 0020, 0029, 0033 | kept, not audited | Windows-related patches, left as they are by the user's decision. |
 
-When the key is present the AVX-512 tier is never taken, so the output follows
-the claim and not the host's generation (`cpu-identity-draws-avx2` in
-`ci/tribal-rules.yml`). Without the key the host's tiers run unchanged. An ARM
-host reproduces nothing; it can claim only `arm64`.
-
-Opus (`browser/additions/camouwolfopus/`) follows Skia's state, set beside it
-in `InitializeSkia`, so the two cannot disagree. Every Opus user that handles
-page content (WebCodecs, MediaRecorder, WebRTC, media playback) runs in the
-renderer, which gets there first. The encoder's PVQ search (`vq_sse2.c`) reads
-its `RCPPS`/`RSQRTPS` from Skia's table. For `arm64`, a new arch level (5)
-runs the kernels Chromium's arm64 build runs: NEON `inner_prod`,
-`dual_inner_prod` and `pitch_xcorr` (`celt_neonemu.c`, with fused
-multiply-adds) and plain C for the rest. Camoufox's MDCT, deemphasis and comb
-filter emulation is not ported, because it reproduced Firefox's arm64 assembly
-and Chromium's arm64 build has none. In arm64 mode, across 76 encode and decode
-settings, the x86 output equals Chromium's arm64 Opus on an Apple Silicon Mac
-byte for byte.
-
-`python3 tests/cpu-estimates/check.py` checks the tables: both vendors' hashes
-over all 2^32 inputs against the recorded CPUs, and the host's own vendor bit
-for bit against its native instructions.
+Every other patch serves the macOS identity and was not a removal candidate.

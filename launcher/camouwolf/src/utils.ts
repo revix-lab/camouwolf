@@ -2001,15 +2001,6 @@ export async function drawIdentity(
 		);
 	}
 
-	const identityCpu = coherence.cpuIdentity(
-		config["webGl:renderer"],
-		config["navigator.hardwareConcurrency"],
-		targetOs,
-		config["userAgentData.architecture"],
-		cpuClaim ? cpuClaim[1] : null,
-	);
-	if (identityCpu) setDefault(config, "cpu:identity", identityCpu);
-
 	validateConfig(config);
 
 	return { languages, targetOs };

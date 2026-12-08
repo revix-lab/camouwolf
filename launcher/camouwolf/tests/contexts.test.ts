@@ -34,13 +34,22 @@ class FakeBrowser {
 	closed = false;
 	calls: Array<[string, any]> = [];
 	identities: any[] = [];
+	/** What Target.setBrowserContextIdentity answers, when it fails. */
+	identityError: Error | null = null;
+	closedContexts = 0;
 	contexts() {
 		return [];
 	}
 	on() {}
 	async newContext(options?: any) {
 		this.calls.push(["newContext", options]);
-		return { pages: () => [], on() {} };
+		return {
+			pages: () => [],
+			on() {},
+			close: async () => {
+				this.closedContexts++;
+			},
+		};
 	}
 	/** Lists a context per newContext() and records the identities set. */
 	async newBrowserCDPSession() {
@@ -54,6 +63,7 @@ class FakeBrowser {
 					};
 				}
 				expect(method).toBe("Target.setBrowserContextIdentity");
+				if (this.identityError) throw this.identityError;
 				this.identities.push(params);
 				return {};
 			},
@@ -332,6 +342,17 @@ describe("NewContext", () => {
 			"localStorage",
 		);
 		expect(browser.calls).toEqual([]);
+	});
+
+	it("closes the context the browser refuses an identity", async () => {
+		const browser = await berlin();
+		browser.identityError = new Error(
+			"Protocol error (Target.setBrowserContextIdentity): A context identity is supported only on Linux",
+		);
+		await expect(NewContext(browser as any)).rejects.toThrow(
+			browser.identityError.message,
+		);
+		expect(browser.closedContexts).toBe(1);
 	});
 
 	it("refuses to guess between two new contexts", () => {

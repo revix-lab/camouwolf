@@ -57,15 +57,6 @@ install_if_changed "$REPO/browser/additions/camouwolfucrt/camouwolf_ucrt_pow_tab
 install_if_changed "$REPO/browser/additions/camouwolfp2p/camouwolf_proxied_p2p.h" "$SRC/services/network/p2p/camouwolf_proxied_p2p.h"
 install_if_changed "$REPO/browser/additions/camouwolfp2p/camouwolf_proxied_p2p.cc" "$SRC/services/network/p2p/camouwolf_proxied_p2p.cc"
 
-# Another CPU's arithmetic in Skia and Opus (the cpu:identity patch): recorded
-# estimate tables and x86 builds of their AArch64 code, each laid out as the
-# library's own tree.
-for lib in skia opus; do
-  while IFS= read -r -d '' src; do
-    install_if_changed "$src" "$SRC/third_party/$lib/${src#"$REPO/browser/additions/camouwolf$lib/"}"
-  done < <(find "$REPO/browser/additions/camouwolf$lib" -type f -print0)
-done
-
 # 2. branding art
 #
 # browser/branding/ mirrors chrome/app/theme/ one-for-one, so this is a plain

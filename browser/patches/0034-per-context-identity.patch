@@ -47,7 +47,7 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.h b/chrome/browser/
 diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser/devtools/protocol/target_handler.cc
 --- a/chrome/browser/devtools/protocol/target_handler.cc
 +++ b/chrome/browser/devtools/protocol/target_handler.cc
-@@ -7,9 +7,14 @@
+@@ -7,9 +7,15 @@
  #include <ranges>
  #include <string_view>
  
@@ -56,13 +56,14 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +#include "base/json/json_writer.h"  // CAMOUWOLF
  #include "base/notreached.h"
 +#include "base/strings/string_util.h"  // CAMOUWOLF
++#include "build/build_config.h"  // CAMOUWOLF
  #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
  #include "chrome/browser/devtools/devtools_browser_context_manager.h"
 +#include "chrome/browser/profiles/profile.h"  // CAMOUWOLF
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-@@ -21,12 +26,19 @@
+@@ -21,12 +27,19 @@
  #include "chrome/browser/ui/navigator/browser_navigator_params.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/common/webui_url_constants.h"
@@ -82,11 +83,10 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
  #include "ui/base/page_transition_types.h"
  #include "ui/base/window_open_disposition.h"
  #include "ui/gfx/geometry/rect.h"
-@@ -89,6 +101,73 @@
-       ChromeDevToolsManagerDelegate::GetInstance();
+@@ -90,6 +103,82 @@
    if (delegate)
      delegate->UpdateDeviceDiscovery();
-+  return protocol::Response::Success();
+   return protocol::Response::Success();
 +}
 +
 +// CAMOUWOLF: a context created over CDP takes an identity of its own.
@@ -105,6 +105,14 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +    return protocol::Response::ServerError(
 +        "Cannot set an identity from untrusted client");
 +  }
++#if !BUILDFLAG(IS_LINUX)
++  // A renderer takes its context's identity from the file the browser hands
++  // it at launch, and only Linux hands it one. Accepted here, the context's
++  // pages would answer as the launch while its headers answered as the
++  // context.
++  return protocol::Response::ServerError(
++      "A context identity is supported only on Linux");
++#else
 +  Profile* profile =
 +      DevToolsBrowserContextManager::GetInstance().GetProfileById(
 +          browser_context_id);
@@ -153,9 +161,11 @@ diff --git a/chrome/browser/devtools/protocol/target_handler.cc b/chrome/browser
 +      [&](content::StoragePartition* partition) {
 +        partition->GetNetworkContext()->SetUserAgent(user_agent);
 +      });
-   return protocol::Response::Success();
++  return protocol::Response::Success();
++#endif
  }
  
+ protocol::Response TargetHandler::CreateTarget(
 diff --git a/content/browser/devtools/protocol/target_handler.h b/content/browser/devtools/protocol/target_handler.h
 --- a/content/browser/devtools/protocol/target_handler.h
 +++ b/content/browser/devtools/protocol/target_handler.h

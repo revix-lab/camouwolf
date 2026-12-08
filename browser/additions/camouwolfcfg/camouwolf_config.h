@@ -166,13 +166,6 @@ class BASE_EXPORT CamouwolfConfig {
   // The whole parsed object, for patches that iterate (font list, voices).
   const DictValue& AsDict() const { return dict_; }
 
-  // The CPU whose arithmetic this process reproduces: cpu:identity when it
-  // names a CPU other than the host's, kHost when it is absent or the host's.
-  // An ARM host cannot reproduce an x86 one and answers kHost; the launcher
-  // warns of that.
-  enum class Cpu { kHost, kIntel, kAmd, kArm64 };
-  Cpu EmulatedCpu() const;
-
  private:
   friend class NoDestructor<CamouwolfConfig>;
   CamouwolfConfig();

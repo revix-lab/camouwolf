@@ -40,16 +40,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
    return GetRect(/*available=*/false).width();
  }
  
-@@ -109,36 +125,60 @@
-   if (!DomWindow()) {
-     return unknown_color_depth;
-   }
-+  if (const auto v = base::CamouwolfConfig::Get().GetUint32("screen.colorDepth")) {
-+    return *v;
-+  }
-   return GetScreenInfo().depth == 0
-              ? unknown_color_depth
-              : base::saturated_cast<unsigned>(GetScreenInfo().depth);
+@@ -115,30 +131,51 @@
  }
  
  unsigned Screen::pixelDepth() const {
@@ -101,7 +92,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
    return GetRect(/*available=*/true).width();
  }
  
-@@ -163,6 +203,15 @@
+@@ -163,6 +200,15 @@
    auto* context = GetExecutionContext();
    if (!context->IsFeatureEnabled(
            network::mojom::PermissionsPolicyFeature::kWindowManagement)) {
@@ -152,3 +143,28 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
    DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
    const display::ScreenInfo& screen_info =
        frame->GetPage()->GetChromeClient().GetScreenInfo(*frame);
+diff --git a/ui/display/display_util.cc b/ui/display/display_util.cc
+--- a/ui/display/display_util.cc
++++ b/ui/display/display_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "ui/display/display_util.h"
+ 
++#include "base/camouwolf_config.h"  // CAMOUWOLF
+ #include "base/notreached.h"
+ #include "build/build_config.h"
+ #include "ui/display/display.h"
+@@ -22,6 +23,13 @@
+   screen_info->display_color_spaces = display.GetColorSpaces();
+   screen_info->depth = display.color_depth();
+   screen_info->depth_per_component = display.depth_per_component();
++  // CAMOUWOLF: the identity's colour depth, set on the ScreenInfo that both
++  // screen.colorDepth and the `color` media feature read, so they agree as on
++  // a real Mac: 24 bits at 8 a component, or 30 at 10 on an HDR display.
++  if (const auto depth = base::CamouwolfConfig::Get().GetInt("screen.colorDepth")) {
++    screen_info->depth = *depth;
++    screen_info->depth_per_component = *depth / 3;
++  }
+   screen_info->is_monochrome = display.is_monochrome();
+ 
+   // TODO(crbug.com/41478398): Expose panel orientation via a proper web
