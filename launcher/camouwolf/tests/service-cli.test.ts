@@ -1,8 +1,11 @@
 import * as childProcess from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import * as fsSync from "node:fs";
 import { chmod, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
+import {
+	createServer as createHttpServer,
+	type ServerResponse,
+} from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,9 +114,20 @@ it("makes concurrent ensureService callers converge on the one service they star
 	const start = vi.fn((root: string, logFile: string) => {
 		expect(root).toBe(fixture.root);
 		expect(logFile).toBe(fixture.logFile);
-		attempts.push(gate.promise.then(() => fixture.start()));
+		const abort = new AbortController();
+		const attempt = gate.promise.then(() =>
+			fixture.start({ signal: abort.signal }),
+		);
+		attempts.push(attempt);
 		if (attempts.length === callers) gate.resolve();
-		return { pid: process.pid, end: vi.fn() };
+		return {
+			cancel: async () => {
+				abort.abort();
+				return (await attempt)
+					? ("published" as const)
+					: ("cancelled" as const);
+			},
+		};
 	});
 	const clients = Array.from({ length: callers }, () =>
 		ensureService({
@@ -193,7 +207,7 @@ it("stops the daemon through stopService and reports that it is no longer runnin
 	const service = await fixture.launch();
 	await expect(
 		stopService({ root: fixture.root, timeoutMs: 3000 }),
-	).resolves.toEqual({ ok: true, filesLeft: false });
+	).resolves.toEqual({ ok: true, failed: [], filesLeft: [] });
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(0);
 	expect(fixture.manager.stopAll).toHaveBeenCalledTimes(1);
 	await expect(serviceStatus(fixture.root)).resolves.toEqual({
@@ -210,8 +224,11 @@ it("runService drains and removes its files after SIGTERM", async () => {
 	});
 	try {
 		await expect
-			.poll(() => process.listenerCount("SIGTERM"), { timeout: 3000 })
-			.toBe(listeners + 1);
+			.poll(async () => (await serviceStatus(fixture.root)).state, {
+				timeout: 3000,
+			})
+			.toBe("running");
+		expect(process.listenerCount("SIGTERM")).toBe(listeners + 1);
 		expect(process.emit("SIGTERM")).toBe(true);
 		await expect(
 			deadline(completion, "termination signal shutdown"),
@@ -265,14 +282,19 @@ it("opens the UI on loopback with a one-time code and no token in the URL", asyn
 	expect(target).not.toContain(service.token);
 });
 
-it("spawns the detached daemon without inheriting DEBUG or NODE_DEBUG", () => {
-	const unref = vi.fn();
-	const kill = vi.fn();
-	const spawn = vi.spyOn(childProcess, "spawn").mockReturnValue({
-		pid: 123,
-		unref,
-		kill,
-	} as unknown as childProcess.ChildProcess);
+it("spawns the detached daemon with a cancellation channel and without debug output", async () => {
+	const child = Object.assign(new EventEmitter(), {
+		connected: true,
+		unref: vi.fn(),
+		kill: vi.fn(),
+		send: vi.fn(),
+		disconnect: vi.fn(() => {
+			child.connected = false;
+		}),
+	});
+	const spawn = vi
+		.spyOn(childProcess, "spawn")
+		.mockReturnValue(child as unknown as childProcess.ChildProcess);
 	vi.spyOn(utils.utilsDeps, "environ").mockReturnValue({
 		CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
 	});
@@ -281,7 +303,6 @@ it("spawns the detached daemon without inheriting DEBUG or NODE_DEBUG", () => {
 	vi.stubEnv("CAMOUWOLF_SERVICE_TEST_VALUE", "untouched");
 
 	const owned = spawnService(fixture.root, fixture.logFile);
-	expect(owned.pid).toBe(123);
 	expect(spawn).toHaveBeenCalledTimes(1);
 	expect(spawn.mock.calls[0]).toMatchObject([
 		process.execPath,
@@ -289,6 +310,7 @@ it("spawns the detached daemon without inheriting DEBUG or NODE_DEBUG", () => {
 			expect.stringMatching(/cli\.js$/),
 			"service",
 			"run",
+			"--client",
 			"--root",
 			fixture.root,
 			"--log",
@@ -296,16 +318,23 @@ it("spawns the detached daemon without inheriting DEBUG or NODE_DEBUG", () => {
 		],
 		{
 			detached: true,
-			stdio: "ignore",
+			stdio: ["ignore", "ignore", "ignore", "ipc"],
 			env: { CAMOUWOLF_SERVICE_TEST_VALUE: "untouched" },
 		},
 	]);
 	const options = spawn.mock.calls[0][2];
 	expect(options?.env).not.toHaveProperty("DEBUG");
 	expect(options?.env).not.toHaveProperty("NODE_DEBUG");
-	expect(unref).toHaveBeenCalledTimes(1);
-	owned.end();
-	expect(kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+	expect(child.unref).toHaveBeenCalledTimes(1);
+	const cancelled = owned.cancel(500);
+	expect(child.send).toHaveBeenCalledExactlyOnceWith(
+		"cancel",
+		expect.any(Function),
+	);
+	child.emit("message", "published");
+	await expect(cancelled).resolves.toBe("published");
+	expect(child.disconnect).toHaveBeenCalledOnce();
+	expect(child.kill).not.toHaveBeenCalled();
 });
 
 it("reports absent for a free lock even when a stale service record exists", async () => {
@@ -344,7 +373,7 @@ it("waits out a draining service before starting a replacement", async () => {
 	const start = vi.fn(() => {
 		expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(false);
 		attempt = fixture.start();
-		return { pid: process.pid, end: vi.fn() };
+		return { cancel: async () => "published" as const };
 	});
 	const client = ensureService({
 		root: fixture.root,
@@ -468,7 +497,11 @@ it("waits to return a stop result while the manager drains and refuses a second 
 	} finally {
 		gate.resolve();
 	}
-	await expect(stop).resolves.toEqual({ ok: true, filesLeft: false });
+	await expect(stop).resolves.toEqual({
+		ok: true,
+		failed: [],
+		filesLeft: [],
+	});
 	await expect(service.closed).resolves.toBe(0);
 	expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(false);
 });
@@ -508,7 +541,7 @@ it.each([
 				sent = true;
 				replied.resolve();
 			});
-			response.end('{"ok":true}');
+			response.end('{"ok":true,"failed":[],"filesLeft":[]}');
 		}
 	});
 	await once(server.listen(0, "127.0.0.1"), "listening");
@@ -541,7 +574,11 @@ it.each([
 					[field]: field === "pid" ? state.pid + 1 : "2000-01-02T00:00:00.000Z",
 				}),
 			);
-			await expect(stop).resolves.toEqual({ ok: true, filesLeft: false });
+			await expect(stop).resolves.toEqual({
+				ok: true,
+				failed: [],
+				filesLeft: [],
+			});
 			expect(lockHeld(lock)).toBe(true);
 		});
 	} finally {
@@ -562,7 +599,7 @@ it.each([
 	);
 	await expect(
 		stopService({ root: fixture.root, timeoutMs: 3000 }),
-	).resolves.toEqual({ ok: false, failed: ids, filesLeft: false });
+	).resolves.toEqual({ ok: false, failed: ids, filesLeft: [] });
 	await expect(service.closed).resolves.toBe(1);
 	for (const file of [SERVICE_FILE, LOCK_FILE])
 		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
@@ -725,7 +762,7 @@ it("reports an unwritable log once and continues serving until stopped", async (
 		).toHaveLength(1);
 		await expect(
 			stopService({ root: fixture.root, timeoutMs: 3000 }),
-		).resolves.toEqual({ ok: true, filesLeft: false });
+		).resolves.toEqual({ ok: true, failed: [], filesLeft: [] });
 		await expect(deadline(completion, "log failure shutdown")).resolves.toBe(0);
 	} finally {
 		stderr.mockRestore();
@@ -763,8 +800,8 @@ it("retries when the first detached start loses the service lock", async () => {
 	await staleState();
 	const attempts: Promise<Service | null>[] = [];
 	const lost = Promise.withResolvers<Service | null>();
-	const firstEnded = vi.fn();
-	const winnerEnded = vi.fn();
+	const firstCancel = vi.fn(async () => "cancelled" as const);
+	const winnerCancel = vi.fn(async () => "published" as const);
 	const start = vi.fn(() => {
 		const first = attempts.length === 0;
 		const attempt = first
@@ -776,9 +813,7 @@ it("retries when the first detached start loses the service lock", async () => {
 				)
 			: fixture.start();
 		attempts.push(attempt);
-		return first
-			? { pid: process.pid + 1, end: firstEnded }
-			: { pid: process.pid, end: winnerEnded };
+		return first ? { cancel: firstCancel } : { cancel: winnerCancel };
 	});
 	try {
 		const current = await ensureService({
@@ -791,8 +826,8 @@ it("retries when the first detached start loses the service lock", async () => {
 			deadline(lost.promise, "first start outcome"),
 		).resolves.toBeNull();
 		expect(start).toHaveBeenCalledTimes(2);
-		expect(firstEnded).toHaveBeenCalledOnce();
-		expect(winnerEnded).not.toHaveBeenCalled();
+		expect(firstCancel).toHaveBeenCalledExactlyOnceWith(2000);
+		expect(winnerCancel).toHaveBeenCalledExactlyOnceWith(2000);
 		await expect(serviceStatus(fixture.root)).resolves.toMatchObject({
 			state: "running",
 			service: current,
@@ -847,20 +882,21 @@ it.each([
 	}
 });
 
-it("ends a delayed child so it cannot publish after the service is stopped", async () => {
+it("cancels a delayed child so it cannot publish after the service is stopped", async () => {
 	const spawned = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
 	const attempts: Promise<Service | null>[] = [];
 	let cancelled = false;
-	const end = vi.fn(() => {
+	const cancel = vi.fn(async () => {
 		cancelled = true;
+		return "cancelled" as const;
 	});
 	const start = vi.fn(() => {
 		attempts.push(
 			release.promise.then(() => (cancelled ? null : fixture.start())),
 		);
 		spawned.resolve();
-		return { pid: process.pid + 1, end };
+		return { cancel };
 	});
 	const client = ensureService({
 		root: fixture.root,
@@ -880,7 +916,7 @@ it("ends a delayed child so it cannot publish after the service is stopped", asy
 		expect(
 			(await Promise.all(attempts)).map((service) => service === null),
 		).toEqual([true]);
-		expect(end).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledExactlyOnceWith(2000);
 		await expectServiceAbsent();
 	} finally {
 		release.resolve();
@@ -888,31 +924,58 @@ it("ends a delayed child so it cannot publish after the service is stopped", asy
 	}
 });
 
-it("ends every unsuccessful child when the start deadline expires", async () => {
+it("cancels every child when the start deadline expires and reports silence once", async () => {
+	const release = Promise.withResolvers<void>();
 	const children: StartedService[] = [];
+	const attempts: Promise<Service | null>[] = [];
 	const start = vi.fn(() => {
+		const abort = new AbortController();
+		attempts.push(
+			release.promise.then(() => fixture.start({ signal: abort.signal })),
+		);
+		const answer = children.length === 0 ? "cancelled" : "silent";
 		const child = {
-			pid: children.length === 0 ? process.pid + 1 : undefined,
-			end: vi.fn(),
+			cancel: vi.fn(async () => {
+				abort.abort();
+				return answer;
+			}),
 		};
 		children.push(child);
 		return child;
 	});
-	await expect(
-		ensureService({
-			root: fixture.root,
-			logFile: fixture.logFile,
-			start,
-			timeoutMs: 2200,
-		}),
-	).rejects.toThrow("The service did not start within 2.2 s");
-	expect(children.length).toBeGreaterThanOrEqual(2);
-	for (const child of children) expect(child.end).toHaveBeenCalledOnce();
-	await expectServiceAbsent();
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	try {
+		await expect(
+			ensureService({
+				root: fixture.root,
+				logFile: fixture.logFile,
+				start,
+				timeoutMs: 1900,
+			}),
+		).rejects.toThrow("The service did not start within 1.9 s");
+		expect(children).toHaveLength(2);
+		release.resolve();
+		expect(
+			(await Promise.all(attempts)).map((service) => service === null),
+		).toEqual([true, true]);
+		for (const child of children)
+			expect(child.cancel).toHaveBeenCalledExactlyOnceWith(2000);
+		expect(stderr).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining(
+				"1 service process(es) did not answer a cancel within 2 s",
+			),
+		);
+		await expectServiceAbsent();
+	} finally {
+		release.resolve();
+		await Promise.allSettled(attempts);
+	}
 });
 
 it("does not start a child when the deadline has already expired", async () => {
-	const start = vi.fn(() => ({ pid: process.pid + 1, end: vi.fn() }));
+	const start = vi.fn(() => ({
+		cancel: vi.fn(async () => "cancelled" as const),
+	}));
 	await expect(
 		ensureService({
 			root: fixture.root,
@@ -977,6 +1040,14 @@ function pidIsAlive(pid: number) {
 	}
 }
 
+async function readDaemonPids(gate: string) {
+	return (await readFile(join(gate, "pids"), "utf8"))
+		.trim()
+		.split(/\s+/)
+		.filter(Boolean)
+		.map(Number);
+}
+
 function killFixtureChild(pid: number) {
 	try {
 		process.kill(pid, "SIGKILL");
@@ -989,12 +1060,6 @@ it("leaves no daemon after concurrent CLI starts followed by immediate stop", as
 	const gate = join(fixture.sandbox, "start-gate");
 	await mkdir(gate);
 	await writeFile(join(gate, "pids"), "");
-	const pids = async () =>
-		(await readFile(join(gate, "pids"), "utf8"))
-			.trim()
-			.split(/\s+/)
-			.filter(Boolean)
-			.map(Number);
 	const exec = promisify(childProcess.execFile);
 	const env = {
 		...cliEnv(),
@@ -1008,7 +1073,7 @@ it("leaves no daemon after concurrent CLI starts followed by immediate stop", as
 	void started.catch(() => undefined);
 	try {
 		await expect
-			.poll(async () => (await pids()).length, { timeout: 4000 })
+			.poll(async () => (await readDaemonPids(gate)).length, { timeout: 4000 })
 			.toBeGreaterThanOrEqual(starts.length);
 		await writeFile(join(gate, "publish"), "");
 		const outputs = await started;
@@ -1020,7 +1085,7 @@ it("leaves no daemon after concurrent CLI starts followed by immediate stop", as
 		});
 		expect(stopped.stdout).toContain("The service has stopped.");
 		await writeFile(join(gate, "release"), "");
-		const owned = await pids();
+		const owned = await readDaemonPids(gate);
 		await expect
 			.poll(() => owned.filter(pidIsAlive), { timeout: 3000 })
 			.toEqual([]);
@@ -1034,7 +1099,7 @@ it("leaves no daemon after concurrent CLI starts followed by immediate stop", as
 		await writeFile(join(gate, "publish"), "");
 		await writeFile(join(gate, "release"), "");
 		await Promise.allSettled(starts);
-		const owned = await pids();
+		const owned = await readDaemonPids(gate);
 		for (const pid of owned) killFixtureChild(pid);
 		await expect
 			.poll(() => owned.filter(pidIsAlive), { timeout: 3000 })
@@ -1058,13 +1123,14 @@ it.each([
 			).rejects.toMatchObject({
 				code: 1,
 				stderr: expect.stringContaining(
-					"The service could not remove service.json and its lock; its log has why.",
+					"The service could not remove service.json and service.lock; its log has why.",
 				),
 			});
 		} else {
 			await expect(stopService({ root: fixture.root })).resolves.toEqual({
-				ok: true,
-				filesLeft: true,
+				ok: false,
+				failed: [],
+				filesLeft: [SERVICE_FILE, LOCK_FILE],
 			});
 		}
 		await expect(
@@ -1091,8 +1157,11 @@ it("handles SIGTERM while startup is waiting to take the lock", async () => {
 		await vi.importActual<typeof childProcess>("node:child_process");
 	let child: childProcess.ChildProcess | undefined;
 	let exited: Promise<unknown[]> | undefined;
+	const lock = join(fixture.root, LOCK_FILE);
+	let inode: number | undefined;
 	try {
 		await withHeldLock(async () => {
+			inode = (await lstat(lock)).ino;
 			child = actual.spawn(process.execPath, cliArgs("run", true), {
 				env: cliEnv(),
 				stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -1117,10 +1186,250 @@ it("handles SIGTERM while startup is waiting to take the lock", async () => {
 		await expect(
 			deadline(exited, "startup signal shutdown", 3000),
 		).resolves.toEqual([0, null]);
-		await expectServiceAbsent();
+		await expect(serviceStatus(fixture.root)).resolves.toEqual({
+			state: "absent",
+		});
+		await expect(lstat(join(fixture.root, SERVICE_FILE))).rejects.toMatchObject(
+			{ code: "ENOENT" },
+		);
+		expect(inode).toBeDefined();
+		await expect(lstat(lock)).resolves.toMatchObject({ ino: inode });
+		const log = await readFile(fixture.logFile, "utf8");
+		expect(log).toContain("service: cancelled");
+		expect(log).not.toContain("service: stopping");
+		expect(log).not.toContain("service: stopped");
 	} finally {
 		if (child && child.exitCode === null && child.signalCode === null)
 			child.kill("SIGKILL");
 		await exited;
+	}
+});
+
+it("preserves the daemon another client adopted when its owner times out", async () => {
+	const probe = Promise.withResolvers<ServerResponse>();
+	const server = createHttpServer((_request, response) =>
+		probe.resolve(response),
+	);
+	const release = Promise.withResolvers<void>();
+	await once(server.listen(0, "127.0.0.1"), "listening");
+	const timeoutMs = 5000;
+	let held: Promise<void> | undefined;
+	let owner: ReturnType<typeof ensureService> | undefined;
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		await writeFile(
+			join(fixture.root, SERVICE_FILE),
+			JSON.stringify({
+				port: (server.address() as AddressInfo).port,
+				pid: process.pid,
+				startedAt: "2000-01-01T00:00:00.000Z",
+				token: "pending-fixture",
+			}),
+		);
+		const startedAt = Date.now();
+		const cancel = vi.fn(async () => "published" as const);
+		const start = vi.fn(() => {
+			held = withHeldLock(() => release.promise);
+			return { cancel };
+		});
+		owner = ensureService({
+			root: fixture.root,
+			logFile: fixture.logFile,
+			timeoutMs,
+			start,
+		});
+		void owner.catch(() => undefined);
+		const response = await deadline(
+			probe.promise,
+			"owner probing the pending child",
+		);
+		release.resolve();
+		await held;
+		const published = await fixture.launch();
+		const secondStart = vi.fn(() => {
+			throw new Error("Expected to adopt the published service");
+		});
+		expect(
+			(await ensureService({ root: fixture.root, start: secondStart })).port,
+		).toBe(published.port);
+		expect(secondStart).not.toHaveBeenCalled();
+
+		vi.setSystemTime(startedAt + timeoutMs + 1);
+		response.writeHead(503).end("{}");
+		await expect(owner).rejects.toThrow("holds the lock and does not answer");
+		const after = await serviceStatus(fixture.root);
+		expect(after.state).toBe("running");
+		if (after.state === "running")
+			expect(after.service.port).toBe(published.port);
+		expect(cancel).toHaveBeenCalledExactlyOnceWith(2000);
+	} finally {
+		release.resolve();
+		server.closeAllConnections();
+		server.close();
+		await Promise.allSettled([held, owner]);
+		vi.useRealTimers();
+	}
+});
+
+it.each([
+	"before",
+	"after",
+] as const)("kills the CLI client %s publication without a late or lost daemon", async (phase) => {
+	const gate = join(fixture.sandbox, "start-gate");
+	await mkdir(gate);
+	await writeFile(join(gate, "pids"), "");
+	const actual =
+		await vi.importActual<typeof childProcess>("node:child_process");
+	const child = actual.spawn(process.execPath, cliArgs("start"), {
+		env: {
+			...cliEnv(),
+			NODE_OPTIONS: `--import=${preload}`,
+			CAMOUWOLF_TEST_SERVICE_GATE: gate,
+			CAMOUWOLF_TEST_HOLD_SERVICE_CHANNEL: phase === "after" ? "1" : "",
+		},
+		stdio: "ignore",
+	});
+	const exited = once(child, "exit");
+	void exited.catch(() => undefined);
+	try {
+		const winner = join(gate, "winner");
+		await expect
+			.poll(() => readFile(winner, "utf8").catch(() => ""), { timeout: 3000 })
+			.toMatch(/^\d+$/);
+		const daemonPid = Number(await readFile(winner, "utf8"));
+		if (phase === "after") {
+			expect(child.kill("SIGSTOP")).toBe(true);
+			await writeFile(join(gate, "publish"), "");
+			await expect
+				.poll(async () => (await serviceStatus(fixture.root)).state, {
+					timeout: 3000,
+				})
+				.toBe("running");
+			await expect
+				.poll(
+					async () =>
+						(
+							await lstat(join(gate, "disconnect-deferred")).catch(() => null)
+						)?.isFile(),
+					{ timeout: 3000 },
+				)
+				.toBe(true);
+		} else {
+			expect((await serviceStatus(fixture.root)).state).toBe("absent");
+		}
+		expect(child.kill("SIGINT")).toBe(true);
+		if (phase === "after") child.kill("SIGCONT");
+		await expect(deadline(exited, "CLI SIGINT exit")).resolves.toEqual([
+			null,
+			"SIGINT",
+		]);
+		if (phase === "before") {
+			await writeFile(join(gate, "publish"), "");
+			await writeFile(join(gate, "release"), "");
+			await expect
+				.poll(async () => (await readDaemonPids(gate)).filter(pidIsAlive), {
+					timeout: 3000,
+				})
+				.toEqual([]);
+			expect(await readFile(fixture.logFile, "utf8")).toContain(
+				"service: cancelled",
+			);
+			await expectServiceAbsent();
+		} else {
+			await expect
+				.poll(
+					async () =>
+						(
+							await lstat(join(gate, "disconnected")).catch(() => null)
+						)?.isFile(),
+					{ timeout: 3000 },
+				)
+				.toBe(true);
+			const status = await serviceStatus(fixture.root);
+			expect(status.state).toBe("running");
+			if (status.state === "running")
+				expect(status.service.pid).toBe(daemonPid);
+			expect(pidIsAlive(daemonPid)).toBe(true);
+			await expect(stopService({ root: fixture.root })).resolves.toEqual({
+				ok: true,
+				failed: [],
+				filesLeft: [],
+			});
+			await expect
+				.poll(() => pidIsAlive(daemonPid), { timeout: 3000 })
+				.toBe(false);
+			await expectServiceAbsent();
+		}
+	} finally {
+		if (child.exitCode === null && child.signalCode === null)
+			child.kill("SIGKILL");
+		await exited;
+		const ids = await readDaemonPids(gate);
+		for (const pid of ids) killFixtureChild(pid);
+		await expect
+			.poll(() => ids.filter(pidIsAlive), { timeout: 3000 })
+			.toEqual([]);
+	}
+});
+
+it.each([
+	"stopService",
+	"CLI",
+] as const)("reports only an immutable service.lock through %s", async (client) => {
+	const service = await fixture.launch();
+	const lock = join(fixture.root, LOCK_FILE);
+	const exec = promisify(childProcess.execFile);
+	try {
+		await exec("chflags", ["uchg", lock]);
+		if (client === "CLI") {
+			await expect(
+				exec(process.execPath, cliArgs("stop"), {
+					env: cliEnv(),
+					timeout: 5000,
+				}),
+			).rejects.toMatchObject({
+				code: 1,
+				stderr: expect.stringContaining(
+					"The service could not remove service.lock; its log has why.",
+				),
+			});
+		} else {
+			await expect(stopService({ root: fixture.root })).resolves.toEqual({
+				ok: false,
+				failed: [],
+				filesLeft: [LOCK_FILE],
+			});
+		}
+		await expect(service.closed).resolves.toBe(1);
+		await expect(lstat(join(fixture.root, SERVICE_FILE))).rejects.toMatchObject(
+			{ code: "ENOENT" },
+		);
+		await expect(lstat(lock)).resolves.toBeDefined();
+		expect(lockHeld(lock)).toBe(false);
+		expect(fixture.logger).toHaveBeenCalledWith(
+			`service: could not remove ${lock}: EPERM`,
+		);
+	} finally {
+		await exec("chflags", ["nouchg", lock]);
+	}
+});
+
+it("cancels on SIGTERM before taking the lock without draining the manager", async () => {
+	let completion: Promise<number> | undefined;
+	try {
+		await withHeldLock(async () => {
+			completion = runService({ ...fixture.options, logFile: fixture.logFile });
+			expect(process.emit("SIGTERM")).toBe(true);
+			await expect(
+				deadline(completion, "waiting starter to cancel", 1000),
+			).resolves.toBe(0);
+			expect(fixture.manager.stopAll).not.toHaveBeenCalled();
+			await expect(
+				lstat(join(fixture.root, SERVICE_FILE)),
+			).rejects.toMatchObject({ code: "ENOENT" });
+			expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(true);
+		});
+	} finally {
+		await completion;
 	}
 });

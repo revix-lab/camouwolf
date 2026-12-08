@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import * as fsSync from "node:fs";
-import { lstat, mkdir, symlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import * as http from "node:http";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import {
 	EnvironmentError,
 	type EnvironmentEvent,
 } from "../src/environment-manager.js";
+import { storeDeps } from "../src/environment-store.js";
 import * as localBrowser from "../src/local-browser.js";
 import {
 	LOCK_FILE,
@@ -333,7 +334,11 @@ it("answers an HTTP stop promptly and ends the event stream on a separate connec
 			1000,
 		);
 		expect(response.status).toBe(200);
-		expect(JSON.parse(response.body)).toEqual({ ok: true });
+		expect(JSON.parse(response.body)).toEqual({
+			ok: true,
+			failed: [],
+			filesLeft: [],
+		});
 		await expect(
 			deadline(
 				Promise.all([stream.frame(), service.closed]),
@@ -414,7 +419,11 @@ it("completes HTTP-only shutdown after draining and releases the lock descriptor
 	}
 	const response = await stopping;
 	expect(response.status).toBe(200);
-	expect(JSON.parse(response.body)).toEqual({ ok: true });
+	expect(JSON.parse(response.body)).toEqual({
+		ok: true,
+		failed: [],
+		filesLeft: [],
+	});
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(0);
 	expect(() => actual.fstatSync(lock)).toThrow(
 		expect.objectContaining({ code: "EBADF" }),
@@ -437,7 +446,11 @@ it("logs only the class of an unexpected shutdown failure", async () => {
 	);
 	const response = await ask(service, "/api/service/stop", { method: "POST" });
 	expect(response.status).toBe(200);
-	expect(JSON.parse(response.body)).toEqual({ ok: false, failed: [] });
+	expect(JSON.parse(response.body)).toEqual({
+		ok: false,
+		failed: [],
+		filesLeft: [],
+	});
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(1);
 	expect
 		.soft(fixture.logger)
@@ -615,7 +628,11 @@ it("returns failed environment ids, exits non-zero and removes the files after d
 	);
 	const response = await ask(service, "/api/service/stop", { method: "POST" });
 	expect(response.status).toBe(200);
-	expect(JSON.parse(response.body)).toEqual({ ok: false, failed: ["id-a"] });
+	expect(JSON.parse(response.body)).toEqual({
+		ok: false,
+		failed: ["id-a"],
+		filesLeft: [],
+	});
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(1);
 	for (const file of [SERVICE_FILE, LOCK_FILE])
 		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
@@ -745,7 +762,10 @@ it("delivers the HTTP stop outcome when a signal also starts shutdown during dra
 	} finally {
 		drain.resolve();
 	}
-	await expect(answer).resolves.toEqual({ status: 200, body: { ok: true } });
+	await expect(answer).resolves.toEqual({
+		status: 200,
+		body: { ok: true, failed: [], filesLeft: [] },
+	});
 	await expect(shutdown).resolves.toBe(0);
 	await expect(service.closed).resolves.toBe(0);
 	expect(fixture.manager.stopAll).toHaveBeenCalledTimes(1);
@@ -906,5 +926,46 @@ it("bounds shutdown when HTTP stop is pipelined behind an event stream", async (
 	} finally {
 		socket.destroy();
 		await disconnected;
+	}
+});
+
+it.each([
+	"publishes",
+	"cancels",
+] as const)("reports health as starting while publication is staged, then %s", async (outcome) => {
+	const stateFile = join(fixture.root, SERVICE_FILE);
+	const renamed = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const rename = storeDeps.rename;
+	vi.spyOn(storeDeps, "rename").mockImplementation(async (from, to) => {
+		await rename(from, to);
+		if (to === stateFile) {
+			renamed.resolve();
+			await release.promise;
+		}
+	});
+	const abort = new AbortController();
+	const starting = fixture.start({ signal: abort.signal });
+	try {
+		await deadline(renamed.promise, "the service record being written");
+		const staged = JSON.parse(await readFile(stateFile, "utf8"));
+		const health = await ask(staged, "/api/health");
+		expect(health.status).toBe(503);
+		expect(JSON.parse(health.body).error.code).toBe("starting");
+		if (outcome === "cancels") abort.abort();
+		release.resolve();
+		const service = await starting;
+		if (outcome === "publishes") {
+			expect(service).not.toBeNull();
+			expect((await ask(staged, "/api/health")).status).toBe(200);
+		} else {
+			expect(service).toBeNull();
+			for (const file of [stateFile, join(fixture.root, LOCK_FILE)])
+				await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+			expect(lockHeld(join(fixture.root, LOCK_FILE))).toBe(false);
+		}
+	} finally {
+		release.resolve();
+		await starting;
 	}
 });

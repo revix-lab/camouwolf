@@ -1,5 +1,5 @@
 import childProcess from "node:child_process";
-import { appendFileSync, closeSync, existsSync, openSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,12 +19,30 @@ if (group === "service" && command === "start" && gate) {
 }
 
 if (group === "service" && command === "run") {
+	if (
+		gate &&
+		process.env.CAMOUWOLF_TEST_HOLD_SERVICE_CHANNEL === "1" &&
+		process.disconnect
+	) {
+		// Keep IPC open so the test can deliver a disconnect after publication.
+		const disconnect = process.disconnect.bind(process);
+		process.disconnect = () => {
+			process.disconnect = disconnect;
+			appendFileSync(join(gate, "disconnect-deferred"), "");
+		};
+		process.once("disconnect", () =>
+			appendFileSync(join(gate, "disconnected"), ""),
+		);
+	}
 	if (process.send)
 		process.once("SIGTERM", () => process.send("SIGTERM received"));
 	if (gate) {
 		let permit = "publish";
 		try {
-			closeSync(openSync(join(gate, "winner"), "wx", 0o600));
+			writeFileSync(join(gate, "winner"), String(process.pid), {
+				flag: "wx",
+				mode: 0o600,
+			});
 		} catch (error) {
 			if (error.code !== "EEXIST") throw error;
 			permit = "release";

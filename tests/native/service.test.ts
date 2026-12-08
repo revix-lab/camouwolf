@@ -172,7 +172,10 @@ test("persists a cookie across HTTP stop and relaunch and drains the daemon clea
 			expect(visits).toEqual(["", "service-session=saved"]);
 
 			const shutdown = await serviceRequest(state, "POST", "/api/service/stop");
-			expect(shutdown).toEqual({ status: 200, body: { ok: true } });
+			expect(shutdown).toEqual({
+				status: 200,
+				body: { ok: true, failed: [], filesLeft: [] },
+			});
 			await expect.poll(daemon.newPids, { timeout: 5000 }).toEqual([]);
 			await expect.poll(() => daemon.child.exitCode, { timeout: 5000 }).toBe(0);
 			expect(await daemon.exited).toEqual([0, null]);
