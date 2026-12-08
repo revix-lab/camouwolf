@@ -88,7 +88,7 @@ environment variables, so there is no injected JavaScript for a page to find.
 | `browser/upstream.sh` | The pin: Chromium `version`, Camouwolf `release`, `milestone`. |
 | `browser/patches/` | The patch series, one behaviour per patch; `series` is the order. [`docs/PATCHES.md`](docs/PATCHES.md) describes each. |
 | `browser/additions/camouwolfcfg/` | The C++ config layer the patches read. |
-| `browser/settings/properties.json` | Every config key and its type. The launchers carry byte-identical copies. |
+| `browser/settings/properties.json` | Every config key and its type. The launcher in `launcher/` reads this file. |
 | `browser/bundle/` | Per-OS fontconfig and fonts shipped beside the binary. |
 | `browser/scripts/` | `build.sh`, `fetch-sources.sh` (a mirror of only the files the series touches), `mkpatch.py`, `apply-patches.sh`, `generate-branding.py`. |
 | `scripts/` | Patch checkers (`check-*.py`), `build-camouwolf-incremental.sh`, `release-camouwolf.sh` (packaging). |

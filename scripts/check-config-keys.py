@@ -10,17 +10,15 @@ is stock. This script joins the three places a key lives:
   READ      keys the C++ reads through CamouwolfConfig, in browser/patches
             (added lines only) and browser/additions
   SCHEMA    browser/settings/properties.json, the list the launcher validates a
-            config against; the launcher's data/properties.json (in the
-            installed camoucore.camouwolf) must be byte-identical to it. An entry marked "carriedBy": "launcher" is
-            not a browser key: the launcher turns it into a switch or a context
+            config against. An entry marked "carriedBy": "launcher" is not a
+            browser key: the launcher turns it into a switch or a context
             option.
-  WRITTEN   keys the launcher names: the installed camoucore.camouwolf's
-            {fpgen.yml, clienthints.py, fingerprints.py, utils.py, webgl.py}
-            and camoucore's locales.py
+  WRITTEN   keys the launcher in launcher/ names: camouwolf's data/fpgen.yml and
+            src/{clienthints,fingerprints,utils,webgl}.ts, and core's
+            src/locales.ts
 
 and fails on:
 
-  * the two properties.json copies differing
   * a browser key in SCHEMA that no C++ reads (the launcher would send it and
     nothing would happen)
   * a key C++ reads that SCHEMA does not list (the launcher refuses to send it,
@@ -36,7 +34,6 @@ Run:  python3 scripts/check-config-keys.py [--list]
 
 from __future__ import annotations
 
-import ast
 import json
 import pathlib
 import re
@@ -48,25 +45,24 @@ SCHEMA = BROWSER / "settings" / "properties.json"
 
 
 sys.path.insert(0, str(REPO))
-from ci.launcher_data import core_dir, launcher_dir  # noqa: E402
+from ci.launcher_data import CORE, LAUNCHER  # noqa: E402
 
-LAUNCHER = launcher_dir()
-SCHEMA_COPY = LAUNCHER / "data" / "properties.json"
 LAUNCHER_FILES = [
-    *(LAUNCHER / name for name in ("fpgen.yml", "clienthints.py", "fingerprints.py", "utils.py", "webgl.py")),
-    core_dir() / "locales.py",
+    LAUNCHER / "data" / "fpgen.yml",
+    *(LAUNCHER / "src" / f"{name}.ts" for name in ("clienthints", "fingerprints", "utils", "webgl")),
+    CORE / "src" / "locales.ts",
 ]
 
 # Keys the launcher uses between its own modules and removes before the config
 # is sent. Each names where it is consumed. Anything the launcher names that is
 # neither here nor in the schema is a bug, not a style choice.
 LAUNCHER_INTERNAL = {
-    "locale:all": "locales.py -> utils.py: becomes navigator.languages and --lang",
-    "locale:language": "locales.py -> utils.py: becomes navigator.languages and --lang",
-    "locale:region": "locales.py -> utils.py: becomes navigator.languages and --lang",
-    "locale:script": "locales.py -> utils.py: locale normalization",
-    "window.innerWidth": "fingerprints.py: clamped beside outerWidth, dropped before the config is sent",
-    "window.innerHeight": "fingerprints.py: clamped beside outerHeight, dropped before the config is sent",
+    "locale:all": "locales.ts -> utils.ts: becomes navigator.languages and --lang",
+    "locale:language": "locales.ts -> utils.ts: becomes navigator.languages and --lang",
+    "locale:region": "locales.ts -> utils.ts: becomes navigator.languages and --lang",
+    "locale:script": "locales.ts -> utils.ts: locale normalization",
+    "window.innerWidth": "fingerprints.ts: clamped beside outerWidth, dropped before the config is sent",
+    "window.innerHeight": "fingerprints.ts: clamped beside outerHeight, dropped before the config is sent",
 }
 
 # What a config key looks like: a dotted or colon-separated name in one of the
@@ -79,7 +75,7 @@ _COLONED = (
 )
 _HEAD = r"(?:(?:%s)\.|(?:%s):)" % ("|".join(_DOTTED), "|".join(_COLONED))
 KEY_RE = re.compile(r"^%s[A-Za-z][A-Za-z0-9_]*$" % _HEAD)
-# The literal head of an f-string that builds a key: f"screen.avail{axis}".
+# The literal head of a template that builds a key: `screen.avail${axis}`.
 PREFIX_RE = re.compile(r"^%s[A-Za-z0-9_]*$" % _HEAD)
 
 # Every accessor of CamouwolfConfig (browser/additions/camouwolfcfg/camouwolf_config.h).
@@ -120,31 +116,29 @@ def read_keys() -> dict[str, set[str]]:
     return found
 
 
-def _literals(tree: ast.AST):
-    """(string, is_prefix) for every string literal and f-string head in a module."""
-    inside_fstring = {
-        id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values
-    }
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in inside_fstring:
-                yield node.value, False
-        elif isinstance(node, ast.JoinedStr) and len(node.values) > 1:
-            head = node.values[0]
-            if isinstance(head, ast.Constant) and isinstance(head.value, str):
-                yield head.value, True
+# Comments are matched too, so that a quote inside one does not open a string.
+TS_TOKEN_RE = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\])*)`""", re.S
+)
+
+
+def _literals(source: str):
+    """(string, is_prefix) for every string literal and template head in a TypeScript module."""
+    for double, single, template in TS_TOKEN_RE.findall(source):
+        head, interpolation, _ = template.partition("${")
+        yield double or single or head, bool(interpolation)
 
 
 def written_keys(known: set[str]) -> dict[str, set[str]]:
     """Keys the launcher names, with the files that do.
 
-    A plain string counts when it is a known key or has a key's shape. An
-    f-string (`f'screen.avail{axis}'`) counts for every known key it can
+    A plain string counts when it is a known key or has a key's shape. A
+    template (`screen.avail${axis}`) counts for every known key it can
     produce, and as itself, with a `*`, when it can produce none.
     """
     found: dict[str, set[str]] = {}
     for path in LAUNCHER_FILES:
-        rel = str(path.relative_to(REPO)) if path.is_relative_to(REPO) else f"camoucore/{path.name}"
+        rel = str(path.relative_to(REPO))
         if path.suffix == ".yml":
             # Mapping values, without a YAML dependency: `  field: some.key`.
             for line in path.read_text().splitlines():
@@ -152,7 +146,7 @@ def written_keys(known: set[str]) -> dict[str, set[str]]:
                 if value in known or KEY_RE.match(value):
                     found.setdefault(value, set()).add(rel)
             continue
-        for text, is_prefix in _literals(ast.parse(path.read_text())):
+        for text, is_prefix in _literals(path.read_text()):
             if is_prefix:
                 if not PREFIX_RE.match(text):
                     continue
@@ -182,13 +176,6 @@ def main() -> int:
         return 0
 
     problems: list[tuple[str, list[str]]] = []
-
-    if SCHEMA.read_bytes() != SCHEMA_COPY.read_bytes():
-        problems.append((
-            "the two properties.json copies differ",
-            [f"{SCHEMA.relative_to(REPO)} != camoucore.camouwolf data/properties.json",
-             "The launcher validates against its copy and the build ships the other."],
-        ))
 
     unread = sorted(browser_keys - set(read))
     if unread:

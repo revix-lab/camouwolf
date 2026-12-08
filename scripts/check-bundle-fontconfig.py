@@ -10,7 +10,7 @@ review:
     defaults for EVERY family, so the persona renders with the build machine's
     fonts and the leak looks like nothing at all. (Cost one build; cost this
     checker's author two.)
-  * `generate_fontconfig` (camoucore.camouwolf.utils) rewrites one exact literal to point the
+  * `generate_fontconfig` rewrites one exact literal to point the
     persona at an absolute font directory. Reflow that line and the rewrite
     silently no-ops, leaving `prefix="cwd"` to resolve against whatever the
     launcher's working directory happened to be.
@@ -41,11 +41,10 @@ import xml.etree.ElementTree as ET
 REPO = pathlib.Path(__file__).resolve().parents[1]
 FONTCONFIG = REPO / "browser" / "bundle" / "fontconfig"
 sys.path.insert(0, str(REPO))
-from ci.launcher_data import launcher_dir  # noqa: E402
+from ci.launcher_data import LAUNCHER  # noqa: E402
 
-LAUNCHER = launcher_dir()
-BUNDLE_FONTS = LAUNCHER / "data" / "bundle-fonts.json"
-LAUNCHER_CONSTANTS = LAUNCHER / "launcher-constants.json"
+BUNDLE_FONTS = LAUNCHER / "data" / "data" / "bundle-fonts.json"
+LAUNCHER_CONSTANTS = LAUNCHER / "data" / "launcher-constants.json"
 PERSONAS = ("linux", "macos", "windows")
 
 # The literal generate_fontconfig() replaces. Must match byte for byte.

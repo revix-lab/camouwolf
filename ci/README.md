@@ -122,14 +122,11 @@ The file holds one ref; lines starting with `#` are ignored. Set it on a branch
 that needs unreleased launcher code, and remove it once that camoucore is
 published and pinned. While it is set, `release.yml` publishes no wrapper.
 
-The checks that read launcher data (`scripts/check-config-keys.py`,
-`check-bundle-fontconfig.py`, `gen-bundle-fonts.py --check`, the tribal rules
-under `{launcher}/`) read the installed `camoucore.camouwolf`
-(`ci/launcher_data.py`). The generators that write it
-(`scripts/gen-bundle-fonts.py`, `gen-chrome-languages.py`) write into a
-camoucore checkout: `--camoucore <dir>`, `$CAMOUCORE_DIR`, or a `camoucore`
-directory next to this checkout; their output lands through a camoucore pull
-request.
+The static checks (`scripts/check-config-keys.py`,
+`check-bundle-fontconfig.py`, the tribal rules) read this repository's
+`launcher/`, not an installed driver, and the generators
+(`scripts/gen-bundle-fonts.py`, `gen-chrome-languages.py`) write into it
+(`ci/launcher_data.py`).
 
 ## Which Playwright suite
 

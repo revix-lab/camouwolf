@@ -4,8 +4,7 @@
 The launcher claims an identity's recorded fonts only where the bundle can
 render them: a claimed family that does not render is caught by one
 measureText call. This script writes that list, the launcher's
-data/bundle-fonts.json, into a camoucore checkout (--camoucore DIR,
-$CAMOUCORE_DIR, or ../camoucore; ci/launcher_data.py), from the extracted bundle
+data/bundle-fonts.json, from the extracted bundle
 (browser/scripts/fetch-fonts.py --extract), the same way the browser resolves
 a family: through the persona's own fonts.conf, pointed at the groups that
 persona reads.
@@ -18,8 +17,8 @@ The bundle is camoufox's, byte for byte, so --check also fails when camoufox's
 own pin (browser/scripts/data/font-bundle.json on its main branch) has moved on.
 
 Usage:
-    python3 scripts/gen-bundle-fonts.py [--camoucore DIR]  # regenerate the JSON in camoucore
-    python3 scripts/gen-bundle-fonts.py --check   # fail if the installed launcher's JSON or the pin is stale
+    python3 scripts/gen-bundle-fonts.py           # regenerate the JSON
+    python3 scripts/gen-bundle-fonts.py --check   # fail if the launcher's JSON or the pin is stale
 """
 
 from __future__ import annotations
@@ -42,10 +41,11 @@ PERSONAS = {"lin": "linux", "mac": "macos", "win": "windows"}
 DIR_LITERAL = '<dir prefix="cwd">fonts</dir>'
 CACHE_LITERAL = '<cachedir prefix="xdg">fontconfig</cachedir>'
 CAMOUFOX_SPEC = "https://raw.githubusercontent.com/{repo}/main/browser/scripts/data/font-bundle.json"
-RELATIVE = Path("data") / "bundle-fonts.json"
 
 sys.path.insert(0, str(REPO))
-from ci.launcher_data import add_camoucore_argument, camoucore_launcher_source, launcher_dir  # noqa: E402
+from ci.launcher_data import LAUNCHER  # noqa: E402
+
+OUT = LAUNCHER / "data" / "data" / "bundle-fonts.json"
 
 
 def group_dirs(os_key: str) -> list[Path]:
@@ -124,10 +124,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true",
                     help="fail if the JSON names another bundle, or (with the bundle extracted) is stale")
-    add_camoucore_argument(ap)
     args = ap.parse_args()
     if args.check:
-        OUT = launcher_dir() / RELATIVE  # noqa: N806
         recorded = json.loads(OUT.read_text(encoding="utf-8"))
         spec = json.loads(SPEC.read_text(encoding="utf-8"))
         pinned = spec["sha256"]
@@ -138,16 +136,15 @@ def main() -> int:
                   "to browser/scripts/data/, re-extract and regenerate", file=sys.stderr)
             return 1
         if recorded["bundle"]["sha256"] != pinned:
-            print(f"the installed launcher's {RELATIVE} was generated from another bundle; "
+            print(f"{OUT.relative_to(REPO)} was generated from another bundle; "
                   "run fetch-fonts.py --extract, then this script", file=sys.stderr)
             return 1
         if (FONTS / "groups.json").is_file():
             if render(build()) != OUT.read_text(encoding="utf-8"):
-                print(f"the installed launcher's {RELATIVE} is stale; regenerate it in camoucore", file=sys.stderr)
+                print(f"{OUT.relative_to(REPO)} is stale; regenerate it", file=sys.stderr)
                 return 1
         print("bundle-fonts.json matches the pinned bundle")
         return 0
-    OUT = camoucore_launcher_source(args.camoucore) / RELATIVE  # noqa: N806
     OUT.write_text(render(build()), encoding="utf-8")
     data = json.loads(OUT.read_text(encoding="utf-8"))
     print(f"wrote {OUT}: " + ", ".join(f"{k} {len(v)}" for k, v in data["families"].items()))

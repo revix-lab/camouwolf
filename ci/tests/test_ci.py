@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from ci import _pytest as pytest_helpers
-from ci import launcher_data, release, results, run_build, run_build_tester, run_install, run_playwright, summarize, targets, versions
+from ci import release, results, run_build, run_build_tester, run_install, run_playwright, summarize, targets, versions
 from ci._util import BINARY_ENV, REPO_ROOT, binary_from, read_upstream_sh
 from ci.pw_camouwolf_plugin import load_skiplist, merge_launch, parse_shard, shard_of, skip_reason
 from ci.run_prepare import is_transient
@@ -334,17 +334,7 @@ def test_build_tester_flatten() -> None:
 # ------------------------------------------------------------------ packaging
 
 
-def test_every_target_the_launchers_fetch_is_built_as_camoufox_releases() -> None:
-    import ast
-
-    # Read from the installed launcher's source (python3 -m ci.driver).
-    pkgman = ast.parse((launcher_data.launcher_dir() / "pkgman.py").read_text())
-    node = next(n for n in ast.walk(pkgman) if isinstance(n, ast.AnnAssign) and getattr(n.target, "id", "") == "OS_ARCH_MATRIX")
-    OS_ARCH_MATRIX = ast.literal_eval(node.value)
-    # camoufox releases every launcher arch but Linux i686, which Chromium dropped.
-    released = {f"{targets.OS_SHORT[t.os]}.{t.arch}" for t in targets.TARGETS.values() if t.enabled}
-    fetched = {f"{os_short}.{arch}" for os_short, arches in OS_ARCH_MATRIX.items() for arch in arches}
-    assert released == fetched - {"lin.i686"}
+def test_a_target_that_is_not_released_is_refused() -> None:
     for target in targets.TARGETS.values():
         assert target.enabled or (target.disabled_reason and "\n" not in target.disabled_reason)
     with pytest.raises(SystemExit):

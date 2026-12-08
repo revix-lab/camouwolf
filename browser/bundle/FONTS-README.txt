@@ -21,8 +21,8 @@ points a persona's fontconfig (bundle/fontconfig/<os>/fonts.conf) at those
 groups only.
 
 The launcher claims only families the persona can resolve from this bundle:
-the launcher's data/bundle-fonts.json (in camoucore), written by
-scripts/gen-bundle-fonts.py --camoucore DIR. After the pin changes, re-extract and regenerate
+the launcher's data/bundle-fonts.json, written by
+scripts/gen-bundle-fonts.py. After the pin changes, re-extract and regenerate
 it; `python3 -m ci.run_patch_guards --only bundle-fonts` fails until you do,
 and also when camoufox moves its pin.
 

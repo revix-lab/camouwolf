@@ -13,7 +13,7 @@ The bundle is split by which OSes read each file (L, LM, LMW, LW, M, MW, W;
 `fonts/groups.json` maps each OS to its groups). The launcher points a persona's
 fontconfig at its groups only, so a Windows identity never sees a macOS-only
 file. The families each persona can resolve from this bundle are recorded in
-the launcher's data/bundle-fonts.json in camoucore (scripts/gen-bundle-fonts.py), and
+the launcher's data/bundle-fonts.json (scripts/gen-bundle-fonts.py), and
 the launcher claims nothing outside that list.
 
 WHERE THE BYTES LIVE
