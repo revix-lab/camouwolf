@@ -2,6 +2,7 @@
 // service's token, kept in sessionStorage only, and drops the fragment from
 // the address bar and the history.
 const TOKEN_KEY = "camouwolfToken";
+const AGAIN = "Could not reach the Camouwolf service. Run `camouwolf ui` again.";
 
 async function token() {
 	const code = new URLSearchParams(location.hash.slice(1)).get("code");
@@ -20,14 +21,19 @@ async function token() {
 }
 
 async function main() {
-	const status = document.getElementById("status");
 	const value = await token();
 	const health =
 		value &&
 		(await fetch("/api/health", { headers: { "X-Camouwolf-Token": value } }));
-	status.textContent = health?.ok
-		? "The Camouwolf service is running."
-		: "Run `camouwolf ui` to open this page.";
+	return health?.ok ? "The Camouwolf service is running." : AGAIN;
 }
 
-main();
+const status = document.getElementById("status");
+main().then(
+	(message) => {
+		status.textContent = message;
+	},
+	() => {
+		status.textContent = AGAIN;
+	},
+);

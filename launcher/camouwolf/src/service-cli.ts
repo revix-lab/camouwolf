@@ -6,29 +6,31 @@
  */
 import { execFile, spawn } from "node:child_process";
 import * as fsSync from "node:fs";
-import * as fs from "node:fs/promises";
-import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { z } from "zod";
 import { userConfigDir } from "../../core/src/host.js";
 import { errorClass } from "./environment-manager.js";
 import { PRODUCT } from "./product.js";
 import {
 	LOCK_FILE,
 	lockHeld,
-	SERVICE_FILE,
-	type ServiceHealth,
 	type ServiceOptions,
-	type ServiceState,
 	type StopOutcome,
 	startService,
-	TOKEN_HEADER,
 } from "./service.js";
+import {
+	healthOf,
+	recordedService,
+	type ServiceHealth,
+	type ServiceState,
+	serviceRequest,
+} from "./service-client.js";
 import { browserExecutable } from "./utils.js";
+
+export { serviceRequest } from "./service-client.js";
 
 export const DEFAULT_ROOT = userConfigDir(PRODUCT.name);
 export const DEFAULT_LOG = path.join(
@@ -49,24 +51,6 @@ export type ServiceStatus =
 	| { state: "unresponsive"; pid?: number }
 	| { state: "absent" };
 
-const stateShape = z
-	.object({
-		pid: z.number().int(),
-		port: z.number().int().min(1).max(65535),
-		token: z.string().min(1),
-		startedAt: z.string(),
-	})
-	.strict();
-const healthShape = z
-	.object({
-		ok: z.literal(true),
-		pid: z.number().int(),
-		startedAt: z.string(),
-		environments: z.number().int(),
-	})
-	.strict();
-const ANSWER_LIMIT = 64 * 1024;
-
 /**
  * Run the service in this process until a stop request, SIGTERM, SIGINT or
  * SIGHUP, logging to `logFile`, and return its exit code: 0 when another
@@ -75,12 +59,20 @@ const ANSWER_LIMIT = 64 * 1024;
 export async function runService(
 	options: ServiceOptions & { logFile: string },
 ): Promise<number> {
-	// Playwright reads DEBUG as it loads, before this runs, so it cannot be
-	// cleared here; the detached service is started without it.
-	if (process.env.DEBUG?.trim())
-		throw new Error(
-			"Unset DEBUG to run the service: Playwright's debug tracing would log the browser's proxy switch.",
-		);
+	// Both are read as their modules load, before this runs, so neither can be
+	// cleared here; the detached service is started without them.
+	for (const [name, what] of [
+		[
+			"DEBUG",
+			"Playwright's debug tracing would log the browser's proxy switch",
+		],
+		[
+			"NODE_DEBUG",
+			"Node's debug output would print the browser's environment, with its proxy",
+		],
+	])
+		if (process.env[name]?.trim())
+			throw new Error(`Unset ${name} to run the service: ${what}.`);
 	fsSync.mkdirSync(path.dirname(options.logFile), {
 		recursive: true,
 		mode: 0o700,
@@ -124,13 +116,13 @@ export async function runService(
 }
 
 /**
- * Start `camouwolf service run` detached, outliving this command. DEBUG is
- * left out: Playwright's own tracing would print the browser's proxy switch.
+ * Start `camouwolf service run` detached, outliving this command. DEBUG and
+ * NODE_DEBUG are left out: their output would print the browser's proxy.
  */
 export function spawnService(root: string, logFile: string): void {
 	// The service resolves it too; checked here, a missing one fails at once.
 	browserExecutable();
-	const { DEBUG: _debug, ...env } = process.env;
+	const { DEBUG: _debug, NODE_DEBUG: _nodeDebug, ...env } = process.env;
 	spawn(
 		process.execPath,
 		[
@@ -146,105 +138,24 @@ export function spawnService(root: string, logFile: string): void {
 	).unref();
 }
 
-/**
- * A request to the service: straight to 127.0.0.1 through no proxy, never
- * following a redirect, its answer at most 64 KB of JSON.
- */
-export function serviceRequest(
-	service: ServiceState,
-	method: string,
-	pathname: string,
-	timeoutMs = 5000,
-): Promise<{ status: number; body: unknown }> {
-	return new Promise((resolve, reject) => {
-		const request = http.request(
-			{
-				host: "127.0.0.1",
-				port: service.port,
-				path: pathname,
-				method,
-				// Its own agent: the global one may go through NODE_USE_ENV_PROXY's proxy.
-				agent: false,
-				headers: { [TOKEN_HEADER]: service.token },
-				timeout: timeoutMs,
-			},
-			(response) => {
-				const chunks: Buffer[] = [];
-				let size = 0;
-				response.on("data", (chunk: Buffer) => {
-					size += chunk.length;
-					if (size <= ANSWER_LIMIT) return void chunks.push(chunk);
-					response.destroy();
-					reject(new Error("The service's answer is too large."));
-				});
-				response.once("error", reject);
-				response.once("end", () => {
-					const text = Buffer.concat(chunks).toString("utf8");
-					try {
-						resolve({
-							status: response.statusCode ?? 0,
-							body: text ? JSON.parse(text) : undefined,
-						});
-					} catch {
-						reject(new Error("The service's answer is not JSON."));
-					}
-				});
-			},
-		);
-		request.once("timeout", () =>
-			request.destroy(new Error("The service did not answer in time.")),
-		);
-		request.once("error", reject);
-		request.end();
-	});
-}
-
 /** Whether a service exists for `root`, and whether it can be used. */
 export async function serviceStatus(
 	root = DEFAULT_ROOT,
+	timeoutMs = 5000,
 ): Promise<ServiceStatus> {
 	if (!lockHeld(path.join(root, LOCK_FILE))) return { state: "absent" };
 	const service = await recordedService(root);
 	if (service) {
-		const health = await healthOf(service);
+		const health = await healthOf(service, timeoutMs);
 		if (health) return { state: "running", service, health };
 	}
 	return { state: "unresponsive", pid: service?.pid };
 }
 
-async function recordedService(root: string): Promise<ServiceState | null> {
-	try {
-		return stateShape.parse(
-			JSON.parse(await fs.readFile(path.join(root, SERVICE_FILE), "utf8")),
-		);
-	} catch {
-		return null;
-	}
-}
-
-/** `service`'s health, when the answer names it: another server may have its port since. */
-async function healthOf(service: ServiceState): Promise<ServiceHealth | null> {
-	try {
-		const { status, body } = await serviceRequest(
-			service,
-			"GET",
-			"/api/health",
-		);
-		const health = healthShape.safeParse(body);
-		return status === 200 &&
-			health.success &&
-			health.data.pid === service.pid &&
-			health.data.startedAt === service.startedAt
-			? health.data
-			: null;
-	} catch {
-		return null;
-	}
-}
-
 /**
- * The running service. Once no service holds the lock, as after one has
- * stopped, one is started in the background.
+ * The running service. Whenever no service holds the lock, as after one has
+ * stopped or a start lost its turn, one is started in the background, at most
+ * once a second: a start takes about that long to take the lock.
  */
 export async function ensureService({
 	root = DEFAULT_ROOT,
@@ -258,13 +169,16 @@ export async function ensureService({
 	timeoutMs?: number;
 } = {}): Promise<ServiceState> {
 	const deadline = Date.now() + timeoutMs;
-	let started = false;
+	let startedAt = -Infinity;
 	for (;;) {
-		const status = await serviceStatus(root);
+		const status = await serviceStatus(
+			root,
+			Math.min(5000, deadline - Date.now()),
+		);
 		if (status.state === "running") return status.service;
-		if (status.state === "absent" && !started) {
+		if (status.state === "absent" && Date.now() - startedAt >= 1000) {
 			start(root, logFile);
-			started = true;
+			startedAt = Date.now();
 		}
 		if (Date.now() > deadline)
 			throw new Error(
@@ -316,7 +230,8 @@ export async function stopService({
 	root?: string;
 	timeoutMs?: number;
 } = {}): Promise<StopOutcome | null> {
-	const status = await serviceStatus(root);
+	const deadline = Date.now() + timeoutMs;
+	const status = await serviceStatus(root, Math.min(5000, timeoutMs));
 	if (status.state === "absent") return null;
 	if (status.state === "unresponsive")
 		throw new Error(
@@ -327,11 +242,10 @@ export async function stopService({
 		status.service,
 		"POST",
 		"/api/service/stop",
-		timeoutMs,
+		deadline - Date.now(),
 	);
 	if (code !== 200)
 		throw new Error(`The service refused to stop (HTTP ${code}).`);
-	const deadline = Date.now() + timeoutMs;
 	for (;;) {
 		if (!lockHeld(path.join(root, LOCK_FILE))) break;
 		const now = await recordedService(root);

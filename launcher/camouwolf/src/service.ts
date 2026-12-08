@@ -27,28 +27,24 @@ import {
 } from "./environment-manager.js";
 import { EnvironmentStore, writeAtomic } from "./environment-store.js";
 import { LOCAL_DATA } from "./paths.js";
+import {
+	healthOf,
+	recordedService,
+	SERVICE_FILE,
+	type ServiceHealth,
+	type ServiceState,
+	TOKEN_HEADER,
+} from "./service-client.js";
 import { Camouwolf } from "./sync_api.js";
 import { browserExecutable } from "./utils.js";
 
-export const SERVICE_FILE = "service.json";
+export {
+	SERVICE_FILE,
+	type ServiceHealth,
+	type ServiceState,
+	TOKEN_HEADER,
+} from "./service-client.js";
 export const LOCK_FILE = "service.lock";
-export const TOKEN_HEADER = "X-Camouwolf-Token";
-
-/** What service.json holds: where the service listens, and its token. */
-export interface ServiceState {
-	pid: number;
-	port: number;
-	token: string;
-	startedAt: string;
-}
-
-/** `GET /api/health`: which service this is, and how many environments run. */
-export interface ServiceHealth {
-	ok: true;
-	pid: number;
-	startedAt: string;
-	environments: number;
-}
 
 /** What stopping the environments came to: the ids of those that did not stop. */
 export type StopOutcome = { ok: true } | { ok: false; failed: string[] };
@@ -91,6 +87,8 @@ export interface ServiceOptions {
 	systemProxy?: () => Promise<SystemProxy[]>;
 	/** How long a starting service waits for the lock a client is probing. */
 	lockWaitMs?: number;
+	/** How long a one-time code is good for. */
+	codeTtlMs?: number;
 }
 
 export interface Service {
@@ -106,8 +104,9 @@ const BODY_LIMIT = 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
 // A reader that stops reading is dropped once this much waits for it.
 const STREAM_LIMIT = 64 * 1024;
-const CODE_TTL_MS = 60_000;
 const MAX_CODES = 16;
+// A code is 32 bytes in base64url.
+const CODE_LENGTH = 43;
 // macOS opens and flocks in one call with it; Node does not name it.
 const O_EXLOCK = 0x20;
 const ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
@@ -216,7 +215,14 @@ export async function startService(
 	await fs.mkdir(store.root, { recursive: true, mode: 0o700 });
 	const lockFile = path.join(store.root, LOCK_FILE);
 	const stateFile = path.join(store.root, SERVICE_FILE);
-	const lock = await acquireLock(lockFile, options.lockWaitMs ?? 2000);
+	const lock = await acquireLock(
+		lockFile,
+		options.lockWaitMs ?? 2000,
+		async () => {
+			const recorded = await recordedService(store.root);
+			return recorded !== null && (await healthOf(recorded, 1000)) !== null;
+		},
+	);
 	if (lock === null) return null;
 	const logger = options.logger ?? (() => undefined);
 	const launch = options.launch ?? (Camouwolf as LaunchEnvironment);
@@ -236,16 +242,20 @@ export async function startService(
 	const expected = Buffer.from(token);
 	const streams = new Set<ServerResponse>();
 	const codes: { code: Buffer; expires: number }[] = [];
+	const codeTtlMs = options.codeTtlMs ?? 60_000;
+	// Stop answers not yet sent: connections are kept until each is.
+	const answers = new Set<Promise<unknown>>();
 	let host = "";
 
 	/** A one-time code for the token, which the page redeems at /api/session. */
 	const issueCode = (): string => {
 		const code = randomBytes(32).toString("base64url");
-		codes.push({ code: Buffer.from(code), expires: Date.now() + CODE_TTL_MS });
+		codes.push({ code: Buffer.from(code), expires: Date.now() + codeTtlMs });
 		if (codes.length > MAX_CODES) codes.shift();
 		return code;
 	};
 	const redeemCode = (given: string): boolean => {
+		if (given.length !== CODE_LENGTH) return false;
 		const now = Date.now();
 		for (let i = codes.length - 1; i >= 0; i--)
 			if (codes[i].expires <= now) codes.splice(i, 1);
@@ -284,6 +294,8 @@ export async function startService(
 	const shutdown = () => {
 		shuttingDown ??= (async () => {
 			const outcome = await drain();
+			// A stop request's answer is sent before the connections go.
+			while (answers.size) await Promise.all(answers);
 			for (const stream of streams) stream.end();
 			server.closeAllConnections();
 			// Unlinked while still held, so the next service locks a new file.
@@ -411,8 +423,16 @@ export async function startService(
 			path: /^\/api\/service\/stop$/,
 			run: async ({ response }) => {
 				// Subscribed before the drain: a client gone during it still shuts
-				// the service down, and one still there gets the outcome first.
-				response.once("close", () => void shutdown());
+				// the service down, and one still there gets the outcome first,
+				// whatever started the shutdown.
+				const answered = new Promise((resolve) =>
+					response.once("close", resolve),
+				);
+				answers.add(answered);
+				void answered.then(() => {
+					answers.delete(answered);
+					void shutdown();
+				});
 				return ok(await drain());
 			},
 		},
@@ -522,14 +542,16 @@ export async function startService(
 }
 
 /**
- * Lock `file` for this process, or null when another holds it past
- * `waitMs`: a client probing the lock holds it for a moment, and must not
- * make a starting service give up. A lock taken on a file a stopping service
- * has just unlinked is dropped and taken again.
+ * Lock `file` for this process, or null when another service holds it: at
+ * once when that service answers, or once `waitMs` has passed. Until then the
+ * holder may be a client's probe, which holds it for a moment, or a service
+ * stopping. A lock taken on a file a stopping service has just unlinked is
+ * dropped and taken again.
  */
 async function acquireLock(
 	file: string,
 	waitMs: number,
+	served: () => Promise<boolean>,
 ): Promise<number | null> {
 	const deadline = Date.now() + waitMs;
 	for (;;) {
@@ -545,7 +567,7 @@ async function acquireLock(
 			);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
-			if (Date.now() > deadline) return null;
+			if (Date.now() > deadline || (await served())) return null;
 			await sleep(50);
 			continue;
 		}
@@ -649,9 +671,10 @@ async function serveStatic(
 		throw notFound;
 	}
 	if (relative.endsWith("/")) relative += "index.html";
-	const root = await fs.realpath(dir);
+	let root: string;
 	let file: string;
 	try {
+		root = await fs.realpath(dir);
 		file = await fs.realpath(path.join(root, relative));
 	} catch {
 		throw notFound;

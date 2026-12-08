@@ -14,7 +14,7 @@ process and its clients.
 | `camouwolf service start` | The same, without opening the page. |
 | `camouwolf service stop` | Asks the service to stop through its API and prints the outcome, non-zero when an environment did not stop. It waits until that service is gone and never signals a pid. |
 | `camouwolf service status` | One of three states, as below; when running, its port and pid and how many environments run. Never the token. |
-| `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` is set. |
+| `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` or `NODE_DEBUG` is set. |
 
 Each takes `--root <dir>`, for a store other than the default, and `--log
 <file>`. The browser is `CAMOUWOLF_EXECUTABLE_PATH`, resolved once when the
@@ -31,10 +31,11 @@ store root (~/Library/Application Support/camouwolf/)
 - **One service per store.** A service takes `service.lock` with `O_EXLOCK`, a
   lock the kernel holds for its process and releases when that process ends,
   even by SIGKILL. Pid reuse cannot make the lock wrong, and no lock is ever
-  stale or broken. A starting service that finds the lock held tries again for
-  2 s, since a client's probe holds it for a moment, then exits. A service
-  that took a lock on a file a stopping service had just unlinked takes it
-  again on the file at the path.
+  stale or broken. A starting service that finds the lock held exits at once
+  if the service in `service.json` answers. Otherwise the holder may be a
+  client's probe, which holds it for a moment, or a service stopping, so it
+  tries again for 2 s, then exits. A service that took a lock on a file a
+  stopping service had just unlinked takes it again on the file at the path.
 - **The lock says whether a service exists; health says whether it can be
   used.** A client sees one of three states:
   - **running**: the lock is held, and `GET /api/health`, sent with
@@ -43,9 +44,11 @@ store root (~/Library/Application Support/camouwolf/)
   - **stopping or stuck**: the lock is held and nothing answers as that service;
   - **absent**: the lock is free.
 
-  `ui` and `start` use a running service. While one is stopping they wait, up
-  to 30 s, until the lock is free, then start one. They fail with "a service
-  holds the lock and does not answer" only when that is so at the deadline. A
+  `ui` and `start` use a running service. While one is stopping they wait,
+  up to 30 s, until the lock is free. Whenever it is free they start one, at
+  most once a second, so a start that lost its turn is made again. They fail
+  with "a service holds the lock and does not answer" only when that is so at
+  the deadline. A
   service that holds the lock is never replaced, since two managers would run
   on one store. When several start at once, one service takes the lock and
   every client uses it.
@@ -54,15 +57,18 @@ store root (~/Library/Application Support/camouwolf/)
   ([`environment-files-are-written-atomically`](../ci/tribal-rules.yml)).
   The token is 32 random bytes, new each start.
 - **Shutdown.** `POST /api/service/stop`, SIGTERM, SIGINT and SIGHUP take one
-  path:
+  path, run once whichever starts it:
   1. stop accepting connections;
-  2. `stopAll()`, whose outcome a stop request gets as its answer;
-  3. end the event streams;
-  4. remove `service.json` and the lock;
-  5. exit, non-zero if an environment did not stop.
+  2. `stopAll()`, whose outcome every stop request gets as its answer;
+  3. wait until each stop answer is sent, or its client has gone;
+  4. end the event streams and close the connections;
+  5. remove `service.json` and the lock;
+  6. exit, non-zero if an environment did not stop.
 
   Environments are launched with Playwright's own signal handlers off, so a
   signal reaches this path and not a Playwright exit that leaves the files. A
+  second signal during the shutdown, such as another Ctrl-C, does nothing
+  more: the shutdown under way finishes. SIGKILL ends the service at once. A
   service killed outright leaves its files. Its browsers end with it, and the
   next service takes the lock and rewrites `service.json`.
 - **Windows.** Environments the service launches open a window. The tests
@@ -74,13 +80,19 @@ store root (~/Library/Application Support/camouwolf/)
   - a failed request or stop, by class name only.
 
   It never gets a secret. A log that cannot be written, as on a full disk, is
-  reported once on stderr and stops; the service keeps serving. Playwright's
-  `DEBUG=pw:*` tracing prints the browser's proxy switch, and Playwright reads
-  `DEBUG` as it loads. So the detached service is started without `DEBUG`, and
-  `service run` refuses to start with it.
+  reported once on stderr and stops; the service keeps serving.
+- **Debug output.** Two debug switches would print a secret to stderr, and
+  both are read as their modules load:
+  - Playwright's `DEBUG=pw:*` tracing prints the browser's proxy switch;
+  - `NODE_DEBUG=child_process` prints the browser's spawn environment, which
+    holds the identity config with its proxy.
+
+  So the detached service is started without either, and `service run`
+  refuses to start with either set.
 - **Clients** send requests through `node:http` straight to 127.0.0.1: through
   no proxy (`NODE_USE_ENV_PROXY` is not followed), never following a redirect,
-  and reading at most 64 KB of answer.
+  and reading at most 64 KB of answer. A request is given up at its deadline
+  however its answer trickles in, and each probe gets only the time left.
 
 ## Requests
 
@@ -93,7 +105,14 @@ Every request takes one path, in order:
 5. then for `/api/`, the route, its token, its body and the manager.
 
 No route adds or skips a check. The one route without the token is
-`POST /api/session`, which exchanges a one-time code for it.
+`POST /api/session`: the page has no token yet, and the route gives it one
+for a one-time code.
+
+**One user per Mac.** The service assumes that only one person logs in to
+this Mac. The one-time code is in the opener's argument list for the moment
+it runs, and other accounts can read argument lists. Another account that
+read it and redeemed it first would get the token. If several accounts
+matter, the follow-up is to pass the code through a 0600 file.
 
 | Threat | Answer |
 |---|---|
@@ -103,7 +122,7 @@ No route adds or skips a check. The one route without the token is
 | A cross-origin form or fetch | An `Origin`, when present, must be `http://127.0.0.1:<port>`. |
 | A site in an environment finding the service | A request whose `Sec-Fetch-Site` is `cross-site` or `same-site` is refused (403). Every response has `Cross-Origin-Resource-Policy: same-origin`, so another site cannot load the page's files to learn Camouwolf runs here. |
 | Guessing the token by timing | The token and the codes are compared only in `tokenMatches`: the lengths, then `timingSafeEqual` ([`the-service-token-is-compared-in-constant-time`](../ci/tribal-rules.yml)). |
-| The token leaking | `ui` opens a one-time code: 32 random bytes, good once and for 60 s. The page exchanges it at `POST /api/session` for the token, keeps the token in `sessionStorage` and drops the fragment from the address bar and the history. An unknown, used or expired code gets the same 401. A failed opener reports a fixed message, not its command line. The token is never in a URL, an argument list or the log. |
+| The token leaking | `ui` opens a one-time code: 32 random bytes, good once and for 60 s, at most 16 waiting. `POST /api/session` is the one route without the token, because it is how the page gets it. The page exchanges the code there for the token, keeps the token in `sessionStorage` and drops the fragment from the address bar and the history. An unknown, used or expired code gets the same 401. A failed opener reports a fixed message, not its command line. The token is never in a URL, an argument list or the log. |
 | A client's token going elsewhere | Clients use `node:http` to 127.0.0.1 through no proxy and follow no redirect. |
 | Reading files through the page | Static files come only from inside the page's directory: `..` and links out of it are 404. Every response has `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. |
 | A large body | A body over 1 MB is refused (413), by its length or as it arrives. |
