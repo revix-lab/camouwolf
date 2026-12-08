@@ -925,9 +925,13 @@ refusal fails the connection. The page path (CONNECT) and WebRTC's relay
 (UDP ASSOCIATE) share the greeting and request builders.
 
 The launcher takes the credentials off the proxy Playwright sees and writes
-them to `proxy:credentials`, keyed by the proxy as `host:port` (the canonical
-host, IPv6 in brackets, port 1080 by default), so they never appear in argv.
-`ProxyCredentialsFor` reads the key for 0041 and 0050 alike. Each field is 1 to
+them to `proxy:credentials`, keyed by the proxy as `scheme://host:port` (the
+scheme the browser speaks to it, the canonical host, IPv6 in brackets, and the
+scheme's default port when none is given), so they never appear in argv.
+`ProxyCredentialsFor` reads the key for 0041 (as `socks5`) and 0050 (as the
+challenger's `http` or `https`) alike. The scheme is in the key so that an
+account given for a TLS proxy is never sent in plaintext to another proxy
+named at the same address. Each field is 1 to
 255 bytes of UTF-8, as RFC 1929 allows; the launcher refuses a longer one. A
 context's proxy follows 0050's rule: it may repeat the launch proxy's
 credentials, which the launcher drops, and nothing else.
@@ -1007,7 +1011,7 @@ credentials. Playwright also turns on Fetch interception and disables the HTTP
 cache to answer them, and both can be observed. Now the launcher keeps them
 out of Playwright, and the network stack answers the challenge itself.
 
-For a proxy challenge (`AUTH_PROXY`) whose challenger, as `host:port`, has
+For a proxy challenge (`AUTH_PROXY`) whose challenger, as `scheme://host:port`, has
 credentials in `proxy:credentials`, the controller uses them as the proxy's
 embedded identity: once per transaction, as Chromium uses a URL's
 `user:pass@`. Accepted credentials go into the HTTP auth cache, so later
@@ -1032,7 +1036,7 @@ The configured identity is spent only on a scheme that sends explicit
 credentials, so a proxy offering Negotiate (which macOS answers with the host's
 own Kerberos ticket, if any) before Basic still gets the Basic answer.
 
-The key is one per endpoint for the whole process, so every context of the
+The key is one per proxy for the whole process, so every context of the
 launch answers that proxy with the launch's account. The launcher's
 `newContext`/`newPage` wrapper therefore drops a context proxy's credentials
 when they repeat the launch's, and throws `ValueError` for any others: other

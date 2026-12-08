@@ -125,6 +125,34 @@ test("0050 a refused proxy answer fails the request without a second answer", as
 	}
 });
 
+test("0050 a proxy offering Negotiate before Basic still gets the Basic answer", async ({
+	run,
+}) => {
+	const proxy = await httpProxy(credentials);
+	proxy.challenges = ["Negotiate", 'Basic realm="proxy"'];
+	const sites = await site(run.directory);
+	try {
+		await run.page(
+			async (page) => {
+				for (const origin of [sites.http, sites.https])
+					expect(await (await page.goto(`${origin}/`))?.text()).toBe(siteBody);
+			},
+			{
+				proxy: { server: proxy.url, ...credentials },
+				config: { certificatePaths: [sites.ca] },
+			},
+		);
+		expect(
+			proxy.requests.filter(
+				({ authorization }) => authorization === basic(credentials),
+			).length,
+		).toBeGreaterThan(0);
+	} finally {
+		await proxy.close();
+		await sites.close();
+	}
+});
+
 test("0050 credentials the proxy revokes are not sent twice to one request", async ({
 	run,
 }) => {

@@ -304,6 +304,17 @@ describe("NewBrowser", () => {
 				proxy: { server: "http://other.example:3128", username: "u" },
 			}),
 		).rejects.toThrow("only for the launch's proxy");
+		// The launch's address over TLS is another proxy, with no account here.
+		await expect(
+			browser.newContext({
+				proxy: { ...proxy, server: "https://proxy.example:8080" },
+			}),
+		).rejects.toThrow("only for the launch's proxy");
+		await expect(
+			browser.newContext({
+				proxy: { server: "http://proxy.example:8080", password: "other" },
+			}),
+		).rejects.toThrow("one account per proxy per launch");
 		expect(type.browser.calls.map(([, options]) => options.proxy)).toEqual([
 			{ server: "http://proxy.example:8080" },
 			{ server: "socks5://other.example:1080" },

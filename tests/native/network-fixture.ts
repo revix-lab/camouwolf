@@ -397,7 +397,8 @@ export const basic = ({ username, password }: Credentials) =>
 	`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
 
 /**
- * An HTTP proxy to this host that wants Basic `accepts`: it forwards plain
+ * An HTTP proxy to this host that wants Basic `accepts`, offering
+ * `challenges`: it forwards plain
  * requests, tunnels CONNECT, and answers anything else with a 407 that closes
  * the connection. `requests` is what reached it, with its Proxy-Authorization.
  * The browser's own traffic to other hosts is refused without a challenge, so
@@ -424,7 +425,7 @@ export async function httpProxy(credentials: Credentials) {
 					admitted === "refused"
 						? { Connection: "close" }
 						: {
-								"Proxy-Authenticate": 'Basic realm="proxy"',
+								"Proxy-Authenticate": proxy.challenges,
 								Connection: "close",
 							},
 				)
@@ -452,7 +453,9 @@ export async function httpProxy(credentials: Credentials) {
 			socket.end(
 				admitted === "refused"
 					? "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-					: 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="proxy"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+					: `HTTP/1.1 407 Proxy Authentication Required\r\n${proxy.challenges
+							.map((challenge) => `Proxy-Authenticate: ${challenge}\r\n`)
+							.join("")}Connection: close\r\nContent-Length: 0\r\n\r\n`,
 			);
 			return;
 		}
@@ -470,6 +473,8 @@ export async function httpProxy(credentials: Credentials) {
 		url: `http://${loopback}:${await listen(server)}`,
 		/** The credentials it accepts; replace them to revoke the old ones. */
 		accepts: credentials,
+		/** The schemes a 407 offers, in order; it accepts only Basic. */
+		challenges: ['Basic realm="proxy"'],
 		requests,
 		async close() {
 			for (const socket of tunnels) socket.destroy();

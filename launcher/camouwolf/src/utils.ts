@@ -1057,7 +1057,7 @@ export function contextProxyOptions(
 	options: Config | undefined,
 	launched: Config,
 ): Config | undefined {
-	if (!options?.proxy?.username) return options;
+	if (!options?.proxy?.username && !options?.proxy?.password) return options;
 	const [stripped, credentials] = splitProxyCredentials(
 		ProxyHelper.normalize(options.proxy),
 	);
@@ -1261,17 +1261,20 @@ export const PROXY_DEFAULT_PORTS: Record<string, number> = {
 };
 
 /**
- * The "host:port" the browser looks a proxy's credentials up by: the proxy's
- * canonical host and port, as net::HostPortPair prints them.
+ * The "scheme://host:port" the browser looks a proxy's credentials up by: the
+ * scheme it speaks to the proxy, and the proxy's canonical host and port as
+ * net::HostPortPair prints them. With the scheme in the key, credentials given
+ * for a TLS proxy are never answered to a plaintext one at the same address.
  */
 export function proxyCredentialsKey(server: string): string {
+	const scheme = proxyScheme(server);
 	const endpoint = server.replace(/^\w+:\/\//, "");
 	// As http, the URL parser canonicalizes the host as Chromium does:
 	// lowercase, IPv4 in dotted decimal, IPv6 in its one bracketed form. A
 	// scheme it does not know keeps the port as given, in decimal.
 	const host = new URL(`http://${endpoint}`).hostname;
 	const port = new URL(`proxy://${endpoint}`).port;
-	return `${host}:${port || PROXY_DEFAULT_PORTS[proxyScheme(server)]}`;
+	return `${scheme}://${host}:${port || PROXY_DEFAULT_PORTS[scheme]}`;
 }
 
 function proxyScheme(server: string): string {
@@ -1290,9 +1293,10 @@ export function splitProxyCredentials(
 	if (!proxy) return [proxy, null];
 	const schema = proxyScheme(proxy.server);
 	if (!Object.hasOwn(PROXY_DEFAULT_PORTS, schema)) return [proxy, null];
-	const { username, password: given, ...stripped } = proxy;
-	if (!username) return [stripped, null];
-	const password = given || "";
+	const { username = "", password = "", ...stripped } = proxy;
+	// A password alone is an account too (Basic sends ":password"); SOCKS5
+	// refuses its empty username below.
+	if (!username && !password) return [stripped, null];
 	if (schema === "socks5") {
 		for (const [field, value] of [
 			["username", username],

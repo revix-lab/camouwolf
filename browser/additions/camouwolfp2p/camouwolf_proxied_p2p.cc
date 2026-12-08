@@ -143,7 +143,7 @@ void ProxiedP2P::OnProxyResolved(int result) {
     return;
   }
   credentials_ = net::ProxyCredentialsFor(
-      proxy_info_.proxy_chain().First().host_port_pair());
+      "socks5", proxy_info_.proxy_chain().First().host_port_pair());
   host_request_ = context_->host_resolver()->CreateRequest(
       proxy_info_.proxy_chain().First().host_port_pair(),
       network_anonymization_key_, net::handles::kInvalidNetworkHandle,

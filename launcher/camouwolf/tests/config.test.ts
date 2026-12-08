@@ -173,36 +173,32 @@ describe("the environment", () => {
 });
 
 describe("launcher-only keys", () => {
-	it("keys proxy credentials by the proxy's canonical host and port", () => {
-		expect(utils.proxyCredentialsKey("socks5://Proxy.Example:1081")).toBe(
-			"proxy.example:1081",
-		);
-		expect(utils.proxyCredentialsKey("socks5://127.0.0.1")).toBe(
-			"127.0.0.1:1080",
-		);
-		expect(utils.proxyCredentialsKey("socks5://[0:0::1]:9050")).toBe(
-			"[::1]:9050",
-		);
-		expect(utils.proxyCredentialsKey("http://127.1")).toBe("127.0.0.1:80");
-		expect(utils.proxyCredentialsKey("HTTPS://proxy.example")).toBe(
-			"proxy.example:443",
-		);
-		expect(utils.proxyCredentialsKey("proxy.example")).toBe("proxy.example:80");
+	it("keys proxy credentials by the proxy's scheme and canonical host and port", () => {
+		const key = utils.proxyCredentialsKey;
+		expect(key("socks5://Proxy.Example:1081")).toBe("socks5://proxy.example:1081");
+		expect(key("socks5://127.0.0.1")).toBe("socks5://127.0.0.1:1080");
+		expect(key("socks5://[0:0::1]:9050")).toBe("socks5://[::1]:9050");
+		expect(key("http://127.1")).toBe("http://127.0.0.1:80");
+		expect(key("HTTPS://proxy.example")).toBe("https://proxy.example:443");
+		expect(key("proxy.example")).toBe("http://proxy.example:80");
 		// Playwright accepts these and hands Chromium the normalized endpoint.
-		expect(utils.proxyCredentialsKey("http://proxy.example:8080/")).toBe(
-			"proxy.example:8080",
-		);
-		expect(utils.proxyCredentialsKey("http://proxy.example:08080")).toBe(
-			"proxy.example:8080",
-		);
-		expect(utils.proxyCredentialsKey("http://[::1]:8888/")).toBe("[::1]:8888");
+		expect(key("http://proxy.example:8080/")).toBe("http://proxy.example:8080");
+		expect(key("http://proxy.example:08080")).toBe("http://proxy.example:8080");
+		expect(key("http://[::1]:8888/")).toBe("http://[::1]:8888");
+		expect(key("http://proxy.example:8080/path")).toBe("http://proxy.example:8080");
+		expect(key("http://u:p@proxy.example:8080")).toBe("http://proxy.example:8080");
+		// One address spoken to over TLS and in plaintext is two proxies.
+		expect(
+			new Set(["https", "http", "socks5"].map((s) => key(`${s}://proxy.example:8443`)))
+				.size,
+		).toBe(3);
 	});
 
 	it.each([
-		["http://proxy.example:8080", "proxy.example:8080"],
-		["https://proxy.example", "proxy.example:443"],
-		["proxy.example", "proxy.example:80"],
-		["socks5://proxy.example:1081", "proxy.example:1081"],
+		["http://proxy.example:8080", "http://proxy.example:8080"],
+		["https://proxy.example", "https://proxy.example:443"],
+		["proxy.example", "http://proxy.example:80"],
+		["socks5://proxy.example:1081", "socks5://proxy.example:1081"],
 	])("takes %s's credentials off the proxy Playwright sees", (server, key) => {
 		const [proxy, credentials] = utils.splitProxyCredentials({
 			server,
@@ -220,6 +216,25 @@ describe("launcher-only keys", () => {
 		).toEqual({ [key]: { username: "***", password: "***" } });
 	});
 
+	it("keeps a password given without a username", () => {
+		expect(
+			utils.splitProxyCredentials({
+				server: "http://proxy.example",
+				username: "",
+				password: "token",
+			}),
+		).toEqual([
+			{ server: "http://proxy.example" },
+			{ "http://proxy.example:80": { username: "", password: "token" } },
+		]);
+		expect(() =>
+			utils.splitProxyCredentials({
+				server: "socks5://proxy.example",
+				password: "token",
+			}),
+		).toThrow("A SOCKS5 username is 1 to 255 bytes (RFC 1929)");
+	});
+
 	it("checks only a SOCKS5 credential's RFC 1929 length", () => {
 		expect(() =>
 			utils.splitProxyCredentials({
@@ -235,7 +250,7 @@ describe("launcher-only keys", () => {
 				password: "x".repeat(256),
 			})[1],
 		).toEqual({
-			"proxy.example:80": { username: "u", password: "x".repeat(256) },
+			"http://proxy.example:80": { username: "u", password: "x".repeat(256) },
 		});
 	});
 
