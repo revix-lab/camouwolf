@@ -5,11 +5,12 @@ import { utilsDeps } from "camouwolf/camouwolf/utils.js";
 import { Geolocation, Locale } from "camouwolf/locales.js";
 
 const [root, trash, id] = process.argv.slice(2);
-const marker = process.env.CAMOUWOLF_TEST_MARKER;
-const executable = process.env.CAMOUWOLF_EXECUTABLE_PATH;
-if (!root || !trash || !id || !marker || !executable || !process.send)
+const launchOptions = JSON.parse(
+	process.env.CAMOUWOLF_TEST_LAUNCH_OPTIONS ?? "null",
+);
+if (!root || !trash || !id || !launchOptions?.executable_path || !process.send)
 	throw new Error(
-		"Expected an isolated environment fixture, executable, and IPC channel",
+		"Expected isolated environment files, framework launch options, and IPC",
 	);
 const store = new EnvironmentStore({ root, trash });
 const { identity } = await store.read(id);
@@ -31,13 +32,7 @@ Object.assign(utilsDeps, {
 const manager = new EnvironmentManager({
 	store,
 	launch: (options) =>
-		Camouwolf({
-			...options,
-			executable_path: executable,
-			exclude_addons: ["UBO"],
-			args: [marker],
-			env: { ...process.env },
-		}),
+		Camouwolf({ ...launchOptions, ...options, env: { ...process.env } }),
 });
 const result = await manager.launch(id);
 process.send(result);

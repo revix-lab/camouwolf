@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Camouwolf } from "camouwolf";
+import { browserPidOf } from "camouwolf/camouwolf/browser-process.js";
 import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
 import { EnvironmentStore } from "camouwolf/camouwolf/environment-store.js";
 import { utilsDeps } from "camouwolf/camouwolf/utils.js";
@@ -36,8 +37,8 @@ function browserPids(executable: string): number[] {
 		});
 }
 
-async function saveEnvironment(run: BrowserRun) {
-	const options = run.options();
+async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
+	const { os: _os, env, ...options } = run.options();
 	const executable = options.executable_path;
 	if (!executable)
 		throw new Error("The browser test harness must provide an executable");
@@ -48,14 +49,9 @@ async function saveEnvironment(run: BrowserRun) {
 	let context: BrowserContext | undefined;
 	const manager = new EnvironmentManager({
 		store,
+		closeTimeoutMs,
 		launch: async (launch) => {
-			context = await Camouwolf({
-				...launch,
-				executable_path: executable,
-				exclude_addons: options.exclude_addons,
-				args: options.args,
-				env: options.env,
-			});
+			context = await Camouwolf({ ...options, ...launch, env });
 			return context;
 		},
 	});
@@ -88,8 +84,8 @@ async function saveEnvironment(run: BrowserRun) {
 		environment,
 		root,
 		trash,
-		env: options.env,
-		executable,
+		env,
+		options,
 		newPids: () => browserPids(executable).filter((pid) => !baseline.has(pid)),
 		context() {
 			if (!context)
@@ -147,8 +143,7 @@ test("ends the environment browser within five seconds if its manager is killed"
 		{
 			env: {
 				...fixture.env,
-				CAMOUWOLF_EXECUTABLE_PATH: fixture.executable,
-				CAMOUWOLF_TEST_MARKER: run.marker,
+				CAMOUWOLF_TEST_LAUNCH_OPTIONS: JSON.stringify(fixture.options),
 			},
 			execArgv: [],
 			stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -174,5 +169,38 @@ test("ends the environment browser within five seconds if its manager is killed"
 		if (child.exitCode === null && child.signalCode === null)
 			child.kill("SIGKILL");
 		await exited;
+	}
+});
+
+test("ends the browser group and its Crashpad handlers when graceful close hangs", async ({
+	run,
+}) => {
+	const fixture = await saveEnvironment(run, 50);
+	const { id } = fixture.environment;
+	try {
+		await fixture.manager.launch(id);
+		const context = fixture.context();
+		const page = await context.newPage();
+		await page.goto("data:text/html,Environment");
+		const { roots } = run.processes();
+		expect(roots).toHaveLength(1);
+		expect.soft(browserPidOf(context)).toBe(roots[0]);
+		expect(fixture.newPids().length).toBeGreaterThan(0);
+
+		const close = vi
+			.spyOn(context, "close")
+			.mockImplementation(() => new Promise<never>(() => {}));
+		try {
+			const stopping = fixture.manager.stop(id);
+			void stopping.catch(() => undefined);
+			await expect.poll(fixture.newPids, { timeout: 5000 }).toEqual([]);
+			await stopping;
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(fixture.manager.state(id)).toBe("stopped");
+		} finally {
+			close.mockRestore();
+		}
+	} finally {
+		await fixture.manager.stopAll();
 	}
 });

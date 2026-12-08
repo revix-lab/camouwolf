@@ -5,6 +5,7 @@
 import { chromium } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InvalidProxy } from "../src/exceptions.js";
+import { fontDeps } from "../src/host-fonts.js";
 import "./fpgen-setup.js";
 import {
 	BUNDLE_EXE,
@@ -29,7 +30,12 @@ const base = () => ({
 	i_know_what_im_doing: true,
 });
 
-beforeEach(() => stubHost());
+beforeEach(() => {
+	stubHost();
+	vi.spyOn(fontDeps, "readFamilies").mockReturnValue(
+		'["Arial", "Helvetica Neue"]',
+	);
+});
 afterEach(() => {
 	vi.restoreAllMocks();
 	restoreDeps();
@@ -199,4 +205,24 @@ describe("proxy schemes", () => {
 		expect(error).toBeInstanceOf(InvalidProxy);
 		expect(error.message).not.toContain("hunter2");
 	});
+});
+
+it("masks the proxy endpoint and account in printed launch debug output", async () => {
+	const output = vi
+		.spyOn(utils.utilsDeps, "print")
+		.mockImplementation(() => {});
+	await utils.launchOptions({
+		...base(),
+		debug: true,
+		proxy: {
+			server: "https://Proxy.MyCorp.Invalid:8443",
+			username: "proxy-fixture-username",
+			password: "proxy-fixture-password",
+		},
+	});
+	const debug = output.mock.calls.flat().join("\n");
+	expect.soft(debug).not.toMatch(/proxy\.mycorp\.invalid/i);
+	expect(debug).not.toContain("proxy-fixture-username");
+	expect(debug).not.toContain("proxy-fixture-password");
+	expect(debug).toContain("proxy 1");
 });

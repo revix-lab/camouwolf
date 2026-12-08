@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
 	chmod,
+	lstat,
 	mkdir,
 	readdir,
 	readFile,
+	rmdir,
 	stat,
+	symlink,
 	writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type Environment, storeDeps } from "../src/environment-store.js";
 import { identity, isolatedStore } from "./environment-fixture.js";
@@ -158,4 +161,55 @@ it("leaves the environment in place when the move to Trash fails", async () => {
 	).rejects.toThrow(/Trash \(EXDEV\).*nothing was deleted/);
 	expect(await fixture.store.read(environment.id)).toEqual(environment);
 	expect(await readdir(fixture.store.trash)).toEqual([]);
+});
+
+it.each([
+	"missing",
+	"symlinked",
+] as const)("reports a %s user-data directory as unreadable without recreating it", async (kind) => {
+	const good = await create("other");
+	const broken = await create("broken");
+	const otherProfile = await fixture.store.userDataDir(good.id);
+	const profile = await fixture.store.userDataDir(broken.id);
+	await rmdir(profile);
+	if (kind === "symlinked") await symlink(otherProfile, profile);
+
+	await expect.soft(fixture.store.read(broken.id)).rejects.toThrow("user-data");
+	await expect
+		.soft(fixture.store.userDataDir(broken.id))
+		.rejects.toThrow("user-data");
+	const list = await fixture.store.list();
+	expect.soft(list).toEqual({
+		environments: [good],
+		unreadable: [
+			{ id: broken.id, error: expect.stringContaining("user-data") },
+		],
+	});
+	if (kind === "missing")
+		await expect(lstat(profile)).rejects.toMatchObject({ code: "ENOENT" });
+	else expect((await lstat(profile)).isSymbolicLink()).toBe(true);
+});
+
+it.each([
+	"writing the record",
+	"publishing the directory",
+] as const)("leaves no visible environment if creation fails while %s", async (step) => {
+	const existing = await create("existing");
+	const rename = storeDeps.rename;
+	const failure = new Error("fixture interrupted create");
+	vi.spyOn(storeDeps, "rename").mockImplementation((source, target) => {
+		const publishing = basename(String(source)).startsWith(".new-");
+		if (publishing === (step === "publishing the directory")) throw failure;
+		return rename(source, target);
+	});
+	await expect.soft(create("incomplete")).rejects.toBe(failure);
+	expect
+		.soft(
+			(await readdir(fixture.parent)).filter((name) => !name.startsWith(".")),
+		)
+		.toEqual([existing.id]);
+	expect(await fixture.store.list()).toEqual({
+		environments: [existing],
+		unreadable: [],
+	});
 });
