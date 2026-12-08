@@ -925,8 +925,10 @@ refusal fails the connection. The page path (CONNECT) and WebRTC's relay
 (UDP ASSOCIATE) share the greeting and request builders.
 
 The launcher parses the proxy once. Playwright receives a canonical
-`scheme://host:port` with IPv6 in brackets and an explicit port. When the
-caller omits the port, the launcher uses the scheme's default. Set
+`scheme://host:port` with IPv6 in brackets and an explicit port. The host
+must be a name or IP address. The launcher rejects Chromium proxy-rule
+delimiters in the host, including percent-encoded forms. When the caller
+omits the port, the launcher uses the scheme's default. Set
 credentials in `proxy.username` and `proxy.password`. Inline credentials
 in `proxy.server` are refused. The launcher writes the account to
 `proxy:credentials` under that same canonical server and keeps it out of argv.

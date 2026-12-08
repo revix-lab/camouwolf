@@ -71,7 +71,15 @@ export function parseProxy(proxy: ProxyConfig): ParsedProxy {
 	if (port < 1 || port > 65535) throw invalidServer();
 
 	const host = URL.parse(`http://${match[1]}/`)?.hostname;
-	if (!host) throw invalidServer();
+	// Chromium interprets proxy-rule delimiters even when URL parsing decoded them.
+	if (
+		!host ||
+		!(host.startsWith("[")
+			? validIPv6(host.slice(1, -1))
+			: /^[a-z0-9._-]+$/.test(host))
+	) {
+		throw invalidServer();
+	}
 
 	const { username = "", password = "", bypass } = proxy;
 	if (typeof username !== "string" || typeof password !== "string") {

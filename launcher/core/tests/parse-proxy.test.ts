@@ -5,6 +5,10 @@ import { expectCredentialFree } from "./proxy-errors.js";
 
 it.each([
 	["proxy.example", "http", "proxy.example", 80],
+	["bücher.example", "http", "xn--bcher-kva.example", 80],
+	["proxy.example.", "http", "proxy.example.", 80],
+	["proxy_name.example", "http", "proxy_name.example", 80],
+	["[::ffff:127.0.0.1]", "http", "[::ffff:7f00:1]", 80],
 	["HTTPS://Proxy.Example", "https", "proxy.example", 443],
 	["SOCKS5H://Proxy.Example:1081", "socks5", "proxy.example", 1081],
 	["socks5://127.0.0.1", "socks5", "127.0.0.1", 1080],
@@ -47,6 +51,21 @@ it.each([
 	["non-string server", { server: 123 }],
 	["port zero", { server: "http://proxy.example:0" }],
 	["out-of-range port", { server: "http://proxy.example:99999" }],
+	["an HTTP rule", { server: "http=localhost:8080" }],
+	["an HTTPS rule", { server: "https=localhost:8080" }],
+	["a SOCKS rule", { server: "socks=localhost:8080" }],
+	["multiple rules", { server: "http=a;https=b" }],
+	["a direct fallback", { server: "http://127.0.0.1;direct" }],
+	["a second endpoint", { server: "http://127.0.0.1,localhost:8080" }],
+	["an encoded HTTP rule", { server: "http%3dlocalhost:8080" }],
+	["an encoded HTTPS rule", { server: "https%3dlocalhost:8080" }],
+	["an encoded SOCKS rule", { server: "socks%3dlocalhost:8080" }],
+	["encoded multiple rules", { server: "http%3da%3bhttps%3db" }],
+	["an encoded direct fallback", { server: "http://127.0.0.1%3bdirect" }],
+	[
+		"an encoded second endpoint",
+		{ server: "http://127.0.0.1%2clocalhost:8080" },
+	],
 ])("rejects a proxy with %s", (_, proxy) => {
 	const username = "fixture-separate-user";
 	const password = "fixture-separate-password";
@@ -54,7 +73,14 @@ it.each([
 		parseProxy({ ...proxy, username, password } as ProxyConfig);
 	} catch (error) {
 		expect(error).toBeInstanceOf(InvalidProxy);
-		expectCredentialFree(error as Error, username, password);
+		const server =
+			"server" in proxy && typeof proxy.server === "string" ? proxy.server : "";
+		expectCredentialFree(
+			error as Error,
+			username,
+			password,
+			...(server ? [server] : []),
+		);
 		return;
 	}
 	expect.unreachable("Invalid proxy was accepted");
