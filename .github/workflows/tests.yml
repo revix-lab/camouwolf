@@ -274,20 +274,6 @@ jobs:
           CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
         run: python3 -m ci.run_skiplist_audit
 
-      - name: Build-tester
-        if: always() && steps.install.outcome == 'success'
-        env:
-          CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
-        run: python3 -m ci.run_build_tester
-
-      - name: Leaks and crash recovery
-        if: always() && steps.install.outcome == 'success'
-        env:
-          CI_SUITE_PYTHON: ${{ steps.suite.outputs.python }}
-          CAMOUWOLF_BINARY: ${{ steps.install.outputs.binary }}
-        run: python3 -m ci.run_native --subset browser
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -462,7 +448,7 @@ jobs:
           VERSION_NOTE: ${{ needs.resolve.outputs.version_note }}
         run: |
           # The build's own success is judged by `gate`: its stages hand out/ on, not result files.
-          required="native_rules patch_guards install skiplist_audit build_tester native_browser playwright"
+          required="native_rules patch_guards install skiplist_audit playwright"
           if [ "$HAS_SUNDIAL" = "true" ]; then required="$required sundial"; fi
           set +e
           python3 -m ci.summarize \

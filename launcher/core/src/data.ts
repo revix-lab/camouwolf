@@ -1,13 +1,11 @@
 import * as fs from "node:fs";
-import { fileURLToPath } from "node:url";
+import { findPackageJSON } from "node:module";
 import * as path from "node:path";
 import { parse as parseYaml } from "yaml";
 
-const moduleRoot = path.resolve(
-	fileURLToPath(new URL("../../", import.meta.url)),
-);
-export const LAUNCHER_ROOT =
-	path.basename(moduleRoot) === "dist" ? path.dirname(moduleRoot) : moduleRoot;
+const manifest = findPackageJSON(import.meta.url);
+if (!manifest) throw new Error("Could not locate the launcher package");
+export const LAUNCHER_ROOT = path.dirname(manifest);
 export const LOCAL_DATA = path.join(LAUNCHER_ROOT, "core", "data");
 
 /** Read a YAML or JSON file from the core data directory. */

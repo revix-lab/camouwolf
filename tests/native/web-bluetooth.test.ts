@@ -12,13 +12,17 @@ test("0019 does not expose the Apple Silicon host's Bluetooth adapter", async ({
 			{ encoding: "utf8", timeout: 10_000 },
 		),
 	);
-	const controllers =
-		profile.SPBluetoothDataType?.map(
-			(entry: Record<string, unknown>) => entry.controller_properties,
-		) ?? [];
+	const controllers = profile.SPBluetoothDataType as
+		| { controller_properties?: { controller_state?: string } }[]
+		| undefined;
+	// This proves macOS has a powered controller while the page reports none.
+	// It does not show whether the browser queried the controller.
 	expect(
-		controllers.some((controller: unknown) => !!controller),
-		"macOS did not enumerate a Bluetooth controller",
+		controllers?.some(
+			({ controller_properties }) =>
+				controller_properties?.controller_state === "attrib_on",
+		),
+		"macOS did not report a powered Bluetooth controller",
 	).toBe(true);
 
 	await run.page(async (page) => {

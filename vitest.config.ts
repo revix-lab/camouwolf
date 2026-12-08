@@ -16,7 +16,12 @@ export default defineConfig({
 		projects: [
 			{
 				root: launcher,
-				test: { name: "core", include: ["core/tests/*.test.ts"] },
+				test: {
+					name: "core",
+					include: ["core/tests/*.test.ts"],
+					testTimeout: 30_000,
+					hookTimeout: 30_000,
+				},
 			},
 			{
 				root: launcher,
@@ -25,6 +30,7 @@ export default defineConfig({
 					include: ["camouwolf/tests/*.test.ts"],
 					setupFiles: ["camouwolf/tests/setup.ts"],
 					testTimeout: 30_000,
+					hookTimeout: 30_000,
 				},
 			},
 			{
@@ -34,6 +40,7 @@ export default defineConfig({
 					include: ["core/tests/mcp/*.test.ts"],
 					exclude: ["core/tests/mcp/real-browser.test.ts"],
 					testTimeout: 120_000,
+					hookTimeout: 120_000,
 				},
 			},
 			{

@@ -185,10 +185,10 @@ export function compare(
 				chromium.every(({ version }: { version: string }) => version === major),
 			`UA says Chrome/${major}, brands ${label(uad.brands)}`,
 		);
-		same(
+		check(
 			"fullVersionMatchesUserAgent",
-			high.uaFullVersion?.split(".")[0],
-			major,
+			major !== undefined && high.uaFullVersion?.split(".")[0] === major,
+			`UA says Chrome/${major}, uaFullVersion ${label(high.uaFullVersion)}`,
 		);
 		same("platformMatchesUserAgent", uad.platform, "macOS");
 		const fetched = get("fetchHeaders");
@@ -233,21 +233,36 @@ export function compare(
 				);
 			}
 		}
-		same(
-			"highEntropyHeadersMatchJs",
-			{
-				platform: fetched["sec-ch-ua-platform-version"]?.replaceAll('"', ""),
-				arch: fetched["sec-ch-ua-arch"]?.replaceAll('"', ""),
-				bitness: fetched["sec-ch-ua-bitness"]?.replaceAll('"', ""),
-				versions: wireBrands(fetched["sec-ch-ua-full-version-list"]),
-			},
-			{
-				platform: high.platformVersion,
-				arch: high.architecture,
-				bitness: high.bitness,
-				versions: brands(high.fullVersionList),
-			},
-		);
+		const missingHighEntropy = [
+			"sec-ch-ua-platform-version",
+			"sec-ch-ua-arch",
+			"sec-ch-ua-bitness",
+			"sec-ch-ua-full-version-list",
+		].filter((name) => !fetched[name]);
+		if (missingHighEntropy.length) {
+			check(
+				"highEntropyHeadersMatchJs",
+				false,
+				`fetch missing ${missingHighEntropy.join(", ")} after Accept-CH`,
+			);
+		} else {
+			same(
+				"highEntropyHeadersMatchJs",
+				{
+					platform: fetched["sec-ch-ua-platform-version"]?.replaceAll('"', ""),
+					arch: fetched["sec-ch-ua-arch"]?.replaceAll('"', ""),
+					bitness: fetched["sec-ch-ua-bitness"]?.replaceAll('"', ""),
+					versions: wireBrands(fetched["sec-ch-ua-full-version-list"]),
+				},
+				{
+					platform: high.platformVersion,
+					arch: high.architecture,
+					bitness: high.bitness,
+					versions: brands(high.fullVersionList),
+				},
+			);
+		}
+
 		same(
 			"deviceMemoryHeadersMatchJs",
 			[
@@ -318,7 +333,11 @@ export function compare(
 			[intl.numberLocale, intl.collatorLocale],
 			[intl.locale, intl.locale],
 		);
-		same("languageIsFirstLanguage", nav.language, languages[0]);
+		check(
+			"languageIsFirstLanguage",
+			languages.length > 0 && nav.language === languages[0],
+			`language ${label(nav.language)}, languages ${label(languages)}`,
+		);
 	}
 
 	{
@@ -337,8 +356,11 @@ export function compare(
 				["WebKit", "WebKit WebGL"],
 			);
 			const key = `${prefix}:parameters`;
-			const wanted = claimed[key] ?? claimed["webGl:parameters"];
-			const bad = Object.entries(wanted ?? {}).filter(
+			const wanted =
+				claimed[key] ??
+				(kind === "webgl2" ? claimed["webGl:parameters"] : undefined);
+			const parameters = Object.entries(wanted ?? {});
+			const bad = parameters.filter(
 				([p, v]) =>
 					!equal(probe[property][p], v) &&
 					!(
@@ -349,15 +371,15 @@ export function compare(
 			);
 			check(
 				`${kind}Parameters`,
-				wanted && !bad.length,
-				wanted
+				parameters.length > 0 && !bad.length,
+				parameters.length > 0
 					? bad
 							.map(
 								([p, v]) =>
 									`${p}: expected ${label(v)}, saw ${label(probe[property][p])}`,
 							)
 							.join("; ")
-					: `no ${key}`,
+					: `no parameters in ${key}`,
 			);
 			same(
 				`${kind}ShaderConstantsMatchParameters`,
@@ -533,12 +555,15 @@ export function compare(
 				),
 			);
 		}
-		if ("keyboard.layoutMap" in claimed)
-			same(
+		if ("keyboard.layoutMap" in claimed) {
+			const actual = got.keyboard;
+			check(
 				"keyboardLayout",
-				[...(got.keyboard ?? [])].sort(),
-				[...claimed["keyboard.layoutMap"]].sort(),
+				Array.isArray(actual) &&
+					equal([...actual].sort(), [...claimed["keyboard.layoutMap"]].sort()),
+				`expected ${label(claimed["keyboard.layoutMap"])}, saw ${label(actual)}`,
 			);
+		}
 		same(
 			"keyboardLayoutObeysPermissionsPolicy",
 			got.keyboardBlocked,

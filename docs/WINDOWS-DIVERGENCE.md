@@ -74,7 +74,7 @@ Since measured against a build: it is not glyph-cache warm-up. The first read
 of an accelerated canvas comes from the GPU, which unpremultiplied in a shader;
 the later reads come from a CPU copy, which rounds low-alpha pixels (the edges
 of antialiased text) differently. Only those pixels differed, and a CPU canvas
-was stable. Fixed by 0037; regression test `tests/native/test_canvas_readback.py`.
+was stable. Fixed by 0037; regression test [`tests/native/canvas.test.ts`](../tests/native/canvas.test.ts).
 
 This was a three-line probe that identified Linux regardless of every other
 spoof, and canvas noise could not mask it: seeded noise perturbed both reads

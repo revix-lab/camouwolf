@@ -3,5 +3,4 @@ allowBuilds:
   esbuild: true
 packages:
   - launcher
-  - launcher/core
   - tests

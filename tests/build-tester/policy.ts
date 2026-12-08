@@ -1,6 +1,6 @@
 import type { Report } from "./expectations.js";
 
-const required = new Set([
+export const required: ReadonlySet<string> = new Set([
 	"Launch",
 	"Automation Detection",
 	"Lie Detection",
@@ -20,7 +20,7 @@ const required = new Set([
 	"Battery",
 ]);
 
-const reported = new Map([
+export const reported: ReadonlyMap<string, string> = new Map([
 	["Headless Detection", "Fingerprints of an actual headless or GPU-less run."],
 	[
 		"WebGPU",

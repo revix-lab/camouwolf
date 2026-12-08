@@ -1,3 +1,6 @@
+import { readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { expect } from "vitest";
 import { alive, test } from "../browser.js";
 
@@ -41,7 +44,22 @@ test("closing five contexts returns to the warm browser's process count", async 
 			}
 		};
 		await exercise();
-		const baseline = run.processes().pids.length;
+		let baseline = 0;
+		let since = performance.now();
+		// Chromium can reap renderer processes after context.close() has returned.
+		await expect
+			.poll(
+				() => {
+					const count = run.processes().pids.length;
+					if (count !== baseline) {
+						baseline = count;
+						since = performance.now();
+					}
+					return performance.now() - since >= 1_000;
+				},
+				{ interval: 250, timeout: 10_000 },
+			)
+			.toBe(true);
 		for (let i = 0; i < 5; i++) await exercise();
 		await expect
 			.poll(() => run.processes().pids.length, { timeout: 10_000 })
@@ -70,9 +88,28 @@ test("killing the browser fails its page and the next launch works", async ({
 	});
 });
 
+function dumps(directory: string): string[] {
+	try {
+		return readdirSync(directory, { recursive: true, encoding: "utf8" })
+			.filter((file) => file.endsWith(".dmp"))
+			.sort();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+}
+
 test("a renderer crash leaves the browser and a different context running", async ({
 	run,
 }) => {
+	const defaultCrashpad = join(
+		homedir(),
+		"Library",
+		"Application Support",
+		"Chromium",
+		"Crashpad",
+	);
+	const oldDumps = new Set(dumps(defaultCrashpad));
 	await run.page(async (survivor, browser) => {
 		await survivor.goto("data:text/html,<title>survivor</title>");
 		const victim = await browser.newPage();
@@ -88,4 +125,11 @@ test("a renderer crash leaves the browser and a different context running", asyn
 		expect(await survivor.title()).toBe("survivor");
 		expect(await survivor.evaluate(() => 1 + 1)).toBe(2);
 	});
+	// A real minidump proves Crashpad used the isolated database.
+	await expect
+		.poll(() => dumps(run.crashDirectory).length, { timeout: 10_000 })
+		.toBeGreaterThan(0);
+	expect(dumps(defaultCrashpad).filter((file) => !oldDumps.has(file))).toEqual(
+		[],
+	);
 });

@@ -146,7 +146,8 @@ cap CPU, disk and download rate. Changing a patch is described in
 pip install -r ci/requirements.txt
 python3 -m ci.driver --venv .venv                      # the launcher (camoucore), then: . .venv/bin/activate
 python3 -m ci.run_patch_guards                         # the series against the pinned tag
-python3 -m ci.run_build_tester --binary <camouwolf>    # what a page reads vs what was claimed
+pnpm install --frozen-lockfile                        # the Node test workspace
+CAMOUWOLF_EXECUTABLE_PATH=/path/to/camouwolf pnpm test:browser
 python3 -m ci.run_playwright --binary <camouwolf>      # the upstream Playwright suite
 ```
 

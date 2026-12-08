@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { NewContext } from "camouwolf";
-import type { Page } from "playwright-core";
-import { expect } from "vitest";
-import { test } from "../browser.js";
+import type { Browser, Page } from "playwright-core";
+import { expect, vi } from "vitest";
+import { test, withIdentitySeed } from "../browser.js";
 import {
 	compare,
 	type Fields,
@@ -162,6 +162,64 @@ async function pageProbe(page: Page, config: Fields) {
 	return result;
 }
 
+async function checkPage(
+	page: Page,
+	local: Awaited<ReturnType<typeof site>>,
+	config: Fields,
+	languages: string[] | null,
+) {
+	expect((await page.goto(local.url))?.status()).toBe(200);
+	await page.waitForSelector("#result", { state: "attached", timeout: 60_000 });
+	const text = await page.locator("#result").textContent();
+	const { error, collected, checks } = JSON.parse(text ?? "") as {
+		error?: string;
+		collected: Fields;
+		checks: Report;
+	};
+	expect(error).toBeUndefined();
+	const probe = await pageProbe(page, config);
+	return {
+		...checks,
+		...compare(config, languages, collected, probe, local.navigation()),
+	};
+}
+
+async function observedContext(
+	browser: Browser,
+	options: NonNullable<Parameters<typeof NewContext>[1]>,
+) {
+	const openSession = browser.newBrowserCDPSession.bind(browser);
+	const sent: { identity: Fields; languages: string[] }[] = [];
+	// Observe the launcher’s actual CDP payload and forward it to the browser unchanged.
+	const stub = vi
+		.spyOn(browser, "newBrowserCDPSession")
+		.mockImplementation(async () => {
+			const session = await openSession();
+			const send = session.send.bind(session) as (
+				method: string,
+				params?: unknown,
+			) => Promise<unknown>;
+			session.send = ((method: string, params?: unknown) => {
+				if (method === "Target.setBrowserContextIdentity") {
+					const { identity, languages } = params as {
+						identity: string;
+						languages: string[];
+					};
+					sent.push({ identity: JSON.parse(identity) as Fields, languages });
+				}
+				return send(method, params);
+			}) as typeof session.send;
+			return session;
+		});
+	try {
+		const context = await NewContext(browser, options);
+		expect(sent).toHaveLength(1);
+		return { context, ...sent[0] };
+	} finally {
+		stub.mockRestore();
+	}
+}
+
 test.for(
 	variants.map((options, index) => ({ options, index: String(index) })),
 )("identity macos-$index", async ({ options, index }, { run }) => {
@@ -171,81 +229,64 @@ test.for(
 	);
 	const local = await site();
 	try {
-		const page = await browser.newPage({ viewport: null });
-		expect((await page.goto(local.url))?.status()).toBe(200);
-		await page.waitForSelector("#result", {
-			state: "attached",
-			timeout: 60_000,
-		});
-		const text = await page.locator("#result").textContent();
-		const collected = JSON.parse(text ?? "") as {
-			error?: string;
-			collected: Fields;
-			checks: Report;
-		};
-		expect(collected.error).toBeUndefined();
-		const probe = await pageProbe(page, config);
-		const result = summarize({
-			Launch: { launched: { passed: true, detail: "" } },
-			...collected.checks,
-			...compare(
+		const memory = config["navigator.deviceMemory"] === 8 ? 4 : 8;
+		const contextVariant = variants[(Number(index) + 2) % variants.length];
+		const { context, identity, languages } = await withIdentitySeed(
+			Number(index) + 5,
+			() =>
+				observedContext(browser, {
+					...contextVariant,
+					config: {
+						...contextVariant.config,
+						"navigator.deviceMemory": memory,
+					},
+					i_know_what_im_doing: true,
+				}),
+		);
+		try {
+			// Compare the launch after the new context exists so local settings cannot leak into it.
+			const launch = await checkPage(
+				await browser.newPage({ viewport: null }),
+				local,
 				config,
 				servedLanguages(args),
-				collected.collected,
-				probe,
-				local.navigation(),
-			),
-		});
-		console.log(
-			`macos-${index}: ${result.passed} passed, ${result.failures.length} failed, ${result.observations.length} reported`,
-		);
-		for (const message of result.observations)
-			console.log(`reported: ${message}`);
-		expect(result.failures, result.failures.join("\n")).toEqual([]);
-	} finally {
-		try {
-			await run.close(browser);
-		} finally {
-			await local.close();
-		}
-	}
-});
-
-test("0034 context-local identity reaches the page and its request", async ({
-	run,
-}) => {
-	const { browser, config } = await run.claimed(
-		{ locale: "de-DE", config: { timezone: "Europe/Berlin", voices: [] } },
-		5,
-	);
-	const local = await site();
-	try {
-		const memory = config["navigator.deviceMemory"] === 8 ? 4 : 8;
-		const context = await NewContext(browser, {
-			locale: "ja-JP",
-			timezoneId: "Asia/Tokyo",
-			config: { "navigator.deviceMemory": memory, voices: [] },
-			i_know_what_im_doing: true,
-		});
-		try {
-			const page = await context.newPage();
-			await page.goto(local.url);
-			const actual = await page.evaluate<Record<string, unknown>>(`({
-    memory: navigator.deviceMemory,
-    language: navigator.language,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-   })`);
-			expect({
-				...actual,
-				headerLanguage: String(local.navigation()["accept-language"]).split(
-					",",
-				)[0],
-			}).toEqual({
-				memory,
-				language: "ja-JP",
-				timezone: "Asia/Tokyo",
-				headerLanguage: "ja-JP",
-			});
+			);
+			const own = await checkPage(
+				await context.newPage(),
+				local,
+				identity,
+				languages,
+			);
+			const results: Report = {
+				Launch: {
+					launched: { passed: true, detail: "" },
+					contextIsAnotherMachine: {
+						passed:
+							identity["navigator.deviceMemory"] === memory &&
+							memory !== config["navigator.deviceMemory"],
+						detail: `expected context memory ${memory}; sent ${identity["navigator.deviceMemory"]}; launch ${config["navigator.deviceMemory"]}`,
+					},
+				},
+				...launch,
+			};
+			for (const [category, checks] of Object.entries(own)) {
+				Object.assign(
+					(results[category] ??= {}),
+					Object.fromEntries(
+						Object.entries(checks).map(([name, check]) => [
+							`context:${name}`,
+							check,
+						]),
+					),
+				);
+			}
+			const result = summarize(results);
+			console.log(
+				`macos-${index}: ${result.passed} passed, ${result.failures.length} failed, ${result.observations.length} reported`,
+			);
+			for (const message of result.observations)
+				console.log(`reported: ${message}`);
+			expect(result.failures, result.failures.join("\n")).toEqual([]);
 		} finally {
 			await context.close();
 		}

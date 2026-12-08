@@ -44,7 +44,7 @@ _SHARD_SUFFIX = re.compile(r"-\d+of\d+$")
 # Presented in this order; anything unexpected is appended.
 _ORDER = [
     "native_rules", "patch_guards", "prepare", "build", "install",
-    "skiplist_audit", "native_browser", "build_tester", "playwright", "sundial",
+    "skiplist_audit", "playwright", "sundial",
 ]
 
 

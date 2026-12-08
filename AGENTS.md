@@ -134,7 +134,7 @@ Actions. Branch protection requires one check, **`All tests passed`**.
 
 | You changed | Run |
 |---|---|
-| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `python3 -m ci.run_build_tester --binary <camouwolf>` |
+| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `CAMOUWOLF_EXECUTABLE_PATH=<camouwolf> pnpm test:browser` |
 | Automation behaviour | `python3 -m ci.run_playwright --binary <camouwolf> --only <path or node id>` |
 | The launcher | Change it in camoucore. To test this repository against an unreleased camoucore, put its commit in `ci/driver-ref` |
 | The wrapper | `python3 -m ci.driver --venv .venv --npm-dir .npm`, then `python3 ci/check_wrapper.py --npm-dir .npm` from outside the checkout |

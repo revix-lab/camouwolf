@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
 	accessSync,
 	constants,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	rmSync,
@@ -35,13 +36,24 @@ const headless = process.env.CAMOUWOLF_TEST_HEADED !== "1";
 type Options = Omit<LaunchOptions, "headless" | "os" | "executable_path">;
 type Running = Browser | BrowserContext;
 
+export function withIdentitySeed<T>(seed: number, draw: () => Promise<T>) {
+	// Fix fpgen's draws while using the real model and launcher.
+	const random = vi.spyOn(Math, "random").mockImplementation(() => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return seed / 2 ** 32;
+	});
+	return draw().finally(() => random.mockRestore());
+}
+
 export class BrowserRun {
 	readonly directory = mkdtempSync(join(tmpdir(), "camouwolf-vitest-"));
+	readonly crashDirectory = join(this.directory, "crashpad");
 	readonly marker = `--ci-browser-run=${randomUUID()}`;
 	private readonly running = new Set<Running>();
 	private readonly owned = new Set<number>();
 
 	options(input: Options = {}): NewBrowserOptions {
+		mkdirSync(this.crashDirectory, { recursive: true });
 		return {
 			...input,
 			executable_path: executable,
@@ -49,6 +61,11 @@ export class BrowserRun {
 			headless,
 			telemetry: false,
 			exclude_addons: ["UBO"],
+			env: {
+				...process.env,
+				...input.env,
+				BREAKPAD_DUMP_LOCATION: this.crashDirectory,
+			},
 			// Direct controls must not inherit this Mac's system HTTP proxy.
 			args: [
 				...(input.proxy ? [] : ["--no-proxy-server"]),
@@ -65,13 +82,8 @@ export class BrowserRun {
 	}
 
 	async claimed(input: Options, seed: number) {
-		// Pin fpgen's random draws, while keeping the real model and launcher path.
-		const random = vi.spyOn(Math, "random").mockImplementation(() => {
-			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-			return seed / 2 ** 32;
-		});
-		const options = await launchOptions(this.options(input)).finally(() =>
-			random.mockRestore(),
+		const options = await withIdentitySeed(seed, () =>
+			launchOptions(this.options(input)),
 		);
 		const browser = await Camouwolf({
 			from_options: options,

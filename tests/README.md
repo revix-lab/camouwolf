@@ -13,6 +13,11 @@ The browser projects use Vitest and the public Camouwolf launcher. The
 executable path is required. Browsers launch headless by default. Set
 `CAMOUWOLF_TEST_HEADED=1` to open real windows during an interactive run.
 
+Each test sets Chromium’s supported `BREAKPAD_DUMP_LOCATION` to its temporary
+directory. This keeps Crashpad active for the renderer crash test and keeps its
+minidump out of the user's Chromium profile. The suite checks for leftover
+Camouwolf processes after Vitest exits.
+
 | Project | Coverage |
 | --- | --- |
 | `build-tester` | Four macOS identity draws and comparisons with the unmodified local page probes, including request headers and workers. Headless and WebGPU observations run and are reported separately. |

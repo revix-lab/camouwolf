@@ -51,7 +51,7 @@ async function gather(
 			let visited: string | undefined;
 			const addresses = run.processes();
 			if (proxy?.username) {
-				const args = run.arguments(addresses.roots);
+				const args = run.arguments(addresses.pids);
 				expect(args.length).toBeGreaterThan(0);
 				expect(
 					args.some((args) => args.includes(proxy.password ?? "")),
