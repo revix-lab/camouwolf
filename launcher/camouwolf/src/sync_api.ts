@@ -145,7 +145,7 @@ export interface NewContextOptions
 		Record<string, any> {
 	/** Per-context proxy, in Playwright's format. */
 	proxy?: ProxyConfig;
-	/** Per-context geolocation; the permission is granted with it. */
+	/** Per-context geolocation; the permission stays "prompt" until granted. */
 	geolocation?: GeolocationOption;
 }
 

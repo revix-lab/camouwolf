@@ -166,3 +166,15 @@ rules:
         - browser/settings/properties.json
         - "launcher/*/src/**/*.ts"
       pattern: '(?i)canvas:seed|randomizeReadback|randomizeSamples|quantizeTextMetrics|audio_?noise'
+
+  - id: geolocation-permission-prompts
+    decision: >-
+      The geolocation permission defaults to "prompt" and the launcher never
+      grants it automatically.
+    why: >-
+      Pre-granting geolocation to every site makes navigator.permissions.query({name: "geolocation"})
+      answer "granted" on a first visit, where a real user's browser answers "prompt".
+      Coordinates still come from the config; a caller or site grants the permission explicitly.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      pattern: 'permissions\.(?:push|includes)\(["''`]geolocation["''`]\)|permissions\s*:\s*\[[^\]]*["''`]geolocation["''`]'

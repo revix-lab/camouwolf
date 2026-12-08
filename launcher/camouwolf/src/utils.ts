@@ -701,8 +701,8 @@ export function refusePerContextIdentity(options: Config): void {
  *   reports the viewport as the screen. Without it the page reads the real
  *   window. A caller's `viewport` wins.
  * - the host's own media features instead of Playwright's emulated ones.
- * - the launch's geolocation (geoip, or geolocation:* in config), granted, as
- *   a browser whose user chose "Always allow" has it.
+ * - the launch's geolocation (geoip, or geolocation:* in config), without
+ *   granting the permission; sites see "prompt" until granted explicitly.
  * - a LeakWarning for an option its pages would answer with against the
  *   context's identity (NewContext refuses those outright), unless the
  *   launch is passthrough.
@@ -738,9 +738,6 @@ export function contextDefaults(
 		}
 		if (geolocation && !("geolocation" in out)) {
 			out.geolocation = { ...geolocation };
-			const permissions: string[] = [...(out.permissions ?? [])];
-			if (!permissions.includes("geolocation")) permissions.push("geolocation");
-			out.permissions = permissions;
 		}
 		return out;
 	};
@@ -991,9 +988,6 @@ export function newContextOptions(
 	const place = geolocation ?? geolocationOf(identity);
 	if (place) {
 		options.geolocation = place;
-		const permissions: string[] = [...(options.permissions ?? [])];
-		if (!permissions.includes("geolocation")) permissions.push("geolocation");
-		options.permissions = permissions;
 	}
 	return options;
 }
