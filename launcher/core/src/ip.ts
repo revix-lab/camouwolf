@@ -26,8 +26,36 @@ function quote(value: string): string {
 	);
 }
 
+const PROXY_SCHEMES = ["http", "https", "socks5"];
+
 // biome-ignore lint/complexity/noStaticOnlyClass: these are the Python Proxy dataclass's methods; the data itself is ProxyConfig
 export class ProxyHelper {
+	/**
+	 * A caller's proxy with its scheme checked and written out, so the browser
+	 * and the exit lookup read one string. No scheme is http, as Playwright
+	 * reads it; socks5h is socks5, whose names Chrome resolves at the proxy.
+	 */
+	static normalize(proxy: ProxyConfig): ProxyConfig {
+		const at = proxy.server.indexOf("://");
+		let scheme = at < 0 ? "http" : proxy.server.slice(0, at).toLowerCase();
+		if (scheme === "socks5h") scheme = "socks5";
+		const address = at < 0 ? proxy.server : proxy.server.slice(at + 3);
+		// The message never repeats the server: it may carry a password.
+		// URL alone reads `socks5:/host` as host `socks5` with a path, so the
+		// shape is checked too; URL.canParse checks the port and the host.
+		if (
+			!PROXY_SCHEMES.includes(scheme) ||
+			!/^(?:[^/?#]*@)?(?:\[[^\]]*\]|[^/?#:@[\]]+)(?::\d+)?\/?$/.test(address) ||
+			!URL.canParse(`http://${address}`)
+		) {
+			throw new InvalidProxy(
+				"Invalid proxy server. Give host:port, optionally after one of these schemes: " +
+					`${PROXY_SCHEMES.join(", ")} (socks5h is read as socks5).`,
+			);
+		}
+		return { ...proxy, server: `${scheme}://${address}` };
+	}
+
 	/** Parses the proxy server string. */
 	static parseServer(server: string): {
 		schema?: string;
@@ -260,7 +288,7 @@ function proxySocket(
 		default:
 			throw new InvalidProxy(
 				`Unsupported proxy scheme for the public IP lookup: ${url.protocol}//. ` +
-					"Supported: http, https, socks5.",
+					`Supported: ${PROXY_SCHEMES.join(", ")}.`,
 			);
 	}
 }

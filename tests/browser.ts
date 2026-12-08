@@ -65,12 +65,7 @@ export class BrowserRun {
 				...input.env,
 				BREAKPAD_DUMP_LOCATION: this.crashDirectory,
 			},
-			// Direct controls must not inherit this Mac's system HTTP proxy.
-			args: [
-				...(input.proxy ? [] : ["--no-proxy-server"]),
-				...(input.args ?? []),
-				this.marker,
-			],
+			args: [...(input.args ?? []), this.marker],
 		};
 	}
 

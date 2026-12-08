@@ -47,6 +47,10 @@ describe("switches", () => {
 		["--window-position=0,0", "config"],
 		["--force-device-scale-factor=2", "screen"],
 		["--proxy-server=http://x", "proxy"],
+		["--no-proxy-server", "proxy"],
+		["--proxy-pac-url=http://x/p.pac", "proxy"],
+		["--proxy-auto-detect", "proxy"],
+		["--proxy-bypass-list=*.example", "bypass"],
 		["--headless=new", "headless"],
 		["--user-data-dir=/tmp/x", "persistent_context"],
 	])("refuses %s, naming the `%s` option", (arg, option) => {
@@ -61,7 +65,11 @@ describe("switches", () => {
 			`refuses '${arg.split("=")[0]}'`,
 		);
 		expect((error as Error).message).toContain(`\`${option}`);
-		// Not strict: dropped, with the reason.
+		// Not strict: dropped, with the reason. A proxy switch is still refused.
+		if (arg.includes("proxy")) {
+			expect(() => auditSwitches([arg], false)).toThrow(ValueError);
+			return;
+		}
 		const audit = auditSwitches([arg], false);
 		expect(audit.args).not.toContain(arg);
 		expect(audit.dropped[0][0]).toBe(arg);

@@ -147,5 +147,8 @@ each with its documentation. The browser is the local build: pass
   override either.
 - **Use `geoip: true` with a proxy**, or the timezone and locale are the
   identity's and not the exit's.
+- **Name the proxy in `proxy`** (`http`, `https`, `socks5`). Without it the
+  browser connects directly, never through the system proxy, and Chromium's
+  proxy switches are refused.
 - **`os` values are lowercase** `windows`, `macos`, `linux`.
 - **Version limits:** Playwright below 1.63; Node.js 22.15 or newer.

@@ -89,8 +89,16 @@ it("raises InvalidIP when the proxy is unreachable", async () => {
 	await expect(proxyExitGeo(`http://${address}`)).rejects.toThrow(InvalidIP);
 });
 
-it("tunnels the lookup through a SOCKS5 proxy with its credentials", async () => {
-	const seen: { auth?: string; target?: string; request?: string } = {};
+it.each([
+	"socks5",
+	"socks5h",
+])("tunnels the lookup through a %s proxy, which resolves the name", async (scheme) => {
+	const seen: {
+		auth?: string;
+		addressType?: number;
+		target?: string;
+		request?: string;
+	} = {};
 	server = net.createServer((socket) => {
 		let buffered = Buffer.alloc(0);
 		let step = 0;
@@ -114,6 +122,7 @@ it("tunnels the lookup through a SOCKS5 proxy with its credentials", async () =>
 				const length = buffered[4];
 				if (buffered.length < 7 + length) return;
 				const port = buffered.readUInt16BE(5 + length);
+				seen.addressType = buffered[3];
 				seen.target = `${buffered.subarray(5, 5 + length)}:${port}`;
 				buffered = buffered.subarray(7 + length);
 				socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
@@ -131,10 +140,12 @@ it("tunnels the lookup through a SOCKS5 proxy with its credentials", async () =>
 	});
 	await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
 	const { port } = server.address() as net.AddressInfo;
-	const exit = await proxyExitGeo(`socks5://u:p@127.0.0.1:${port}`);
+	const exit = await proxyExitGeo(`${scheme}://u:p@127.0.0.1:${port}`);
 	expect(exit.ip).toBe("203.0.113.7");
 	expect(seen).toEqual({
 		auth: "u:p",
+		// A domain name (RFC 1928 ATYP 3), not an address resolved here.
+		addressType: 3,
 		target: "ip-api.com:80",
 		request: expect.stringMatching(/^GET \/json\?fields=\S+ HTTP\/1\.1$/),
 	});
