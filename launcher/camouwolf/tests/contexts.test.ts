@@ -282,7 +282,7 @@ describe("NewBrowser", () => {
 		expect(third.reducedMotion).toBeNull();
 	});
 
-	it("grants the launch's geolocation to every context", async () => {
+	it("gives every context the launch's geolocation without granting the permission", async () => {
 		const type = new FakeBrowserType();
 		const browser = await NewBrowser(type as any, {
 			...base(),
@@ -295,7 +295,7 @@ describe("NewBrowser", () => {
 			longitude: 13.4105,
 			accuracy: 25.5,
 		});
-		expect(options.permissions).toEqual(["notifications", "geolocation"]);
+		expect(options.permissions).toEqual(["notifications"]);
 	});
 
 	it("puts the defaults in a persistent context's launch", async () => {
@@ -575,7 +575,7 @@ describe("NewContext behind a proxy", () => {
 		for (const [, options] of browser.calls) {
 			expect(options.proxy).toEqual(proxy);
 			expect(options.geolocation).toEqual({ latitude: 35.7, longitude: 139.7 });
-			expect(options.permissions).toContain("geolocation");
+			expect(options.permissions).toBeUndefined();
 		}
 	});
 
