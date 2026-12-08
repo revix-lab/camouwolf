@@ -52,6 +52,7 @@ export async function serve(
 			? `usage: ${program} ${flags}\n`
 			: `usage: ${program} <launcher> ${flags}\n` +
 				"  <launcher>  the launcher module to drive: camouwolf or a local module implementing its launcher interface\n") +
+		"  --allowed-domains   pages tools may open, read and act on. This is not a network firewall. Pages can still load resources from elsewhere.\n" +
 		"  --profile   your own browser profile, which session_open { profile: true } runs a copy of\n" +
 		"  --uploads   the one directory upload_file may attach files from";
 	let parsed: ReturnType<typeof parse>;

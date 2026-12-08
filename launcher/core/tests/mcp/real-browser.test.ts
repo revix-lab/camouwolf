@@ -26,8 +26,12 @@ const PAGES: Record<string, string> = {
 <label>Password <input id="password" type="password"></label>
 <button onclick="document.querySelector('p').textContent = 'You typed ' + document.getElementById('password').value">Show</button>
 <p>Nothing typed</p>
-<iframe src="{other}/frame"></iframe>
+<iframe src="/frame"></iframe>
 <a href="{other}/">Elsewhere</a>`,
+	"/guard": `<!doctype html><title>Allowed</title><body>
+<iframe src="{other}/off-frame"></iframe><script src="{other}/external"></script>`,
+	"/escaped": `<!doctype html><title>Outside</title><button>Outside domain content</button>`,
+	"/off-frame": `<!doctype html><button>Outside frame content</button>`,
 	"/frame": `<!doctype html><label>Card password <input type="password"></label>`,
 	// One file input as itself, and one behind a button, as most sites style it.
 	"/upload": `<!doctype html><title>Upload</title>
@@ -47,10 +51,25 @@ describe("camouwolf mcp against the local browser", () => {
 	let client: Client;
 	let uploads: string;
 	let secretsDir: string;
+	const fetched = new Set<string>();
 
 	beforeAll(async () => {
 		site = http.createServer((request, response) => {
 			const port = (site.address() as AddressInfo).port;
+			const route = request.url ?? "";
+			if (request.headers.host?.startsWith("localhost:")) fetched.add(route);
+			if (route === "/redirect") {
+				response.writeHead(302, {
+					location: `http://localhost:${port}/escaped`,
+				});
+				response.end();
+				return;
+			}
+			if (route === "/external") {
+				response.writeHead(200, { "Content-Type": "application/javascript" });
+				response.end("document.body.append('External resource loaded')");
+				return;
+			}
 			response.setHeader("Content-Type", "text/html");
 			response.end(
 				(PAGES[request.url ?? ""] ?? "").replaceAll(
@@ -62,13 +81,13 @@ describe("camouwolf mcp against the local browser", () => {
 		await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", resolve));
 		const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
 		url = `${origin}/`;
-		// The secret and the allowed domain are this origin; localhost, the
-		// same server under another name, is outside both.
+		// The secret applies to the login path only. The domain rule applies to
+		// the whole first origin. localhost is outside both.
 		secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-"));
 		const secrets = path.join(secretsDir, "secrets.json");
 		fs.writeFileSync(
 			secrets,
-			JSON.stringify({ [origin]: { password: PASSWORD } }),
+			JSON.stringify({ [`${origin}/login`]: { password: PASSWORD } }),
 			{
 				mode: 0o600,
 			},
@@ -106,10 +125,13 @@ describe("camouwolf mcp against the local browser", () => {
 	});
 
 	afterAll(async () => {
-		await client?.close();
-		site?.close();
-		if (uploads) fs.rmSync(uploads, { recursive: true, force: true });
-		if (secretsDir) fs.rmSync(secretsDir, { recursive: true, force: true });
+		try {
+			await client?.close();
+		} finally {
+			site?.close();
+			if (secretsDir) fs.rmSync(secretsDir, { recursive: true, force: true });
+			if (uploads) fs.rmSync(uploads, { recursive: true, force: true });
+		}
 	});
 
 	const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -215,6 +237,28 @@ describe("camouwolf mcp against the local browser", () => {
 		await tool("session_close", { session_id });
 	});
 
+	it("blocks outside frame navigations and hides redirected pages while allowing subresources", async () => {
+		const { session_id } = await tool("session_open");
+		try {
+			await tool("navigate", { session_id, url: `${url}guard` });
+			const allowed = await tool("snapshot", { session_id });
+			expect(allowed.snapshot).toContain("External resource loaded");
+			expect(allowed.snapshot).not.toContain("Outside frame content");
+			expect(fetched.has("/off-frame")).toBe(false);
+			const redirected = await call("navigate", {
+				session_id,
+				url: `${url}redirect`,
+			});
+			expect(redirected.isError).toBe(true);
+			expect(redirected.json.message).toContain("outside the allowed domains");
+			expect((await tool("snapshot", { session_id })).snapshot).not.toContain(
+				"Outside domain content",
+			);
+		} finally {
+			await tool("session_close", { session_id });
+		}
+	});
+
 	it("types a secret only on its domain and never shows it", async () => {
 		const { session_id } = await tool("session_open");
 		await tool("navigate", { session_id, url: `${url}login` });
@@ -222,14 +266,14 @@ describe("camouwolf mcp against the local browser", () => {
 		expect(login.secrets_here).toEqual(["password"]);
 		let snapshot: string = login.snapshot;
 
-		// The iframe is another origin: the page's URL matches, its frame's does not.
+		// The iframe has a different path from the secret's permitted path.
 		expect(
 			await refusal("type_secret", {
 				session_id,
 				ref: refOf(snapshot, 'textbox "Card password"'),
 				name: "password",
 			}),
-		).toContain("this field's frame is at http://localhost:");
+		).toContain(`this field's frame is at ${url}frame`);
 
 		await tool("type_secret", {
 			session_id,

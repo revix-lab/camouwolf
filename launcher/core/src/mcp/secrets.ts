@@ -104,6 +104,8 @@ export class Secrets {
 	private readonly entries: Entry[] = [];
 	/** Each literal value with its name, longest first, for redaction. */
 	private readonly literals: [string, string][];
+	// A page can keep echoing a code after its 30-second validity window.
+	private readonly issuedCodes = new Map<string, string>();
 
 	/**
 	 * `byPattern` maps a URL pattern to that domain's secrets: a name to its
@@ -191,21 +193,30 @@ export class Secrets {
 			);
 		}
 		const { value } = here[0];
-		return typeof value === "string" ? value : totp(value.totp);
+		if (typeof value === "string") return value;
+		const code = totp(value.totp);
+		this.issuedCodes.set(code, name);
+		return code;
 	}
 
 	/** Whether `text` holds any secret value, in any case. */
 	contains(text: string): boolean {
 		const lower = text.toLowerCase();
-		return this.literals.some(([value]) => lower.includes(value.toLowerCase()));
+		for (const [value] of this.redactions())
+			if (redactValue(lower, value, "") !== lower) return true;
+		return false;
 	}
 
 	/** `text` with every secret value, in every form, as `<secret:name>`. */
 	redact(text: string): string {
-		return this.literals.reduce(
-			(redacted, [value, name]) =>
-				redactValue(redacted, value, `<secret:${name}>`),
-			text,
+		for (const [value, name] of this.redactions())
+			text = redactValue(text, value, `<secret:${name}>`);
+		return text;
+	}
+
+	private redactions() {
+		return [...this.literals, ...this.issuedCodes].sort(
+			([a], [b]) => b.length - a.length,
 		);
 	}
 }

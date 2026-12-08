@@ -1,5 +1,6 @@
 /** Probe the WebGL GPU visible to the same local executable and launch mode. */
 import { chromium } from "playwright-core";
+import { launchWithCrashpad } from "./crashpad.js";
 
 /** A GPU as WEBGL_debug_renderer_info reports it: [vendor, renderer]. */
 export type Gpu = [string, string];
@@ -77,13 +78,15 @@ async function readHostGpu(
 	let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 	try {
 		browser = await within(
-			chromium.launch({
-				executablePath,
-				headless,
-				env,
-				args,
-				timeout: remaining(),
-			}),
+			launchWithCrashpad(env, (crashEnv) =>
+				chromium.launch({
+					executablePath,
+					headless,
+					env: crashEnv,
+					args,
+					timeout: remaining(),
+				}),
+			),
 			remaining(),
 			timeoutMessage,
 		);

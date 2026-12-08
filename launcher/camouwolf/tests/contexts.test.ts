@@ -4,6 +4,7 @@
  * python/camouwolf/tests/test_contexts.py and the launch-path tests of
  * test_launch_options.py that the goldens cannot hold.
  */
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -30,14 +31,20 @@ import {
 
 const { NewBrowser, NewContext } = await import("../src/sync_api.js");
 
-class FakeBrowser {
+const fakeBrowsers = new Set<FakeBrowser>();
+
+class FakeBrowser extends EventEmitter {
+	constructor() {
+		super();
+		fakeBrowsers.add(this);
+	}
 	closed = false;
+	afterDisconnect?: () => void;
 	calls: Array<[string, any]> = [];
 	identities: any[] = [];
 	contexts() {
 		return [];
 	}
-	on() {}
 	async newContext(options?: any) {
 		this.calls.push(["newContext", options]);
 		return { pages: () => [], on() {} };
@@ -65,7 +72,11 @@ class FakeBrowser {
 		return {};
 	}
 	async close() {
+		if (this.closed) return;
 		this.closed = true;
+		fakeBrowsers.delete(this);
+		this.emit("disconnected");
+		this.afterDisconnect?.();
 	}
 }
 
@@ -95,7 +106,8 @@ const base = () => ({
 
 beforeEach(() => stubHost());
 
-afterEach(() => {
+afterEach(async () => {
+	await Promise.all([...fakeBrowsers].map((browser) => browser.close()));
 	restoreDeps();
 	vi.restoreAllMocks();
 });
@@ -112,17 +124,67 @@ describe("NewBrowser", () => {
 		expect(launched).not.toHaveProperty("firefoxUserPrefs");
 	});
 
+	it("keeps an ephemeral launch's crash database private and removes it on close", async () => {
+		const type = new FakeBrowserType();
+		const browser = await NewBrowser(type as any, base());
+		try {
+			const dir = type.launches[0].env.BREAKPAD_DUMP_LOCATION;
+			expect(typeof dir).toBe("string");
+			expect(fs.statSync(dir).mode & 0o077).toBe(0);
+			fs.writeFileSync(path.join(dir, "test.dmp"), "");
+			// Chromium can recreate the path after Playwright signals disconnected.
+			type.browser.afterDisconnect = () =>
+				fs.mkdirSync(dir, { recursive: true });
+			await browser.close();
+			expect(fs.existsSync(dir)).toBe(false);
+		} finally {
+			await browser.close();
+		}
+	});
+
+	it("stores crash reports inside an explicit persistent profile", async () => {
+		const type = new FakeBrowserType();
+		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "crashpad-test-"));
+		try {
+			const context = await NewBrowser(type as any, {
+				...base(),
+				persistent_context: true,
+				user_data_dir: profile,
+			});
+			try {
+				const [[, options]] = type.persistent;
+				expect(options.env.BREAKPAD_DUMP_LOCATION).toBe(
+					path.join(profile, "Crashpad"),
+				);
+			} finally {
+				await context.close();
+			}
+		} finally {
+			fs.rmSync(profile, { recursive: true, force: true });
+		}
+	});
+
 	it("accepts the Playwright object as Python does", async () => {
 		const type = new FakeBrowserType();
 		await NewBrowser({ chromium: type } as any, base());
 		expect(type.launches).toHaveLength(1);
 	});
 
-	it("launches from_options as given", async () => {
+	it("keeps the caller's explicit crash directory in from_options", async () => {
 		const type = new FakeBrowserType();
-		const options = await utils.launchOptions(base());
-		await NewBrowser(type as any, { from_options: options });
-		expect(type.launches).toEqual([options]);
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "caller-crashpad-"));
+		try {
+			const options = await utils.launchOptions({
+				...base(),
+				env: { HOME, BREAKPAD_DUMP_LOCATION: dir },
+			});
+			const browser = await NewBrowser(type as any, { from_options: options });
+			expect(type.launches).toEqual([options]);
+			await browser.close();
+			expect(fs.existsSync(dir)).toBe(true);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("gives every context the real window and the host's media features", async () => {
@@ -157,17 +219,22 @@ describe("NewBrowser", () => {
 
 	it("puts the defaults in a persistent context's launch", async () => {
 		const type = new FakeBrowserType();
-		await NewBrowser(type as any, {
-			...base(),
-			persistent_context: true,
-			user_data_dir: "/profile",
-		});
-		expect(type.launches).toEqual([]);
-		const [[userDataDir, options]] = type.persistent;
-		expect(userDataDir).toBe("/profile");
-		expect(options.viewport).toBeNull();
-		expect(options.colorScheme).toBeNull();
-		expect(options).not.toHaveProperty("user_data_dir");
+		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "camouwolf-test-"));
+		try {
+			await NewBrowser(type as any, {
+				...base(),
+				persistent_context: true,
+				user_data_dir: profile,
+			});
+			expect(type.launches).toEqual([]);
+			const [[userDataDir, options]] = type.persistent;
+			expect(userDataDir).toBe(profile);
+			expect(options.viewport).toBeNull();
+			expect(options.colorScheme).toBeNull();
+			expect(options).not.toHaveProperty("user_data_dir");
+		} finally {
+			fs.rmSync(profile, { recursive: true, force: true });
+		}
 	});
 
 	it("refuses user_data_dir without persistent_context, as Playwright-Python does", async () => {

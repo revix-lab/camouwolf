@@ -19,8 +19,6 @@ import {
 	warnPassthrough,
 } from "../../core/src/passthrough.js";
 import { applyDefaults, loadDefaults } from "../../core/src/settings.js";
-import { Telemetry, telemetryEnabled } from "../../core/src/telemetry.js";
-import { LIBRARY_VERSION } from "./__version__.js";
 import { addDefaultAddons, confirmPaths, type DefaultAddon } from "./addons.js";
 import * as clienthints from "./clienthints.js";
 import * as coherence from "./coherence.js";
@@ -515,8 +513,18 @@ export function writeChromiumPrefs(userDataDir: string, prefs: Config): string {
 	const file = path.join(userDataDir, "Default", "Preferences");
 	let current: Config;
 	try {
-		current = JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
+		const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+		if (!isPlainObject(data))
+			throw new Error(`${file} must contain a JSON object`);
+		current = data;
+	} catch (error) {
+		if (error instanceof SyntaxError)
+			throw new Error(`${file} contains invalid JSON`, { cause: error });
+		if (
+			(error as NodeJS.ErrnoException).code !== "ENOENT" ||
+			fs.lstatSync(file, { throwIfNoEntry: false })
+		)
+			throw error;
 		current = {};
 	}
 	const merge = (target: Config, source: Config): void => {
@@ -1064,7 +1072,7 @@ export function attachContextDefaults<T>(browser: T, fromOptions: Config): T {
 }
 
 /*
- * Defaults and telemetry
+ * Defaults
  */
 
 /**
@@ -1075,55 +1083,6 @@ export function launchDefaults<T extends Record<string, unknown>>(
 	options: T,
 ): T {
 	return applyDefaults(loadDefaults(PRODUCT, DEFAULTS_FILE), options);
-}
-
-/**
- * Count anti-bot outcomes on every context of `target` (a Browser, or a
- * persistent BrowserContext) when telemetry is on; see camoucore's telemetry
- * for what is sent. Telemetry never fails a launch.
- */
-export function startTelemetry(
-	target: any,
-	fromOptions: Config,
-	setting: boolean | null | undefined,
-	persistent: boolean,
-): void {
-	try {
-		if (!telemetryEnabled(PRODUCT, setting)) return;
-		const passthrough = launchIsPassthrough(fromOptions);
-		const telemetry = new Telemetry(PRODUCT, {
-			version: LIBRARY_VERSION,
-			browserVersion: resolveVersion(fromOptions.executablePath),
-			crossOs:
-				!passthrough && launchOs(fromOptions) !== OS_NAMES[utilsDeps.osName()],
-			passthrough,
-			proxy: fromOptions.proxy ?? null,
-		});
-		const watch = (context: any) => {
-			try {
-				telemetry.watch(context);
-			} catch {
-				// Telemetry never affects a launch.
-			}
-		};
-		if (persistent) {
-			watch(target);
-			target.on("close", () => void telemetry.close());
-			return;
-		}
-		for (const name of ["newPage", "newContext"] as const) {
-			const original = target[name];
-			if (typeof original !== "function") continue;
-			target[name] = async (...args: any[]) => {
-				const made = await original.apply(target, args);
-				watch(name === "newPage" ? made.context() : made);
-				return made;
-			};
-		}
-		telemetry.watchBrowser(target);
-	} catch {
-		// Telemetry never affects a launch.
-	}
 }
 
 /** The launch options a Camouwolf browser was launched with. */
@@ -1660,10 +1619,6 @@ export interface LaunchOptions {
 	 * Behaviour options still apply. An identity option (os, locale, geoip,
 	 * config, ...) alongside it throws. */
 	passthrough?: boolean;
-	/** Report anonymous anti-bot outcome counts per proxy provider (see the
-	 * README). Applied by Camouwolf()/NewBrowser(); CAMOUWOLF_TELEMETRY=0 or
-	 * DO_NOT_TRACK=1 turns it off too. */
-	telemetry?: boolean;
 	/** Additional Playwright Chromium launch options. */
 	[key: string]: any;
 }
@@ -2066,7 +2021,6 @@ async function buildLaunchOptions({
 	debug,
 	canvas_noise,
 	passthrough,
-	telemetry: _telemetry,
 	...playwrightOptions
 }: LaunchOptions): Promise<Record<string, any>> {
 	if (passthrough) {
@@ -2130,7 +2084,12 @@ async function buildLaunchOptions({
 	normalize(humanize);
 
 	const environ = utilsDeps.environ();
-	env = env == null ? { ...environ } : { ...env };
+	if (env == null) {
+		env = { ...environ };
+		delete env.BREAKPAD_DUMP_LOCATION;
+	} else {
+		env = { ...env };
+	}
 	const browserBinary = launchPath(
 		executable_path ??
 			playwrightOptions.executablePath ??

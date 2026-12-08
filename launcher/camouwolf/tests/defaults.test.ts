@@ -63,6 +63,43 @@ describe("launchOptions", () => {
 		expect(configOf(launch)["navigator.userAgent"]).toContain("Macintosh");
 	});
 
+	it("documents only macOS identity examples", () => {
+		const data = JSON.parse(
+			fs.readFileSync(
+				new URL("../data/camouwolf.defaults.json", import.meta.url),
+				"utf8",
+			),
+		);
+		expect(data.os.examples.flat()).toEqual(["macos"]);
+	});
+
+	it("rejects the retired telemetry setting in a defaults file", () => {
+		userDefaults({ telemetry: true });
+		expect(() => utils.launchDefaults({})).toThrow(/is not an option/);
+	});
+
+	it("preserves malformed or unreadable Chromium Preferences", () => {
+		const dir = path.join(tmp, "Default");
+		const file = path.join(dir, "Preferences");
+		fs.mkdirSync(dir);
+		for (const invalid of ["{incomplete", "[]", "null"]) {
+			fs.writeFileSync(file, invalid);
+			expect(() =>
+				utils.writeChromiumPrefs(tmp, { "profile.example": true }),
+			).toThrow();
+			expect(fs.readFileSync(file, "utf8")).toBe(invalid);
+		}
+		fs.chmodSync(file, 0o200);
+		try {
+			expect(() =>
+				utils.writeChromiumPrefs(tmp, { "profile.example": true }),
+			).toThrow();
+		} finally {
+			fs.chmodSync(file, 0o600);
+		}
+		expect(fs.readFileSync(file, "utf8")).toBe("null");
+	});
+
 	it("refuses a typo in the user's file", async () => {
 		userDefaults({ block_webrtcc: true });
 		await expect(

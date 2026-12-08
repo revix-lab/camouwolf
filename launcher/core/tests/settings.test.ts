@@ -15,9 +15,9 @@ const WOLF = new Product("camouwolf", "Camouwolf", CHROMIUM);
 const PACKAGED = {
 	$schema: "ignored",
 	_readme: "ignored",
-	telemetry: {
+	block_webrtc: {
 		default: true,
-		about: "Anti-bot outcome counts.",
+		about: "Block WebRTC.",
 		examples: [false],
 	},
 	humanize: { default: false, about: "Human-like input." },
@@ -48,7 +48,7 @@ const writeUser = (data: unknown) => {
 
 it("reads the packaged defaults alone", () => {
 	expect(loadDefaults(WOLF, packaged)).toEqual({
-		telemetry: true,
+		block_webrtc: true,
 		humanize: false,
 		locale: null,
 	});
@@ -58,41 +58,44 @@ it.each([
 	false,
 	{ default: false, about: "x" },
 ])("overrides from the user's file (%j)", (entry) => {
-	writeUser({ telemetry: entry, locale: "de-DE" });
+	writeUser({ block_webrtc: entry, locale: "de-DE" });
 	expect(loadDefaults(WOLF, packaged)).toEqual({
-		telemetry: false,
+		block_webrtc: false,
 		humanize: false,
 		locale: "de-DE",
 	});
 });
 
 it("refuses a typo and a wrong type in the user's file", () => {
-	writeUser({ telemetri: false });
-	expect(() => loadDefaults(WOLF, packaged)).toThrow("telemetri");
-	writeUser({ telemetry: "no" });
-	expect(() => loadDefaults(WOLF, packaged)).toThrow("telemetry");
+	writeUser({ block_webrtcc: false });
+	expect(() => loadDefaults(WOLF, packaged)).toThrow("block_webrtcc");
+	writeUser({ block_webrtc: "no" });
+	expect(() => loadDefaults(WOLF, packaged)).toThrow("block_webrtc");
 });
 
 it("refuses an undocumented packaged option", () => {
-	fs.writeFileSync(packaged, JSON.stringify({ telemetry: { default: true } }));
+	fs.writeFileSync(
+		packaged,
+		JSON.stringify({ block_webrtc: { default: true } }),
+	);
 	expect(() => loadDefaults(WOLF, packaged)).toThrow("about");
 });
 
 it("lets the caller's options win", () => {
 	expect(
 		applyDefaults(
-			{ telemetry: true, humanize: false },
-			{ telemetry: false, humanize: undefined },
+			{ block_webrtc: true, humanize: false },
+			{ block_webrtc: false, humanize: undefined },
 		),
-	).toEqual({ telemetry: false, humanize: false });
+	).toEqual({ block_webrtc: false, humanize: false });
 });
 
 it("copies the packaged file to the user's path once", () => {
 	expect(userDefaultsPath(WOLF)).toBe(user);
 	expect(writeUserDefaults(WOLF, packaged)).toBe(user);
-	fs.writeFileSync(user, '{"telemetry": false}');
+	fs.writeFileSync(user, '{"block_webrtc": false}');
 	writeUserDefaults(WOLF, packaged);
-	expect(fs.readFileSync(user, "utf-8")).toBe('{"telemetry": false}');
+	expect(fs.readFileSync(user, "utf-8")).toBe('{"block_webrtc": false}');
 });
 
 it("leaves the upstream defaults file alone", () => {
@@ -109,7 +112,7 @@ it("leaves the upstream defaults file alone", () => {
 	fs.mkdirSync(configDir, { recursive: true });
 	fs.writeFileSync(upstream, retired);
 
-	expect(loadDefaults(WOLF, packaged).telemetry).toBe(true);
+	expect(loadDefaults(WOLF, packaged).block_webrtc).toBe(true);
 	expect(writeUserDefaults(WOLF, packaged)).toBe(
 		path.join(configDir, "local-defaults.json"),
 	);

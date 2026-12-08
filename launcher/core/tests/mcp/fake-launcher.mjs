@@ -20,6 +20,7 @@ export const page = {
 	 * then fails as Playwright's does when a frame detaches under it.
 	 */
 	navigatesDuringSnapshot: undefined,
+	refFrameUrl: undefined,
 };
 
 function note(entry) {
@@ -41,10 +42,15 @@ export const PRODUCT = {
 	engine: { name: "chromium" },
 };
 
-function fakePage() {
+function fakePage(context) {
 	let url = "about:blank";
 	const listeners = {};
-	const mainFrame = { url: () => url };
+	const goto = async (target) => {
+		note({ action: "goto", url: target });
+		url = target;
+		return { status: () => 200 };
+	};
+	const mainFrame = { url: () => url, goto };
 	const locator = (selector) => {
 		const act = (action) => async (argument) => {
 			if (selector === "aria-ref=gone")
@@ -52,6 +58,11 @@ function fakePage() {
 			note({ action, selector, argument });
 		};
 		return {
+			elementHandle: async () => ({
+				ownerFrame: async () =>
+					page.refFrameUrl ? { url: () => page.refFrameUrl } : mainFrame,
+				dispose: async () => {},
+			}),
 			click: act("click"),
 			hover: act("hover"),
 			pressSequentially: act("pressSequentially"),
@@ -70,11 +81,7 @@ function fakePage() {
 		};
 	};
 	return {
-		goto: async (target) => {
-			note({ action: "goto", url: target });
-			url = target;
-			return { status: () => 200 };
-		},
+		goto,
 		url: () => url,
 		title: async () => "A page",
 		ariaSnapshot: async (options) => {
@@ -103,7 +110,7 @@ function fakePage() {
 			listeners[event] = [...(listeners[event] ?? []), listener];
 		},
 		mainFrame: () => mainFrame,
-		context: () => ({ on: () => {} }),
+		context: () => context,
 		frames: () => [],
 	};
 }
@@ -112,6 +119,12 @@ export async function NewBrowser(browserType, options) {
 	note({ action: "launch", engine: browserType.name?.(), options });
 	process.stdout.write("launcher chatter on launch\n");
 	const listeners = [];
+	const context = {
+		route: async () => {},
+		pages: () => [],
+		newPage: async () => fakePage(context),
+		on: () => {},
+	};
 	const end = () => {
 		for (const listener of listeners) listener();
 	};
@@ -122,10 +135,10 @@ export async function NewBrowser(browserType, options) {
 	// As Playwright does: a persistent launch is the profile's context, open
 	// with one tab, and it ends with "close" rather than "disconnected".
 	if (options.persistent_context) {
-		const page = fakePage();
+		const page = fakePage(context);
 		return {
+			...context,
 			pages: () => [page],
-			newPage: async () => fakePage(),
 			on: (event, listener) => {
 				if (event === "close") listeners.push(listener);
 			},
@@ -140,7 +153,8 @@ export async function NewBrowser(browserType, options) {
 		};
 	}
 	return {
-		newPage: async () => fakePage(),
+		newPage: context.newPage,
+		newContext: async () => context,
 		on: (event, listener) => {
 			if (event === "disconnected") listeners.push(listener);
 		},

@@ -2,6 +2,7 @@
  * passthrough: true: the host's own fingerprint, with the behaviour options
  * kept. Twin of python/camouwolf/tests/test_passthrough.py.
  */
+import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ValueError } from "../src/exceptions.js";
 import "./fpgen-setup.js";
@@ -83,23 +84,30 @@ describe("passthrough", () => {
 
 	it("keeps the host's identity in every context", async () => {
 		const calls: any[] = [];
-		const browser = {
-			on() {},
+		const events = new EventEmitter();
+		const browser = Object.assign(events, {
+			async close() {
+				events.emit("disconnected");
+			},
 			async newContext(options: any) {
 				calls.push(options);
 				return { pages: () => [], on() {} };
 			},
-		};
+		});
 		const launched: any = await NewBrowser(
 			{ launch: async () => browser } as any,
 			base(),
 		);
-		const { warnings: caught } = await warnings.recordWarnings(() =>
-			launched.newContext({ userAgent: "x" }),
-		);
-		expect(caught).toEqual([]);
-		expect(calls[0].viewport).toBeNull();
-		expect(calls[0]).not.toHaveProperty("geolocation");
-		await expect(NewContext(launched)).rejects.toThrow(ValueError);
+		try {
+			const { warnings: caught } = await warnings.recordWarnings(() =>
+				launched.newContext({ userAgent: "x" }),
+			);
+			expect(caught).toEqual([]);
+			expect(calls[0].viewport).toBeNull();
+			expect(calls[0]).not.toHaveProperty("geolocation");
+			await expect(NewContext(launched)).rejects.toThrow(ValueError);
+		} finally {
+			await launched.close();
+		}
 	});
 });
