@@ -33,8 +33,11 @@ store root (~/Library/Application Support/camouwolf/)
   even by SIGKILL. Pid reuse cannot make the lock wrong, and no lock is ever
   stale or broken. A starting service that finds the lock held exits at once
   if the service in `service.json` answers. Otherwise the holder may be a
-  client's probe, which holds it for a moment, or a service stopping, so it
-  tries again for 2 s, then exits. A service that took a lock on a file a
+  client's probe, which holds it for a moment, so it tries again for 2 s,
+  then exits. A probe never unlinks the lock file and a stopping service
+  always does, so a starter that then gets the lock on a new file knows a
+  service ran in between, and exits too: a stop right after several starts
+  leaves no service behind. A service that took a lock on a file a
   stopping service had just unlinked takes it again on the file at the path.
 - **The lock says whether a service exists; health says whether it can be
   used.** A client sees one of three states:

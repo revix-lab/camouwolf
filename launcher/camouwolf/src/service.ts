@@ -542,10 +542,12 @@ export async function startService(
 }
 
 /**
- * Lock `file` for this process, or null when another service holds it: at
- * once when that service answers, or once `waitMs` has passed. Until then the
- * holder may be a client's probe, which holds it for a moment, or a service
- * stopping. A lock taken on a file a stopping service has just unlinked is
+ * Lock `file` for this process, or null when another service has it: at once
+ * when that service answers, or once `waitMs` has passed. Until then the
+ * holder may be a client's probe, which holds it for a moment. A probe never
+ * unlinks the file and a service always does as it stops, so a lock that is
+ * free again on a new file means a service ran in between: this one does not
+ * start. A lock taken on a file a stopping service has just unlinked is
  * dropped and taken again.
  */
 async function acquireLock(
@@ -554,6 +556,9 @@ async function acquireLock(
 	served: () => Promise<boolean>,
 ): Promise<number | null> {
 	const deadline = Date.now() + waitMs;
+	// The file held when this one was refused; null when it was already
+	// unlinked, as by a service stopping.
+	let refused: fsSync.Stats | null | undefined;
 	for (;;) {
 		let fd: number;
 		try {
@@ -567,13 +572,20 @@ async function acquireLock(
 			);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
+			refused ??= fsSync.statSync(file, { throwIfNoEntry: false }) ?? null;
 			if (Date.now() > deadline || (await served())) return null;
 			await sleep(50);
 			continue;
 		}
 		const held = fsSync.fstatSync(fd);
 		const current = fsSync.statSync(file, { throwIfNoEntry: false });
-		if (current?.ino === held.ino && current.dev === held.dev) return fd;
+		const same = (other?: fsSync.Stats) =>
+			other?.ino === held.ino && other.dev === held.dev;
+		if (same(current)) {
+			if (refused === undefined || same(refused ?? undefined)) return fd;
+			fsSync.closeSync(fd);
+			return null;
+		}
 		fsSync.closeSync(fd);
 	}
 }
