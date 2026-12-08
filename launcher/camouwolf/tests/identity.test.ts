@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BrowserType } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Geolocation, Locale } from "../../core/src/locales.js";
@@ -9,6 +10,7 @@ import {
 	ExitMoved,
 	IdentityDrift,
 	InvalidIP,
+	InvalidPropertyType,
 	UnknownIPLocation,
 	ValueError,
 } from "../src/exceptions.js";
@@ -88,6 +90,24 @@ function create(options: CreateIdentityOptions = {}) {
 
 function launch(identity: SavedIdentity, options: LaunchOptions = {}) {
 	return utils.launchOptions({ ...base, identity, ...options });
+}
+
+function stubBrowserType() {
+	const browser = { contexts: () => [], newContext: vi.fn(), newPage: vi.fn() };
+	const launch = vi.fn().mockResolvedValue(browser);
+	return { browser, launch, type: { launch } as unknown as BrowserType };
+}
+
+async function withUserDefaults(values: object, run: () => Promise<void>) {
+	const dir = mkdtempSync(join(tmpdir(), "camouwolf-identity-defaults-"));
+	try {
+		const file = join(dir, "defaults.json");
+		writeFileSync(file, JSON.stringify(values));
+		vi.stubEnv("CAMOUWOLF_DEFAULTS", file);
+		await run();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 }
 
 beforeEach(() => {
@@ -180,12 +200,6 @@ it("replays the same config and switches after a JSON round trip", async () => {
 	const second = await quietly(() => launch(identity));
 	const firstConfig = configOf(first);
 	const secondConfig = configOf(second);
-	const digest = utils.configDigest(firstConfig);
-	expect(
-		Object.fromEntries(
-			Object.keys(identity.configDigest).map((key) => [key, digest[key]]),
-		),
-	).toEqual(identity.configDigest);
 	for (const key of utils.PER_LAUNCH_KEYS)
 		expect(identity.configDigest).not.toHaveProperty([key]);
 	expect(firstConfig["canvas:farblingToken"]).toBe(firstToken);
@@ -319,9 +333,8 @@ it("warns for the config keys changed by a new browser version", async () => {
 	const observed = await warnings.recordWarnings(() => launch(identity));
 	expect(observed.error).toBeUndefined();
 	const after = configOf(observed.result!);
-	const digest = utils.configDigest(after);
 	const changes = Object.keys(identity.configDigest).filter(
-		(key) => digest[key] !== identity.configDigest[key],
+		(key) => !isDeepStrictEqual(before[key], after[key]),
 	);
 	expect(before["navigator.userAgent"]).not.toBe(after["navigator.userAgent"]);
 	expect(observed.warnings).toContainEqual({
@@ -504,17 +517,11 @@ it("allows unseeded humanize and browser config without a custom fingerprint war
 
 it("ignores identity options in the user's defaults file", async () => {
 	const identity = await create();
-	const dir = mkdtempSync(join(tmpdir(), "camouwolf-identity-defaults-"));
-	try {
-		const file = join(dir, "defaults.json");
-		writeFileSync(file, JSON.stringify({ geoip: true, locale: "fr-FR" }));
-		vi.stubEnv("CAMOUWOLF_DEFAULTS", file);
+	await withUserDefaults({ geoip: true, locale: "fr-FR" }, async () => {
 		const options = await quietly(() => launch(identity));
 		expect(options.args).toContain(`--lang=${identity.locale[0]}`);
 		expect(configOf(options).timezone).toBe(identity.timezone);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
+	});
 });
 
 it("uses the saved humanize seed only when humanize is enabled", async () => {
@@ -538,21 +545,190 @@ it("passes the saved seed to humanize when launching a browser", async () => {
 	const humanize = await import("../src/_humanize_playwright.js");
 	const attach = vi.spyOn(humanize, "attach");
 	const identity = await create();
-	const browser = { contexts: () => [], newContext: vi.fn(), newPage: vi.fn() };
-	const browserType = { launch: vi.fn().mockResolvedValue(browser) };
+	const { browser, launch: launchStub, type } = stubBrowserType();
 	await quietly(() =>
-		NewBrowser(browserType as unknown as BrowserType, {
+		NewBrowser(type, {
 			...base,
 			identity,
 			humanize: true,
 			env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
 		}),
 	);
-	expect(browserType.launch).toHaveBeenCalledTimes(1);
+	expect(launchStub).toHaveBeenCalledTimes(1);
 	expect(attach).toHaveBeenCalledWith(
 		browser,
 		{ seed: identity.humanizeSeed },
 		identity.os,
 		false,
 	);
+});
+
+it("rejects a saved identity alongside precomputed launch options", async () => {
+	const identity = await create();
+	const options = await quietly(() =>
+		utils.launchOptions({ ...base, env: { BREAKPAD_DUMP_LOCATION: tmpdir() } }),
+	);
+	const { launch: launchStub, type } = stubBrowserType();
+	const { error } = await warnings.recordWarnings(() =>
+		NewBrowser(type, { from_options: options, identity }),
+	);
+	expect.soft(error).toBeInstanceOf(ValueError);
+	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+});
+
+it("uses the user's proxy and GeoIP defaults to create and check an identity", async () => {
+	const geoip_db = "fixture-default.mmdb";
+	vi.spyOn(deps, "environ").mockReturnValue({
+		CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
+	});
+	const freshIp = vi.spyOn(deps, "freshPublicIp");
+	const lookup = vi.spyOn(deps, "getGeolocation");
+	await withUserDefaults(
+		{ proxy: { server: proxy.server }, geoip_db },
+		async () => {
+			const identity = await quietly(() => utils.createIdentity());
+			await utils.checkExit(identity);
+		},
+	);
+	const parsedProxy = expect.objectContaining({ host: proxyHost, port: 8080 });
+	expect.soft(freshIp.mock.calls).toEqual([[parsedProxy], [parsedProxy]]);
+	expect(lookup.mock.calls).toEqual([
+		[DEFAULT_HOST.publicIp, geoip_db],
+		[DEFAULT_HOST.publicIp, geoip_db],
+	]);
+});
+
+it("uses the explicit GeoIP database for IPv4 and IPv6 at creation and replay", async () => {
+	const geoip_db = "fixture-explicit.mmdb";
+	const ipv6 = "2001:db8::2";
+	vi.spyOn(deps, "publicIpv6").mockResolvedValue(ipv6);
+	const lookup = vi.spyOn(deps, "getGeolocation");
+
+	const expectLookups = (operation: string) => {
+		expect
+			.soft(
+				new Set(lookup.mock.calls.map(([ip]) => ip)),
+				`${operation} addresses looked up`,
+			)
+			.toEqual(new Set([DEFAULT_HOST.publicIp, ipv6]));
+		expect
+			.soft(
+				lookup.mock.calls.filter(([, db]) => db !== geoip_db),
+				`${operation} lookups with the wrong database`,
+			)
+			.toEqual([]);
+	};
+
+	const identity = await create({ geoip_db });
+	expectLookups("creation");
+	lookup.mockClear();
+	await quietly(() => launch(identity, { geoip_db }));
+	expectLookups("replay");
+});
+
+it("rejects invalid types in browser config alongside a saved identity", async () => {
+	const identity = await create();
+	const { error } = await warnings.recordWarnings(() =>
+		launch(identity, { config: { allowAddonNewtab: "false" } }),
+	);
+	expect(error).toBeInstanceOf(InvalidPropertyType);
+});
+
+it("rejects an invalid saved humanize seed before launching", async () => {
+	const identity = { ...(await create()), humanizeSeed: -1 };
+	const { launch: launchStub, type } = stubBrowserType();
+	const { error } = await warnings.recordWarnings(() =>
+		NewBrowser(type, {
+			...base,
+			identity,
+			humanize: true,
+			env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+		}),
+	);
+	expect.soft(error).toBeInstanceOf(ValueError);
+	expect(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+});
+
+it("replays the saved display bounds in both launch modes", async () => {
+	const display = { width: 1280, height: 800 };
+	vi.spyOn(deps, "largestDisplay").mockReturnValue(display);
+	const identity = await create();
+	expect.soft(identity).toHaveProperty("display", display);
+	for (const headless of [true, false]) {
+		const options = await quietly(() => launch(identity, { headless }));
+		expect
+			.soft(
+				utils.launchConfig(options)["screen.width"],
+				headless ? "headless" : "headed",
+			)
+			.toBeLessThanOrEqual(display.width);
+	}
+});
+
+it("replays an identity after sorting its JSON object keys at every depth", async () => {
+	const limits = { maxTextureDimension2D: 16384, maxBindGroups: 4 };
+	vi.spyOn(deps, "generateFingerprint").mockImplementation(() => ({
+		...structuredClone(record),
+		gpuInfo: {
+			unmaskedRenderer: M1,
+			adapter: { default: { info: {}, limits: { ...limits } } },
+		},
+	}));
+	const identity = await create();
+	const sorted: SavedIdentity = JSON.parse(
+		JSON.stringify(identity, (_, value) =>
+			value && typeof value === "object" && !Array.isArray(value)
+				? Object.fromEntries(
+						Object.keys(value)
+							.sort()
+							.map((key) => [key, value[key]]),
+					)
+				: value,
+		),
+	);
+	expect(
+		Object.keys(sorted.fingerprint.gpuInfo.adapter.default.limits),
+	).toEqual(Object.keys(limits).sort());
+	expect(
+		Object.keys(identity.fingerprint.gpuInfo.adapter.default.limits),
+	).not.toEqual(Object.keys(limits).sort());
+	const original = configOf(await quietly(() => launch(identity)));
+	expect(original["webGpu:limits"]).toEqual(limits);
+	const reordered = configOf(await quietly(() => launch(sorted)));
+	expect(reordered).toEqual(original);
+});
+
+it("keeps the digest function internal to the launcher", () => {
+	expect(utils).not.toHaveProperty("configDigest");
+});
+
+it("treats equivalent IPv6 spellings as the same exit without warning", async () => {
+	const savedIp = "2001:DB8:0:0::1";
+	const currentIp = "2001:db8::1";
+	vi.spyOn(deps, "freshPublicIp")
+		.mockResolvedValueOnce(savedIp)
+		.mockResolvedValue(currentIp);
+	const identity = await create();
+	identity.exit.ip = savedIp;
+
+	const current = await utils.checkExit(identity);
+	expect.soft(current.verdict).toBe("same");
+	const observed = await warnings.recordWarnings(() => launch(identity));
+	expect(observed.error).toBeUndefined();
+	expect(observed.warnings.map(({ message }) => message)).not.toContain(
+		warnings.loadWarnings().identity_exit_ip_changed,
+	);
+});
+
+it.each([
+	"canvas_noise",
+	"custom_fonts_only",
+	"geoip",
+] as const)("refuses an explicit false for %s alongside a saved identity", async (name) => {
+	const identity = await create();
+	const { error } = await warnings.recordWarnings(() =>
+		launch(identity, { [name]: false }),
+	);
+	expect(error).toBeInstanceOf(ValueError);
+	expect(error).toHaveProperty("message", expect.stringContaining(name));
 });
