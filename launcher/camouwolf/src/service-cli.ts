@@ -188,7 +188,8 @@ export async function ensureService({
 } = {}): Promise<ServiceState> {
 	const deadline = Date.now() + timeoutMs;
 	const started: StartedService[] = [];
-	let kept: number | undefined;
+	// null, not undefined: a child that never got a pid must never match it.
+	let kept: number | null = null;
 	let startedAt = -Infinity;
 	try {
 		for (;;) {
