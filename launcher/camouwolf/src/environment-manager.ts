@@ -227,8 +227,8 @@ export class EnvironmentManager extends EventEmitter {
 			throw new EnvironmentError("The manager is shutting down.", "state");
 		const lifecycle = this.lifecycle(id);
 		this.requireStopped(id, lifecycle, "launch it");
-		this.set(id, lifecycle, "starting");
-		return this.queue(id, lifecycle, async () => {
+		lifecycle.state = "starting";
+		const run = this.queue(id, lifecycle, async () => {
 			try {
 				return await this.start(id, lifecycle, confirmDrift, headless);
 			} catch (error) {
@@ -236,6 +236,9 @@ export class EnvironmentManager extends EventEmitter {
 				throw error;
 			}
 		});
+		// Announced once queued: a listener's stop then runs after the launch.
+		this.set(id, lifecycle, "starting");
+		return run;
 	}
 
 	/**
