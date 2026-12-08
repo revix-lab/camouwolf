@@ -2,7 +2,6 @@
 /dist/
 /node_modules/
 **/node_modules/
-/browser/dist/
 /browser-cache/
 
 # --- Chromium checkout + patch-authoring scratch ---------------------------
@@ -13,11 +12,6 @@
 /browser/.pristine/
 /browser/.work/
 /browser/**/.camouwolf-patched
-
-# --- out-of-git build inputs ----------------------------------------------
-# Bundled fonts are camoufox's release asset, unpacked on demand by
-# browser/scripts/fetch-fonts.py. See browser/bundle/FONTS-README.txt.
-/browser/bundle/fonts/
 
 # --- test artifacts --------------------------------------------------------
 /tests/**/__pycache__/

@@ -7,7 +7,7 @@
 #   1. edit it here
 #   2. `python3 scripts/check-dead-patches.py`  — every hunk is tested fwd+reverse
 #      against the pristine tree; reconcile DEAD/CORRUPT/MISSFILE before building
-#   3. `bash scripts/release-camouwolf.sh --target linux`
+#   3. `bash browser/scripts/build.sh`, then `bash scripts/package-camouwolf.sh`
 #
 # Latest stable at time of pin (2026-11-18): Chromium 158.0.8127.36 on Linux
 # beta; Linux stable was still on 151.0.7922.137). Dev was 153.0.8003.0.

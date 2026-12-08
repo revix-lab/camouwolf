@@ -35,5 +35,5 @@ pnpm typecheck
 python3 -m ci.run_native --subset rules
 ```
 
-The static Python rules and the legacy Python CI stages still use their current
-entry points. The Node projects do not need Chromium source files or Xvfb.
+The settled-decision rules are Python (see [`ci/README.md`](../ci/README.md)).
+The Node projects do not need Chromium source files.

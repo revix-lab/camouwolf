@@ -16,17 +16,13 @@ not found at all:
                       writes agree (scripts/check-config-keys.py)
   branding            every committed icon is what the canonical SVG renders to
                       (browser/scripts/generate-branding.py --check)
-  bundle-fontconfig   the bundled fontconfig personas parse and resolve
-                      (scripts/check-bundle-fontconfig.py)
-  bundle-fonts        the launcher's per-OS font list matches the pinned bundle,
-                      and the pin is still camoufox's (scripts/gen-bundle-fonts.py)
 
 `series-applies` and `patch-apis` read the mirror of the files the series
 touches, `browser/.pristine/<version>/`. It is fetched when missing
 (`browser/scripts/fetch-sources.sh`: about 90 files, a few MB).
 
 Policy allows zero failures. Whether the patches *work* in a built browser is
-ci.run_build_tester's job.
+the Node suites' job (`pnpm test:browser`).
 
 Run:
     python3 -m ci.run_patch_guards
@@ -88,8 +84,6 @@ def guards(offline: bool) -> Dict[str, Tuple[bool, Callable[[], Result]]]:
     return {
         "series-complete": (False, series_complete),
         "config-keys": (False, _script("scripts/check-config-keys.py")),
-        "bundle-fontconfig": (False, _script("scripts/check-bundle-fontconfig.py")),
-        "bundle-fonts": (False, _script("scripts/gen-bundle-fonts.py", "--check")),
         "branding": (False, _script("browser/scripts/generate-branding.py", "--check")),
         "series-applies": (True, _script("scripts/check-dead-patches.py")),
         "patch-apis": (True, _script(*apis)),

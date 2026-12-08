@@ -1,11 +1,10 @@
-"""Shared pytest plumbing for the suite runners.
+"""Shared pytest plumbing for the stages that run pytest.
 
 Running pytest against a chosen interpreter and reading back the JUnit XML it
 writes. `junit_test_id` is the one that matters
 beyond this file: it produces the identity a test is known by, and that identity
-has to survive a suite being re-fetched at a different tag, or run from a
-different working directory, or sharded -- otherwise a run cannot be compared
-with the one before it.
+has to survive a run from a different working directory -- otherwise a run
+cannot be compared with the one before it.
 """
 
 from __future__ import annotations
@@ -16,12 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ._util import Result, binary_from, run, work_dir
-
-
-def require_binary(arg: Optional[Path] = None) -> Path:
-    """The browser under test (`--binary` or $CAMOUWOLF_BINARY), or FileNotFoundError."""
-    return binary_from(arg)
+from ._util import Result, run, work_dir
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +46,7 @@ def junit_test_id(classname: str, name: str) -> str:
     -- a node id pytest will actually accept. Treating the class as a module
     instead produced `test_page_clock/TestWhileRunning.py::test_should_pause`,
     which names a directory that does not exist, so the id could not be fed back
-    to pytest and no skiplist entry could ever match it.
+    to pytest.
     """
     parts = [p for p in classname.split(".") if p and p != "tests"]
     # The last segment that looks like a test module is the file; anything after
@@ -114,7 +108,7 @@ def run_pytest(
 ) -> Result:
     """Run pytest and write junit XML.
 
-    `per_test_timeout` guards against a hung browser wedging the whole job, but
+    `per_test_timeout` guards against a hung test wedging the whole job, but
     it needs pytest-timeout. Passing the flag without the plugin makes pytest
     exit 4 on an unrecognised argument -- which looks exactly like "the suite
     did not run", because it did not. So the flag is only added when the plugin

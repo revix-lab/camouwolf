@@ -22,7 +22,7 @@ SUITE_DIR = REPO_ROOT / "tests" / "native"
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--subset", choices=["rules"], default="rules")
-    parser.add_argument("--python", type=Path, default=Path(os.environ.get("CI_SUITE_PYTHON") or sys.executable),
+    parser.add_argument("--python", type=Path, default=Path(sys.executable),
                         help="interpreter with pytest and PyYAML")
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     parser.add_argument("--timeout", type=int, default=1800)

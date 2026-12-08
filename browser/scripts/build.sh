@@ -196,7 +196,7 @@ stage patch && bash "$REPO/browser/scripts/apply-patches.sh" "$WORK/chromium/src
 stage build || { echo "==> stages done:$STAGES"; exit 0; }
 
 show_xcode
-GN_ARGS="$(bash "$REPO/browser/scripts/gn-args.sh" macos arm64)"
+GN_ARGS="$(bash "$REPO/browser/scripts/gn-args.sh")"
 gn gen "out/$OUT" --args="$GN_ARGS"
 
 # `ninja -j`, not `autoninja`. autoninja recomputes its own job count from the

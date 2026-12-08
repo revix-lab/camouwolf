@@ -97,7 +97,7 @@ echo "    ${kept}/${#FILES[@]} file(s) unchanged — mtime restored, ninja will 
 # and can cascade into a much larger rebuild than the edit justified.
 show_xcode
 ARGS_STAMP="$OUT/.camouwolf-args-sha"
-GN_ARGS="$(bash "$ROOT/browser/scripts/gn-args.sh" macos arm64)"
+GN_ARGS="$(bash "$ROOT/browser/scripts/gn-args.sh")"
 NEW_SHA="$(shasum -a 256 <<<"$GN_ARGS" | cut -d' ' -f1)"
 if [ ! -f "$ARGS_STAMP" ] || [ "$(cat "$ARGS_STAMP")" != "$NEW_SHA" ]; then
   echo "==> the GN args changed — regenerating"

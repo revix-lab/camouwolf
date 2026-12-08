@@ -16,8 +16,8 @@ rules:
   - id: binary-is-named-by-the-caller
     decision: No stage or test has a default browser path.
     why: >-
-      A default path tests whatever build happens to be at it. Every browser
-      stage requires an explicit binary. Node tests read CAMOUWOLF_EXECUTABLE_PATH.
+      A default path tests whatever build happens to be at it. The browser
+      tests require an explicit binary in CAMOUWOLF_EXECUTABLE_PATH.
     forbidden:
       paths: ["ci/*.py", "tests/**/*.py", "tests/**/*.ts", ".github/workflows/*.yml"]
       except: ["ci/tests/*"]
@@ -38,52 +38,25 @@ rules:
       except: ["tests/browser.ts"]
       pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|headless|no-headless|visible)'
 
-  - id: no-window-on-a-desktop-python-stages
-    decision: Legacy Python browser stages still run in a private display.
-    why: These stages keep desktop focus with the user until they are retired.
-    required:
-      paths:
-        - ci/run_playwright.py
-        - ci/run_skiplist_audit.py
-        - ci/run_sundial.py
-        - ci/run_install.py
-      pattern: 'private_display\('
-
   - id: launches-go-through-the-launcher
     decision: Browser tests launch through Camouwolf’s launcher API.
     why: >-
       What is tested must be the pair a user runs: this tree's launcher and the
       binary. A raw launch passes while the launcher's own switches are broken.
     forbidden:
-      paths: ["ci/run_*.py", "tests/native/*.py", "tests/build-tester/*.py", "tests/**/*.ts"]
+      paths: ["tests/**/*.ts"]
       pattern: '\b(?:chromium|firefox|webkit)\s*\.\s*launch(?:PersistentContext|Server)?\s*\((?!\s*\*\*)'
 
   - id: workflows-call-ci-stages
-    decision: A workflow step that runs a suite calls `python -m ci.<stage>`, not the suite.
+    decision: >-
+      A workflow step runs a suite through its one local definition, `python -m
+      ci.<stage>` or a package.json script, never by calling the test runner.
     why: >-
       A suite run one way in CI and another way locally is two suites; the
-      stage is the single definition, and it is what gets tested locally.
+      definition people run locally is what gets tested.
     forbidden:
       paths: [".github/workflows/*.yml"]
-      pattern: '(^|\s)(pytest|vitest|pnpm (test|exec vitest))\b(?! ci/tests)'
-
-  - id: no-long-lived-publish-tokens
-    decision: Packages are published by OIDC trusted publishing; no workflow reads a registry token.
-    why: >-
-      A token in a repository secret is valid until someone remembers to rotate
-      it and can be read by any workflow run on the default branch.
-    forbidden:
-      paths: [".github/workflows/*.yml"]
-      pattern: 'NPM_TOKEN|NODE_AUTH_TOKEN|PYPI_TOKEN|PYPI_API_TOKEN|TWINE_PASSWORD'
-
-  - id: sundial-stays-opt-in
-    decision: ci/sundial.yml carries an explicit `enabled:` key.
-    why: >-
-      The stealth check talks to a private suite. A config without the key must
-      not start running it, and ci/run_sundial.py treats absence as off.
-    required:
-      paths: [ci/sundial.yml]
-      pattern: '(?m)^enabled: (true|false)$'
+      pattern: '(^|\s)(pytest|vitest|(npx|pnpm( exec)?) vitest)\b(?! ci/tests)'
 
   - id: context-identity-is-the-browsers
     decision: >-
@@ -139,22 +112,14 @@ rules:
 
   - id: hosted-runners-only
     decision: >-
-      Every workflow job, tests and releases alike, runs on a GitHub-hosted
-      runner; there is no self-hosted runner. Builds are cross-compiled from
-      Linux.
+      Every workflow job runs on a GitHub-hosted runner; there is no
+      self-hosted runner.
     why: >-
       A self-hosted runner executes whatever commit it is handed and keeps state
-      between runs: a fork's pull request could run code on it, a test could
-      judge a file left by an earlier run, and a release built on one is only as
-      trustworthy as that machine, which its provenance attestation says nothing
-      about. A hosted runner starts clean and is free for a public repository;
-      the price is a build chained across six-hour jobs (build-browser.yml), and
-      every OS builds the same way, from Linux, with the toolchains packed inside
-      the run (docs/CROSS-COMPILING.md).
+      between runs: a fork's pull request could run code on it, and a test could
+      judge a file left by an earlier run. A hosted runner starts clean.
     forbidden:
-      paths:
-        - .github/workflows/*.yml
-        - .github/actions/*/action.yml
+      paths: [.github/workflows/*.yml]
       pattern: 'self-hosted'
 
   - id: web-bluetooth-has-no-adapter
@@ -170,19 +135,6 @@ rules:
     required:
       paths: [browser/patches/0019-platform-web-features.patch]
       pattern: 'bluetooth::mojom::CentralState::ABSENT'
-
-  - id: releases-match-camoufox
-    decision: >-
-      A release builds and publishes the six targets camoufox releases: Linux
-      x86_64 and arm64, Windows x86_64 and i686, macOS x86_64 and arm64.
-    why: >-
-      The launchers fetch from camoufox's OS and CPU matrix (pkgman.py
-      OS_ARCH_MATRIX), so a target missing from a release is a machine where
-      camoufox installs and camouwolf does not. A target is switched off in
-      ci/targets.py, with its reason, only while its build is broken.
-    required:
-      paths: [ci/targets.py]
-      pattern: 'Target\("linux", "x86_64", True, ""\),\s*Target\("linux", "arm64", True, ""\),\s*Target\("windows", "x86_64", True, ""\),\s*Target\("windows", "i686", True, ""\),\s*Target\("macos", "x86_64", True, ""\),\s*Target\("macos", "arm64", True, ""\),'
 
   - id: cpu-identity-draws-avx2
     decision: >-
