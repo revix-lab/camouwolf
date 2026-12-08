@@ -271,7 +271,31 @@ rules:
       the same country and timezone only warns.
     required:
       paths: [launcher/camouwolf/src/utils.ts]
-      pattern: '^\s*\} else if \(identity\) \{\n(?:\s*//.*\n)*\s*const exit = await identityExit\([^;]*;[\s\S]*?await replay\([\s\S]*^async function identityExit\([\s\S]*?if \(verdict === "moved"\) \{(?:\n.*){0,2}\n\s*throw new ExitMoved\('
+      pattern: '^\s*\} else if \(identity\) \{\n(?:\s*//.*\n)*\s*const \{ exit, verdict \} = await identityExit\([^;]*;[\s\S]*?await replay\([\s\S]*^async function identityExit\([\s\S]*?if \(verdict === "moved"\) \{(?:\n.*){0,2}\n\s*throw new ExitMoved\('
+
+  - id: environments-are-never-deleted-in-place
+    decision: >-
+      A saved environment is deleted by moving its directory into the Trash;
+      when the move fails, nothing is deleted.
+    why: >-
+      An environment holds a person's logins and history, and its identity
+      cannot be drawn again. A delete that falls back to removing it on a
+      failed move loses both for good.
+    forbidden:
+      paths: ["launcher/camouwolf/src/environment-*.ts"]
+      pattern: '\b(?:rm|rmSync|rmdir|rmdirSync)\s*\('
+
+  - id: environment-files-are-written-atomically
+    decision: >-
+      An environment's file is written only through the store's writeAtomic:
+      a new 0600 file, synced, renamed over the old one, the directory synced.
+    why: >-
+      The file holds the proxy password and the identity. Written in place, a
+      crash leaves it cut short, and a file made wider and then narrowed is
+      readable in between.
+    forbidden:
+      paths: ["launcher/camouwolf/src/environment-*.ts"]
+      pattern: '(?<!handle\.)\b(?:writeFile|appendFile|createWriteStream|copyFile|truncate|chmod)\w*\s*\(|\bopen\([^)]*,\s*["''](?:w|a|r\+|w\+|a\+)["'']'
 
   - id: identity-is-a-launch-entry-option
     decision: >-

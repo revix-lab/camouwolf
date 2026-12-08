@@ -121,6 +121,45 @@ export function proxyServer({ scheme, host, port }: ParsedProxy): string {
 	return `${scheme}://${host}:${port}`;
 }
 
+/**
+ * `text` with `proxy`'s endpoint and account replaced, raw and URL-encoded,
+ * for an error that may quote them, as a launch error quotes the browser's argv.
+ */
+export function redactProxy(text: string, proxy: ProxyConfig | false): string {
+	if (!proxy) return text;
+	const { host, port, username, password } = parseProxy(proxy);
+	return [
+		proxy.server,
+		`${host}:${port}`,
+		host,
+		host.replace(/^\[|\]$/g, ""),
+		username,
+		password,
+	]
+		.flatMap((secret) => (secret ? [secret, encodeURIComponent(secret)] : []))
+		.sort((a, b) => b.length - a.length)
+		.reduce((out, secret) => out.replaceAll(secret, "<proxy>"), text);
+}
+
+/** `next`, with `previous`'s password when `next` gives none. */
+export function keepProxyPassword(
+	next: ProxyConfig,
+	previous: ProxyConfig | false,
+): ProxyConfig {
+	return next.password === undefined && previous && previous.password
+		? { ...next, password: previous.password }
+		: next;
+}
+
+/** `proxy` as it may be shown: without its password. */
+export function shownProxy(
+	proxy: ProxyConfig | false,
+): Omit<ProxyConfig, "password"> | false {
+	if (!proxy) return false;
+	const { password: _password, ...shown } = proxy;
+	return shown;
+}
+
 export function validIPv4(ip: string | false): boolean {
 	return ip ? net.isIPv4(ip) : false;
 }
