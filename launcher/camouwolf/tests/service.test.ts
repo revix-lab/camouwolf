@@ -1,5 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import * as fsSync from "node:fs";
-import { lstat, symlink } from "node:fs/promises";
+import { lstat, mkdir, symlink } from "node:fs/promises";
+import * as http from "node:http";
+import { createConnection } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -29,6 +33,10 @@ import {
 } from "./service-fixture.js";
 
 vi.mock("node:fs", { spy: true });
+vi.mock("node:http", async (importActual) => {
+	const http = await importActual<typeof import("node:http")>();
+	return { ...http, createServer: vi.fn(http.createServer) };
+});
 
 let fixture: Awaited<ReturnType<typeof serviceFixture>>;
 beforeEach(async () => {
@@ -58,6 +66,7 @@ it.each([
 	const correct = await ask(service, "/api/health");
 	expect(correct.status).toBe(200);
 	expect(JSON.parse(correct.body)).toEqual({
+		environments: 0,
 		ok: true,
 		pid: process.pid,
 		startedAt: expect.any(String),
@@ -260,6 +269,9 @@ async function events(service: Service) {
 	});
 	withoutCors(response.headers.keys());
 	expect(response.headers.get("content-type")).toContain("text/event-stream");
+	expect(response.headers.get("cross-origin-resource-policy")).toBe(
+		"same-origin",
+	);
 	const reader = response.body
 		?.pipeThrough(new TextDecoderStream())
 		.getReader();
@@ -341,7 +353,7 @@ it("retries after acquiring the inode of an unlinked service lock", async () => 
 	await expect(fixture.start()).resolves.toBeNull();
 });
 
-it("answers 202 before draining, then removes the service files and closes the port", async () => {
+it("answers after draining, then removes the service files and closes the port", async () => {
 	const service = await fixture.launch();
 	const drain = Promise.withResolvers<void>();
 	const entered = Promise.withResolvers<void>();
@@ -349,18 +361,26 @@ it("answers 202 before draining, then removes the service files and closes the p
 		entered.resolve();
 		return drain.promise;
 	});
+	let answered = false;
+	const stopping = ask(service, "/api/service/stop", { method: "POST" }).then(
+		(response) => {
+			answered = true;
+			return response;
+		},
+	);
+	void stopping.catch(() => undefined);
 	try {
-		const response = await ask(service, "/api/service/stop", {
-			method: "POST",
-		});
-		expect(response.status).toBe(202);
 		await deadline(entered.promise, "manager stopAll");
 		await expect(
 			lstat(join(fixture.root, SERVICE_FILE)),
 		).resolves.toMatchObject({});
+		expect(answered).toBe(false);
 	} finally {
 		drain.resolve();
 	}
+	const response = await stopping;
+	expect(response.status).toBe(200);
+	expect(JSON.parse(response.body)).toEqual({ ok: true });
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(0);
 	expect(fixture.manager.stopAll).toHaveBeenCalledTimes(1);
 	for (const file of [SERVICE_FILE, LOCK_FILE])
@@ -378,7 +398,8 @@ it("logs only the class of an unexpected shutdown failure", async () => {
 		new TypeError("fixture-shutdown-secret"),
 	);
 	const response = await ask(service, "/api/service/stop", { method: "POST" });
-	expect(response.status).toBe(202);
+	expect(response.status).toBe(200);
+	expect(JSON.parse(response.body)).toEqual({ ok: false, failed: [] });
 	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(1);
 	expect
 		.soft(fixture.logger)
@@ -386,4 +407,284 @@ it("logs only the class of an unexpected shutdown failure", async () => {
 	expect(JSON.stringify(fixture.logger.mock.calls)).not.toContain(
 		"fixture-shutdown-secret",
 	);
+});
+
+async function issueCode(service: Service) {
+	const response = await ask(service, "/api/session/code", { method: "POST" });
+	expect(response.status).toBe(200);
+	const { code } = JSON.parse(response.body);
+	expect(code).toMatch(/^[A-Za-z0-9_-]+$/);
+	return code as string;
+}
+
+function redeem(
+	service: Service,
+	code: string,
+	headers: Record<string, string> = {},
+) {
+	return ask(service, "/api/session", {
+		method: "POST",
+		token: false,
+		headers: { Origin: `http://127.0.0.1:${service.port}`, ...headers },
+		chunks: [Buffer.from(JSON.stringify({ code }))],
+	});
+}
+
+it("exchanges a code once and gives the same 401 for replay, unknown and expired codes", async () => {
+	const service = await fixture.launch();
+	const code = await issueCode(service);
+	const session = await redeem(service, code);
+	expect(session.status).toBe(200);
+	expect(JSON.parse(session.body)).toEqual({ token: service.token });
+
+	const replay = await redeem(service, code);
+	const unknown = await redeem(
+		service,
+		`${code[0] === "a" ? "b" : "a"}${code.slice(1)}`,
+	);
+	const expires = await issueCode(service);
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		vi.setSystemTime(Date.now() + 60_001);
+		const expired = await redeem(service, expires);
+		for (const response of [replay, unknown, expired]) {
+			expect.soft(response.status).toBe(401);
+			expect.soft(JSON.parse(response.body)).toEqual({
+				error: { code: "code", message: "The code is not valid." },
+			});
+		}
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("requires a valid token to issue a session code", async () => {
+	const service = await fixture.launch();
+	const response = await ask(service, "/api/session/code", {
+		method: "POST",
+		token: false,
+	});
+	expect(response.status).toBe(401);
+	expect(JSON.parse(response.body).error.code).toBe("token");
+});
+
+it("applies Host, Origin and site checks even to token-free code exchange", async () => {
+	const service = await fixture.launch();
+	const code = await issueCode(service);
+	for (const [headers, cause] of [
+		[{ Host: `localhost:${service.port}` }, "host"],
+		[{ Origin: "http://other.invalid" }, "origin"],
+		[{ "Sec-Fetch-Site": "same-site" }, "site"],
+	] as const) {
+		const response = await redeem(service, code, headers);
+		expect.soft(response.status).toBe(403);
+		expect.soft(JSON.parse(response.body).error?.code).toBe(cause);
+	}
+	expect(
+		(await redeem(service, code, { "Sec-Fetch-Site": "same-origin" })).status,
+	).toBe(200);
+});
+
+it.each([
+	"/api/health",
+	"/index.html",
+])("only serves same-origin and none Sec-Fetch-Site on %s", async (pathname) => {
+	const service = await fixture.launch();
+	for (const value of ["cross-site", "same-site"]) {
+		const response = await ask(service, pathname, {
+			headers: { "Sec-Fetch-Site": value },
+		});
+		expect.soft(response.status, value).toBe(403);
+		if (response.status === 403)
+			expect(JSON.parse(response.body).error.code).toBe("site");
+	}
+	for (const value of ["same-origin", "none"]) {
+		const response = await ask(service, pathname, {
+			headers: { "Sec-Fetch-Site": value },
+		});
+		expect(response.status, value).toBe(200);
+	}
+});
+
+it.each([
+	"Host",
+	"Origin",
+])("rejects duplicate %s fields before using either value", async (header) => {
+	const service = await fixture.launch();
+	const socket = createConnection({ host: "127.0.0.1", port: service.port });
+	const response = new Promise<string>((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+		socket.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+		socket.once("error", reject);
+	});
+	const host = `127.0.0.1:${service.port}`;
+	const origin = `http://${host}`;
+	try {
+		socket.write(
+			[
+				"GET /api/health HTTP/1.1",
+				`Host: ${host}`,
+				`Origin: ${origin}`,
+				`${header.toLowerCase()}: ${header === "Host" ? host : origin}`,
+				`${TOKEN_HEADER}: ${service.token}`,
+				"Connection: close",
+				"",
+				"",
+			].join("\r\n"),
+		);
+		const raw = await deadline(response, "duplicate header response");
+		expect(raw).toMatch(/^HTTP\/1\.1 400 /);
+		expect(raw).toMatch(/\r\nCross-Origin-Resource-Policy: same-origin\r\n/i);
+		expect(JSON.parse(raw.split("\r\n\r\n")[1]).error.code).toBe("duplicate");
+	} finally {
+		socket.destroy();
+	}
+});
+
+it.each([
+	"POST",
+	"PATCH",
+])("rejects extra proxy fields and non-string bypass on %s", async (method) => {
+	const service = await fixture.launch();
+	const url =
+		method === "POST"
+			? "/api/environments"
+			: `/api/environments/${randomUUID()}`;
+	for (const fields of [{ unexpected: "unknown-fixture" }, { bypass: 7 }]) {
+		const response = await ask(service, url, {
+			method,
+			chunks: [
+				Buffer.from(
+					JSON.stringify({
+						name: "Fixture",
+						proxy: { server: "http://fixture.invalid", ...fields },
+					}),
+				),
+			],
+		});
+		expect.soft(response.status).toBe(400);
+		expect.soft(JSON.parse(response.body || "{}").error?.code).toBe("invalid");
+	}
+	expect(fixture.manager.create).not.toHaveBeenCalled();
+	expect(fixture.manager.update).not.toHaveBeenCalled();
+});
+
+it("returns failed environment ids, exits non-zero and removes the files after draining", async () => {
+	const service = await fixture.launch();
+	fixture.manager.stopAll.mockRejectedValueOnce(
+		new EnvironmentError("Fixture did not stop.", "failed", ["id-a"]),
+	);
+	const response = await ask(service, "/api/service/stop", { method: "POST" });
+	expect(response.status).toBe(200);
+	expect(JSON.parse(response.body)).toEqual({ ok: false, failed: ["id-a"] });
+	await expect(deadline(service.closed, "service shutdown")).resolves.toBe(1);
+	for (const file of [SERVICE_FILE, LOCK_FILE])
+		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+});
+
+it("drops a stalled event client and unsubscribes when pending writes exceed the limit", async () => {
+	const service = await fixture.launch();
+	const baseline = fixture.manager.listenerCount("environment");
+	const socket = createConnection({ host: "127.0.0.1", port: service.port });
+	socket.on("error", () => socket.destroy());
+	const closed = once(socket, "close");
+	try {
+		socket.write(
+			[
+				"GET /api/events HTTP/1.1",
+				`Host: 127.0.0.1:${service.port}`,
+				`${TOKEN_HEADER}: ${service.token}`,
+				"",
+				"",
+			].join("\r\n"),
+		);
+		await expect
+			.poll(() => fixture.manager.listenerCount("environment"))
+			.toBe(baseline + 1);
+		const event: EnvironmentEvent = {
+			type: "environment",
+			id: "stalled-fixture",
+			state: "starting",
+			warning: "x".repeat(32 * 1024),
+		};
+		for (let i = 0; i < 256; i++) fixture.manager.emit("environment", event);
+		await expect
+			.poll(() => fixture.manager.listenerCount("environment"))
+			.toBe(baseline);
+		socket.resume();
+		await deadline(closed, "stalled client socket");
+	} finally {
+		socket.destroy();
+	}
+});
+
+it("health and status leave an interrupted-creation notice for the actual list", async () => {
+	const interrupted = `.new-${randomUUID()}`;
+	await mkdir(join(fixture.root, "environments", interrupted), {
+		recursive: true,
+		mode: 0o700,
+	});
+	const service = await fixture.launch({
+		manager: undefined,
+		executable_path: BUNDLE_EXE,
+	});
+	expect((await ask(service, "/api/health")).status).toBe(200);
+	const { serviceStatus } = await import("../src/service-cli.js");
+	await expect(serviceStatus(fixture.root)).resolves.toMatchObject({
+		state: "running",
+	});
+	await expect(
+		lstat(join(fixture.root, "environments", interrupted)),
+	).resolves.toMatchObject({});
+	const response = await ask(service, "/api/environments");
+	expect(response.status).toBe(200);
+	expect(JSON.parse(response.body)).toEqual({
+		environments: [],
+		unreadable: [
+			{ id: interrupted, error: "An interrupted creation was removed." },
+		],
+	});
+});
+
+it("finishes shutdown after the stop client disconnects during drain", async () => {
+	const entered = Promise.withResolvers<void>();
+	const drain = Promise.withResolvers<void>();
+	const disconnected = Promise.withResolvers<void>();
+	const actual = await vi.importActual<typeof http>("node:http");
+	vi.spyOn(http, "createServer").mockImplementation((options, listener) => {
+		const server = actual.createServer(options, listener);
+		server.on("request", (request, response) => {
+			if (request.url === "/api/service/stop")
+				response.once("close", () => disconnected.resolve());
+		});
+		return server;
+	});
+	const service = await fixture.launch();
+	fixture.manager.stopAll.mockImplementationOnce(() => {
+		entered.resolve();
+		return drain.promise;
+	});
+	const abort = new AbortController();
+	const client = ask(service, "/api/service/stop", {
+		method: "POST",
+		signal: abort.signal,
+	});
+	void client.catch(() => undefined);
+	try {
+		await deadline(entered.promise, "manager drain");
+		abort.abort();
+		await deadline(disconnected.promise, "server-side close");
+	} finally {
+		drain.resolve();
+	}
+	await expect(
+		deadline(service.closed, "shutdown after disconnect", 1000),
+	).resolves.toBe(0);
+	for (const file of [SERVICE_FILE, LOCK_FILE])
+		await expect(lstat(join(fixture.root, file))).rejects.toMatchObject({
+			code: "ENOENT",
+		});
 });

@@ -12,8 +12,8 @@ import {
 	TOKEN_HEADER,
 } from "camouwolf/camouwolf/service.js";
 import {
-	runningService,
-	serviceFetch,
+	serviceStatus,
+	serviceRequest,
 } from "camouwolf/camouwolf/service-cli.js";
 import { expect } from "vitest";
 import { type BrowserRun, test } from "../browser.js";
@@ -28,6 +28,7 @@ async function startDaemon(run: BrowserRun, page?: string) {
 	if (!executable)
 		throw new Error("The browser test harness must provide an executable");
 	const baseline = new Set(browserPids(executable));
+	const { DEBUG: _debug, ...childEnv } = env ?? {};
 	await mkdir(trash, { mode: 0o700 });
 	const child = spawn(
 		process.execPath,
@@ -39,7 +40,7 @@ async function startDaemon(run: BrowserRun, page?: string) {
 		],
 		{
 			env: {
-				...env,
+				...childEnv,
 				CAMOUWOLF_TEST_LAUNCH_OPTIONS: JSON.stringify(launchOptions),
 				CAMOUWOLF_TEST_SERVICE_PAGE: page,
 			},
@@ -61,7 +62,8 @@ async function startDaemon(run: BrowserRun, page?: string) {
 			expect
 				.poll(
 					async () => {
-						state = await runningService(root);
+						const status = await serviceStatus(root);
+						state = status.state === "running" ? status.service : null;
 						return state?.pid;
 					},
 					{ timeout: 15_000 },
@@ -111,13 +113,13 @@ async function createEnvironment(state: ServiceState) {
 }
 
 async function launchEnvironment(state: ServiceState, id: string) {
-	const response = await serviceFetch(
+	const response = await serviceRequest(
 		state,
 		"POST",
 		`/api/environments/${id}/launch`,
 	);
 	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({ state: "running" });
+	expect(response.body).toMatchObject({ state: "running" });
 }
 
 test("persists a cookie across HTTP stop and relaunch and drains the daemon cleanly", async ({
@@ -159,7 +161,7 @@ test("persists a cookie across HTTP stop and relaunch and drains the daemon clea
 				.map(Number);
 			expect(holders).toEqual([daemon.child.pid]);
 
-			const stop = await serviceFetch(
+			const stop = await serviceRequest(
 				state,
 				"POST",
 				`/api/environments/${id}/stop`,
@@ -169,8 +171,8 @@ test("persists a cookie across HTTP stop and relaunch and drains the daemon clea
 			await launchEnvironment(state, id);
 			expect(visits).toEqual(["", "service-session=saved"]);
 
-			const shutdown = await serviceFetch(state, "POST", "/api/service/stop");
-			expect(shutdown.status).toBe(202);
+			const shutdown = await serviceRequest(state, "POST", "/api/service/stop");
+			expect(shutdown).toEqual({ status: 200, body: { ok: true } });
 			await expect.poll(daemon.newPids, { timeout: 5000 }).toEqual([]);
 			await expect.poll(() => daemon.child.exitCode, { timeout: 5000 }).toBe(0);
 			expect(await daemon.exited).toEqual([0, null]);
@@ -178,7 +180,9 @@ test("persists a cookie across HTTP stop and relaunch and drains the daemon clea
 				await expect(lstat(join(daemon.root, file))).rejects.toMatchObject({
 					code: "ENOENT",
 				});
-			await expect(runningService(daemon.root)).resolves.toBeNull();
+			await expect(serviceStatus(daemon.root)).resolves.toEqual({
+				state: "absent",
+			});
 		} finally {
 			await daemon.close();
 		}
@@ -201,7 +205,36 @@ test("SIGKILL of the service leaves no browser processes from this run", async (
 		expect(daemon.child.kill("SIGKILL")).toBe(true);
 		await expect.poll(daemon.newPids, { timeout: 5000 }).toEqual([]);
 		expect(await daemon.exited).toEqual([null, "SIGKILL"]);
-		await expect(runningService(daemon.root)).resolves.toBeNull();
+		await expect(serviceStatus(daemon.root)).resolves.toEqual({
+			state: "absent",
+		});
+	} finally {
+		await daemon.close();
+	}
+});
+
+test.for([
+	"SIGINT",
+	"SIGTERM",
+	"SIGHUP",
+] as const)("the daemon owns %s and closes its running browser and service files", async (signal, {
+	run,
+}) => {
+	const daemon = await startDaemon(run);
+	try {
+		const id = await createEnvironment(daemon.state);
+		await launchEnvironment(daemon.state, id);
+		expect(run.processes().roots).toHaveLength(1);
+		expect(daemon.newPids().length).toBeGreaterThan(0);
+
+		expect(daemon.child.kill(signal)).toBe(true);
+		await expect.poll(daemon.newPids, { timeout: 5000 }).toEqual([]);
+		await expect.poll(() => daemon.child.exitCode, { timeout: 5000 }).toBe(0);
+		expect(await daemon.exited).toEqual([0, null]);
+		for (const file of [SERVICE_FILE, LOCK_FILE])
+			await expect(lstat(join(daemon.root, file))).rejects.toMatchObject({
+				code: "ENOENT",
+			});
 	} finally {
 		await daemon.close();
 	}

@@ -14,6 +14,7 @@ import {
 
 export function fakeManager() {
 	return Object.assign(new EventEmitter(), {
+		runningCount: vi.fn<ServiceManager["runningCount"]>().mockReturnValue(0),
 		list: vi.fn<ServiceManager["list"]>().mockResolvedValue({
 			environments: [],
 			unreadable: [],
@@ -145,6 +146,7 @@ export async function ask(
 		outgoing.end();
 	});
 	withoutCors(Object.keys(response.headers));
+	expect(response.headers["cross-origin-resource-policy"]).toBe("same-origin");
 	return response;
 }
 

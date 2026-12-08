@@ -1025,3 +1025,22 @@ it("never prints a proxy password injected as a lower-layer error name", async (
 		inspect([error, events, logger.mock.calls], { depth: 6 }),
 	).not.toContain(proxy.password);
 });
+
+it("stores only the supported proxy fields and lists them without the password", async () => {
+	const proxy = {
+		server: "http://fixture.invalid",
+		username: "fixture-user",
+		password: "fixture-pass",
+		bypass: "localhost",
+	};
+	const summary = await quietly(() =>
+		manager.create({
+			name: "Proxy fields",
+			proxy: { ...proxy, extra: "fixture-internal" } as typeof proxy,
+		}),
+	);
+	const { password: _password, ...shown } = proxy;
+	expect.soft((await fixture.store.read(summary.id)).proxy).toEqual(proxy);
+	expect(summary.proxy).toEqual(shown);
+	expect((await manager.list()).environments[0].proxy).toEqual(shown);
+});
