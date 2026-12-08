@@ -12,6 +12,7 @@ import type { BrowserContext } from "playwright-core";
 import {
 	keepProxyPassword,
 	type ProxyConfig,
+	parseProxy,
 	redactProxy,
 	shownProxy,
 } from "../../core/src/ip.js";
@@ -260,7 +261,17 @@ export class EnvironmentManager extends EventEmitter {
 					...environment.identity,
 					configDigest: outcome.digest,
 				};
-			await this.store.write(environment);
+			try {
+				await this.store.write(environment);
+			} catch (error) {
+				// The browser is up; only the record of the launch is missing.
+				this.set(
+					id,
+					"running",
+					outcome.exit,
+					`The launch was not saved: ${(error as Error).message}`,
+				);
+			}
 			return { state: "running" as const, exit: outcome.exit };
 		});
 	}
@@ -269,22 +280,25 @@ export class EnvironmentManager extends EventEmitter {
 	stop(id: string): Promise<void> {
 		return this.serial(id, async () => {
 			const context = this.contexts.get(id);
-			if (!context) return;
-			this.set(id, "stopping");
-			let timer: NodeJS.Timeout | undefined;
-			try {
-				await Promise.race([
-					context.close(),
-					new Promise((resolve) => {
-						timer = setTimeout(resolve, this.closeTimeoutMs);
-					}),
-				]);
-			} catch (error) {
-				this.logger(
-					`environment ${id}: close failed, ending its processes: ${(error as Error).name}`,
-				);
-			} finally {
-				clearTimeout(timer);
+			// A stop whose processes did not end stays stopping, and is retried.
+			if (!context && this.state(id) !== "stopping") return;
+			if (context) {
+				this.set(id, "stopping");
+				let timer: NodeJS.Timeout | undefined;
+				try {
+					await Promise.race([
+						context.close(),
+						new Promise((resolve) => {
+							timer = setTimeout(resolve, this.closeTimeoutMs);
+						}),
+					]);
+				} catch (error) {
+					this.logger(
+						`environment ${id}: close failed, ending its processes: ${(error as Error).name}`,
+					);
+				} finally {
+					clearTimeout(timer);
+				}
 			}
 			this.contexts.delete(id);
 			this.exits.delete(id);
@@ -293,8 +307,12 @@ export class EnvironmentManager extends EventEmitter {
 		});
 	}
 
+	/** Stop every environment not stopped, a launch still starting included. */
 	async stopAll(): Promise<void> {
-		await Promise.all([...this.contexts.keys()].map((id) => this.stop(id)));
+		const ids = [...this.states]
+			.filter(([, state]) => state !== "stopped")
+			.map(([id]) => id);
+		await Promise.all(ids.map((id) => this.stop(id)));
 	}
 
 	/** Move a stopped environment into the Trash. */
@@ -340,7 +358,13 @@ export class EnvironmentManager extends EventEmitter {
 				configDigest: error.digest,
 			};
 			await this.store.write(environment);
-			return launchOnce();
+			try {
+				return await launchOnce();
+			} catch (again) {
+				// A host fact changed again in between: ask again.
+				if (again instanceof IdentityDrift) return { needsConfirm: again.keys };
+				throw again;
+			}
 		}
 	}
 
@@ -400,12 +424,19 @@ export class EnvironmentManager extends EventEmitter {
 	}
 }
 
-function checkProxyOption(proxy: unknown): void {
+/** Refuse a proxy before anything looks it up; InvalidProxy never quotes one. */
+function checkProxyOption(proxy: ProxyConfig | false | null | undefined): void {
 	if (proxy === null || proxy === undefined)
 		throw new EnvironmentError(
 			"An environment's proxy is a proxy, or false for a direct connection.",
 			"invalid",
 		);
+	if (proxy === false) return;
+	try {
+		parseProxy(proxy);
+	} catch (error) {
+		throw new EnvironmentError((error as Error).message, "invalid");
+	}
 }
 
 function sameKeys(confirmed: string[] | undefined, keys: string[]): boolean {
@@ -444,8 +475,19 @@ async function redacting<T>(
 	}
 }
 
-/** The processes with `profile` in their arguments: a browser's, its helpers and its Crashpad handlers. */
+/**
+ * The browser's processes on `profile`: each has `--user-data-dir=<profile>`,
+ * and its Crashpad handlers `--database=<real path>/Crashpad`.
+ */
 async function profileProcesses(profile: string): Promise<number[]> {
+	const flags = [...new Set([profile, await fs.realpath(profile)])].flatMap(
+		(dir) => [`--user-data-dir=${dir}`, `--database=${dir}/Crashpad`],
+	);
+	const holds = (command: string) =>
+		flags.some((flag) => {
+			const at = command.indexOf(flag);
+			return at >= 0 && /^(?: |$)/.test(command.slice(at + flag.length));
+		});
 	const { stdout } = await execFileAsync("/bin/ps", [
 		"-axww",
 		"-o",
@@ -454,9 +496,8 @@ async function profileProcesses(profile: string): Promise<number[]> {
 	return stdout
 		.split("\n")
 		.map((line) => line.trim().match(/^(\d+) (.*)$/))
-		.filter((match) => match?.[2].includes(profile))
-		.map((match) => Number(match?.[1]))
-		.filter((pid) => pid !== process.pid);
+		.filter((match) => match && holds(match[2]))
+		.map((match) => Number(match?.[1]));
 }
 
 /** The live browser process holding `profile`'s SingletonLock, if any. */
