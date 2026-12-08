@@ -51,14 +51,15 @@ service call it and nothing else.
 
 ```
 stopped -> starting -> running -> stopping -> stopped
-              |                       ^
-              v                       | (the window closed, or the browser ended)
-           stopped              running
+              |
+              v
+           stopped    (the launch failed, or a changed host fact needs confirming)
 ```
 
 States live in memory: every environment is `stopped` when a manager starts.
 `stopped` means the browser's process group is gone: a stop, a failed launch
-and a browser that closed on its own all end the group before it.
+and a browser that closed on its own all end the group before it. A window
+the person closes goes running, stopping, stopped, as a stop does.
 Each environment has one record, its state and its queue, dropped when idle and
 stopped. An operation's state check runs when it is accepted, and a launch is
 `starting` from that moment, so a second launch is refused and there is one
