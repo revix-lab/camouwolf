@@ -95,6 +95,27 @@ it("is direct in passthrough without a proxy", async () => {
 	expect(launch.args).toContain(DIRECT);
 });
 
+// base() sets i_know_what_im_doing, which drops other conflicting switches:
+// dropping this one would turn a caller's proxy into a direct connection.
+it("refuses a proxy switch even when told it is known", async () => {
+	const error = await quietly(() =>
+		utils.launchOptions({
+			...base(),
+			args: ["--proxy-pac-url=https://x.example/p?token=hunter2"],
+		}),
+	).catch((e) => e);
+	expect(error.message).toContain("refuses '--proxy-pac-url'");
+	expect(error.message).not.toContain("hunter2");
+});
+
+it("refuses to have Playwright strip the direct switch", async () => {
+	await expect(
+		quietly(() =>
+			utils.launchOptions({ ...base(), ignoreDefaultArgs: [DIRECT] }),
+		),
+	).rejects.toThrow(DIRECT);
+});
+
 describe("proxy schemes", () => {
 	const launch = (server: string, extra: object = {}) =>
 		quietly(() =>
@@ -129,6 +150,9 @@ describe("proxy schemes", () => {
 		"socks://proxy.example:1080",
 		"ftp://proxy.example:21",
 		"socks5:proxy.example:1080",
+		"socks5:/proxy.example:1080",
+		"socks5:///proxy.example:1080",
+		"http://proxy.example:99999",
 		"",
 	])("refuses '%s', listing the accepted schemes", async (server) => {
 		const error = await launch(server).catch((e) => e);

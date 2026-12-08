@@ -65,7 +65,11 @@ describe("switches", () => {
 			`refuses '${arg.split("=")[0]}'`,
 		);
 		expect((error as Error).message).toContain(`\`${option}`);
-		// Not strict: dropped, with the reason.
+		// Not strict: dropped, with the reason. A proxy switch is still refused.
+		if (arg.includes("proxy")) {
+			expect(() => auditSwitches([arg], false)).toThrow(ValueError);
+			return;
+		}
 		const audit = auditSwitches([arg], false);
 		expect(audit.args).not.toContain(arg);
 		expect(audit.dropped[0][0]).toBe(arg);

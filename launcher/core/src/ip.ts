@@ -41,7 +41,13 @@ export class ProxyHelper {
 		if (scheme === "socks5h") scheme = "socks5";
 		const address = at < 0 ? proxy.server : proxy.server.slice(at + 3);
 		// The message never repeats the server: it may carry a password.
-		if (!PROXY_SCHEMES.includes(scheme) || !URL.canParse(`http://${address}`)) {
+		// URL alone reads `socks5:/host` as host `socks5` with a path, so the
+		// shape is checked too; URL.canParse checks the port and the host.
+		if (
+			!PROXY_SCHEMES.includes(scheme) ||
+			!/^(?:[^/?#]*@)?(?:\[[^\]]*\]|[^/?#:@[\]]+)(?::\d+)?\/?$/.test(address) ||
+			!URL.canParse(`http://${address}`)
+		) {
 			throw new InvalidProxy(
 				"Invalid proxy server. Give host:port, optionally after one of these schemes: " +
 					`${PROXY_SCHEMES.join(", ")} (socks5h is read as socks5).`,

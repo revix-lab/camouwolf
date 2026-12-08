@@ -2298,6 +2298,12 @@ async function buildLaunchOptions({
 		playwrightOptions.ignoreDefaultArgs;
 	delete playwrightOptions.ignore_default_args;
 	delete playwrightOptions.ignoreDefaultArgs;
+	// Playwright filters these out of the launcher's own arguments too.
+	if (Array.isArray(ignored) && ignored.includes("--no-proxy-server")) {
+		throw new ValueError(
+			"ignoreDefaultArgs cannot remove --no-proxy-server: use the `proxy` option.",
+		);
+	}
 	const ignoreDefaultArgs: true | string[] =
 		ignored === true
 			? true
