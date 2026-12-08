@@ -93,7 +93,8 @@ interface Browser {
 	context: BrowserContext;
 	/** Leads the process group of the browser and its helpers. */
 	pid: number;
-	exit: IdentityLaunch["exit"];
+	/** Unset only for a launch that failed to report it, which is being reaped. */
+	exit?: IdentityLaunch["exit"];
 	closed: boolean;
 }
 
@@ -436,21 +437,31 @@ export class EnvironmentManager extends EventEmitter {
 		}
 		const outcome = identityLaunchOf(context);
 		const pid = browserPidOf(context);
-		if (!outcome || pid === undefined) {
+		if (pid === undefined) {
 			await context.close().catch(() => undefined);
-			if (pid !== undefined) await this.reap(id, lifecycle, pid);
 			throw new EnvironmentError(
-				"The launch did not report its browser process or its identity's exit",
+				"The launch did not report its browser process",
 				"failed",
 			);
 		}
 		const browser: Browser = {
 			context,
 			pid,
-			exit: outcome.exit,
-			closed: false,
+			exit: outcome?.exit,
+			closed: !outcome,
 		};
 		lifecycle.browser = browser;
+		if (!outcome) {
+			// Kept and stopping until the group is gone, so a failed reap can be
+			// retried by stop.
+			this.set(id, lifecycle, "stopping");
+			await context.close().catch(() => undefined);
+			await this.reap(id, lifecycle, pid);
+			throw new EnvironmentError(
+				"The launch did not report its identity's exit",
+				"failed",
+			);
+		}
 		// A close is final: the group is reaped, and nothing sets running after
 		// it. A stop in progress reaps on its own.
 		const closed = () => {
@@ -508,6 +519,7 @@ export class EnvironmentManager extends EventEmitter {
 					other !== id &&
 					state === "running" &&
 					browser &&
+					browser.exit &&
 					canonicalIp(browser.exit.ip) === ip,
 			)
 			.map(([other]) => other);
