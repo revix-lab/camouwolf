@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { hostFact } from "./host-facts.js";
 
 const script =
 	'ObjC.import("CoreText"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CTFontManagerCopyAvailableFontFamilyNames())))';
@@ -11,20 +12,17 @@ export const fontDeps = {
 		}),
 };
 
-let installed: ReadonlySet<string> | undefined;
-
 export function installedFontFamilies(): ReadonlySet<string> {
-	// Restart the launcher to refresh the list after installing fonts.
-	if (installed) return installed;
-	const families: unknown = JSON.parse(fontDeps.readFamilies());
-	if (
-		!Array.isArray(families) ||
-		!families.every((family) => typeof family === "string")
-	) {
-		throw new Error("CoreText did not return an array of font family names");
-	}
-	installed = new Set(families.map((family) => family.toLowerCase()));
-	return installed;
+	return hostFact("fonts", () => {
+		const families: unknown = JSON.parse(fontDeps.readFamilies());
+		if (
+			!Array.isArray(families) ||
+			!families.every((family) => typeof family === "string")
+		) {
+			throw new Error("CoreText did not return an array of font family names");
+		}
+		return new Set(families.map((family) => family.toLowerCase()));
+	});
 }
 
 /** Intersect with CoreText's families in the order the identity names them. */

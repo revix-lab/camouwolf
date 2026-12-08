@@ -41,6 +41,16 @@ export interface ParsedProxy {
 	bypass?: string;
 }
 
+/**
+ * A launch entry's resolved `proxy`. `false` is direct even when the defaults
+ * file names a proxy, which fills only an option left unset (null too).
+ */
+export function launchProxy(
+	proxy: ProxyConfig | false | null | undefined,
+): ParsedProxy | undefined {
+	return proxy == null || proxy === false ? undefined : parseProxy(proxy);
+}
+
 export function parseProxy(proxy: ProxyConfig): ParsedProxy {
 	const invalidServer = () =>
 		new InvalidProxy(
@@ -109,6 +119,37 @@ export function parseProxy(proxy: ProxyConfig): ParsedProxy {
 /** "scheme://host:port", given to the browser and used as the proxy:credentials key. */
 export function proxyServer({ scheme, host, port }: ParsedProxy): string {
 	return `${scheme}://${host}:${port}`;
+}
+
+/**
+ * `next`, with `previous`'s password when `next` gives none and names the same
+ * proxy account: scheme, host, port and username. Another account never gets
+ * the saved password.
+ */
+export function keepProxyPassword(
+	next: ProxyConfig,
+	previous: ProxyConfig | false,
+): ProxyConfig {
+	if (next.password !== undefined || !previous || !previous.password)
+		return next;
+	// The endpoints alone: the credentials are checked once merged, by the caller.
+	const a = parseProxy({ server: next.server });
+	const b = parseProxy({ server: previous.server });
+	return a.scheme === b.scheme &&
+		a.host === b.host &&
+		a.port === b.port &&
+		(next.username ?? "") === (previous.username ?? "")
+		? { ...next, password: previous.password }
+		: next;
+}
+
+/** `proxy` as it may be shown: without its password. */
+export function shownProxy(
+	proxy: ProxyConfig | false,
+): Omit<ProxyConfig, "password"> | false {
+	if (!proxy) return false;
+	const { password: _password, ...shown } = proxy;
+	return shown;
 }
 
 export function validIPv4(ip: string | false): boolean {
@@ -332,16 +373,28 @@ async function getText(url: string, proxy?: ParsedProxy): Promise<string> {
 	}).finally(() => socket?.destroy());
 }
 
-const PUBLIC_IP_URLS = [
-	// Prefers IPv4
-	"https://api.ipify.org",
-	"https://checkip.amazonaws.com",
-	"https://ipinfo.io/ip",
-	// IPv4 & IPv6
-	"https://icanhazip.com",
-	"https://ifconfig.co/ip",
-	"https://ipecho.net/plain",
-];
+export type IpFamily = 4 | 6;
+
+// Each host has addresses of one family only, so its answer is the exit in
+// that family: a dual-stack host could answer an IPv4 exit's IPv6 address.
+const PUBLIC_IP_URLS: Readonly<Record<IpFamily, readonly string[]>> = {
+	4: [
+		"https://api.ipify.org",
+		"https://checkip.amazonaws.com",
+		"https://ipinfo.io/ip",
+		"https://ipv4.icanhazip.com",
+		"https://v4.ident.me",
+	],
+	6: [
+		"https://api6.ipify.org",
+		"https://v6.ident.me",
+		"https://ipv6.icanhazip.com",
+	],
+};
+
+export function ipFamily(ip: string): IpFamily {
+	return validIPv6(ip) ? 6 : 4;
+}
 
 // Python memoizes public_ip() with lru_cache; mirror that so repeated launches
 // through the same proxy don't re-hit the API endpoints.
@@ -363,38 +416,37 @@ export function publicIP(proxy?: ParsedProxy): Promise<string> {
 	return pending;
 }
 
-let publicIPv6Cache: Promise<string | null> | undefined;
-
 /**
  * This host's public IPv6 address, or null when it has none it can reach the
- * internet from. The hosts have AAAA records only, so an answer proves the route.
+ * internet from. Looked up on every call: a long-lived process outlives a
+ * network change.
  */
 export function publicIPv6(): Promise<string | null> {
-	publicIPv6Cache ??= (async () => {
-		for (const url of ["https://api6.ipify.org", "https://v6.ident.me"]) {
-			try {
-				const ip = (await getText(url)).trim();
-				if (validIPv6(ip)) return ip;
-			} catch {}
-		}
-		return null;
-	})();
-	return publicIPv6Cache;
+	return freshPublicIP(undefined, 6).catch(() => null);
 }
 
 /**
  * The public IP now, past publicIP's cache: a saved identity checks its exit on
  * every launch, and a long-lived process or a rotating exit outlives the cache.
+ * `family` asks for the exit in that address family only; without it, IPv4 is
+ * tried first.
  */
-export async function freshPublicIP(proxy?: ParsedProxy): Promise<string> {
+export async function freshPublicIP(
+	proxy?: ParsedProxy,
+	family?: IpFamily,
+): Promise<string> {
 	let endException: unknown;
-	for (const url of PUBLIC_IP_URLS) {
-		try {
-			const ip = (await getText(url, proxy)).trim();
-			validateIP(ip);
-			return ip;
-		} catch (error) {
-			endException = error;
+	for (const want of family ? [family] : ([4, 6] as const)) {
+		for (const url of PUBLIC_IP_URLS[want]) {
+			try {
+				const ip = (await getText(url, proxy)).trim();
+				validateIP(ip);
+				if (ipFamily(ip) !== want)
+					throw new InvalidIP(`${url} answered in the other address family`);
+				return ip;
+			} catch (error) {
+				endException = error;
+			}
 		}
 	}
 	if (proxy) {

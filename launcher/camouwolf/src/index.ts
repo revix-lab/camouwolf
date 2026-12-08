@@ -32,6 +32,8 @@ export {
 	checkExit,
 	createIdentity,
 	type ExitCheck,
+	type IdentityLaunch,
+	identityLaunchOf,
 	type LaunchOptions,
 	launchConfig,
 	launchOptions,

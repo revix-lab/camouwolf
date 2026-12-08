@@ -4,6 +4,7 @@ import { ValueError } from "./exceptions.js";
 import { drivenChannels } from "./humanize.js";
 import { camelCase } from "./sync_api.js";
 import {
+	attachIdentityLaunch,
 	buildLaunchOptions,
 	type LaunchOptions,
 	launchDefaults,
@@ -67,12 +68,14 @@ export async function launchServer({
 				"attach(browser, humanize, os) on the connected browser.",
 		);
 
-	const config = toCamelCaseDict(
-		await buildLaunchOptions(launchDefaults({ ...options, headless })),
+	const built = await buildLaunchOptions(
+		launchDefaults({ ...options, headless }),
 	);
-	return launchWithCrashpad(
+	const config = toCamelCaseDict(built.options);
+	const server = await launchWithCrashpad(
 		config.env,
 		(env) => chromium.launchServer({ ...config, env }),
 		(server, cleanup) => server.on("close", cleanup),
 	);
+	return attachIdentityLaunch(server, built.identity);
 }

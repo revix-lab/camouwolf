@@ -18,6 +18,7 @@ import {
 	UnknownIPLocation,
 	ValueError,
 } from "../src/exceptions.js";
+import { fontDeps } from "../src/host-fonts.js";
 import { raw } from "../src/humanize.js";
 import * as localBrowser from "../src/local-browser.js";
 import { launchServer } from "../src/server.js";
@@ -30,9 +31,10 @@ import type {
 import {
 	BUNDLE_EXE,
 	DEFAULT_HOST,
-	fingerprints,
 	FIXTURES,
+	fingerprints,
 	quietly,
+	MACOS_RECORD as record,
 	restoreDeps,
 	stubHost,
 	utils,
@@ -40,33 +42,7 @@ import {
 } from "./launch-host.js";
 
 const { launchConfig, utilsDeps: deps } = utils;
-const M1 = "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)";
-const record = {
-	navigator: {
-		userAgent:
-			"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-		platform: "MacIntel",
-		hardwareConcurrency: 8,
-		deviceMemory: 8,
-	},
-	screen: {
-		width: 1440,
-		height: 900,
-		availWidth: 1440,
-		availHeight: 875,
-		colorDepth: 24,
-	},
-	window: {
-		screenX: 120,
-		outerWidth: 1100,
-		outerHeight: 700,
-		devicePixelRatio: 2,
-	},
-	gpu: { vendor: "Google Inc. (Apple)", renderer: M1 },
-	webgl: { renderer: M1 },
-	webgl2: { renderer: M1 },
-};
-
+const M1 = record.gpu.renderer;
 const proxyHost = "fixture-proxy.invalid";
 const proxy = {
 	server: `http://${proxyHost}:8080`,
@@ -114,7 +90,14 @@ function stubBrowserType() {
 			) => Promise<typeof browser>
 		>()
 		.mockResolvedValue(browser);
-	return { browser, launch, type: { launch } as unknown as BrowserType };
+	const context = {};
+	const launchPersistentContext = vi.fn().mockResolvedValue(context);
+	return {
+		browser,
+		launch,
+		launchPersistentContext,
+		type: { launch, launchPersistentContext } as unknown as BrowserType,
+	};
 }
 
 async function withUserDefaults(values: object, run: () => Promise<void>) {
@@ -145,7 +128,9 @@ afterEach(() => {
 });
 
 it("looks up the fresh exit exactly once per identity operation", async () => {
-	const cachedIp = vi.spyOn(deps, "publicIp");
+	const cachedIp = vi
+		.spyOn(deps, "publicIp")
+		.mockResolvedValue("198.51.100.12");
 	const freshIp = vi
 		.spyOn(deps, "freshPublicIp")
 		.mockResolvedValueOnce(DEFAULT_HOST.publicIp)
@@ -675,7 +660,10 @@ it("uses the user's proxy and GeoIP defaults to create and check an identity", a
 		},
 	);
 	const parsedProxy = expect.objectContaining({ host: proxyHost, port: 8080 });
-	expect.soft(freshIp.mock.calls).toEqual([[parsedProxy], [parsedProxy]]);
+	expect.soft(freshIp.mock.calls).toEqual([
+		[parsedProxy, undefined],
+		[parsedProxy, 4],
+	]);
 	expect(lookup.mock.calls).toEqual([
 		[DEFAULT_HOST.publicIp, geoip_db],
 		[DEFAULT_HOST.publicIp, geoip_db],
@@ -815,4 +803,129 @@ it.each([
 	);
 	expect(error).toBeInstanceOf(ValueError);
 	expect(error).toHaveProperty("message", expect.stringContaining(name));
+});
+
+it("attaches the fresh outcome to a browser and a persistent context", async () => {
+	const identity = await create({ proxy });
+	const freshIp = vi
+		.spyOn(deps, "freshPublicIp")
+		.mockResolvedValueOnce(identity.exit.ip)
+		.mockResolvedValue(newIp);
+	const options = {
+		...base,
+		identity,
+		proxy,
+		env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+	};
+	const type = stubBrowserType();
+	const browser = await quietly(() => NewBrowser(type.type, options));
+	const persistent = await quietly(() =>
+		NewBrowser(type.type, {
+			...options,
+			persistent_context: true,
+		}),
+	);
+	const { country, timezone, ip } = identity.exit;
+	const plainOutcome = utils.identityLaunchOf(browser);
+	const persistentOutcome = utils.identityLaunchOf(persistent);
+	expect(plainOutcome).toMatchObject({
+		verdict: "same",
+		exit: { ip, country, timezone },
+	});
+	expect(persistentOutcome).toMatchObject({
+		verdict: "ip-changed",
+		exit: { ip: newIp, country, timezone },
+	});
+	expect(plainOutcome?.digest).toBeUndefined();
+	expect(persistentOutcome?.digest).toBeUndefined();
+	expect(freshIp).toHaveBeenCalledTimes(2);
+	expect(type.launch).toHaveBeenCalledTimes(1);
+	expect(type.launchPersistentContext).toHaveBeenCalledTimes(1);
+});
+
+it("attaches the digest for the replayed browser version and reads each host fact once", async () => {
+	vi.spyOn(deps, "generateFingerprint").mockReturnValue({
+		...record,
+		window: { ...record.window, screenY: 44 },
+		allFonts: ["Arial"],
+	});
+	const readFonts = vi
+		.spyOn(fontDeps, "readFamilies")
+		.mockReturnValue('["Arial"]');
+	const readIpv6 = vi.spyOn(deps, "publicIpv6");
+	const identity = await create({ proxy: false });
+	const browserVersion = localBrowser.resolveVersion(BUNDLE_EXE);
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(
+		browserVersion
+			.split(".")
+			.map((part) => String(Number(part) + 1))
+			.join("."),
+	);
+	const expected = await create({ proxy: false });
+	expect(expected.configDigest).not.toEqual(identity.configDigest);
+	readFonts.mockClear();
+	readIpv6.mockClear();
+	const freshIp = vi.spyOn(deps, "freshPublicIp");
+
+	for (let count = 1; count <= 2; count++) {
+		const { type } = stubBrowserType();
+		const browser = await quietly(() =>
+			NewBrowser(type, {
+				...base,
+				identity,
+				proxy: false,
+				env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+			}),
+		);
+		expect(utils.identityLaunchOf(browser)?.digest).toEqual(
+			expected.configDigest,
+		);
+		expect(readFonts).toHaveBeenCalledTimes(count);
+		expect(readIpv6).toHaveBeenCalledTimes(count);
+		expect(freshIp).toHaveBeenCalledTimes(count);
+	}
+});
+
+it.each([
+	["203.0.113.7", 4],
+	["2001:db8::1", 6],
+] as const)("checks and launches %s in its saved address family", async (ip, family) => {
+	const fresh = vi.spyOn(deps, "freshPublicIp").mockResolvedValue(ip);
+	const identity = await create({ proxy: false });
+	expect(fresh).toHaveBeenLastCalledWith(undefined, undefined);
+	await expect(utils.checkExit(identity, false)).resolves.toMatchObject({
+		verdict: "same",
+		ip,
+	});
+	await quietly(() => launch(identity, { proxy: false }));
+	expect(fresh.mock.calls.slice(1)).toEqual([
+		[undefined, family],
+		[undefined, family],
+	]);
+});
+
+it("uses direct connections for false and the configured default proxy for null", async () => {
+	const fresh = vi.spyOn(deps, "freshPublicIp");
+	const parsed = expect.objectContaining({ host: proxyHost, port: 8080 });
+	await withUserDefaults({ proxy }, async () => {
+		const direct = await create({ proxy: false });
+		expect(fresh).toHaveBeenLastCalledWith(undefined, undefined);
+		await utils.checkExit(direct, false);
+		expect(fresh).toHaveBeenLastCalledWith(undefined, 4);
+		const directOptions = await quietly(() => launch(direct, { proxy: false }));
+		expect(fresh).toHaveBeenLastCalledWith(undefined, 4);
+		expect(directOptions.proxy).toBeUndefined();
+		expect(directOptions.args).toContain("--no-proxy-server");
+
+		const proxied = await create({ proxy: null });
+		expect(fresh).toHaveBeenLastCalledWith(parsed, undefined);
+		await utils.checkExit(proxied, null);
+		expect(fresh).toHaveBeenLastCalledWith(parsed, 4);
+		const proxiedOptions = await quietly(() =>
+			launch(proxied, { proxy: null as unknown as undefined }),
+		);
+		expect(fresh).toHaveBeenLastCalledWith(parsed, 4);
+		expect(proxiedOptions.proxy).toEqual({ server: proxy.server });
+		expect(proxiedOptions.args).not.toContain("--no-proxy-server");
+	});
 });

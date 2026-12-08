@@ -4,21 +4,24 @@ import {
 	type BrowserType,
 	chromium,
 } from "playwright-core";
-import { parseProxy, type ProxyConfig } from "../../core/src/ip.js";
-import { launchWithCrashpad } from "./crashpad.js";
+import { type ProxyConfig, parseProxy } from "../../core/src/ip.js";
 import { attach } from "./_humanize_playwright.js";
+import { attachLaunchedBrowser } from "./browser-process.js";
+import { launchWithCrashpad } from "./crashpad.js";
 import { attachDriverDefaults } from "./driver_defaults.js";
 import { NotImplementedError, ValueError } from "./exceptions.js";
+import { oneLaunch } from "./host-facts.js";
 import { normalize } from "./humanize.js";
 import {
 	attachContextDefaults,
+	attachIdentityLaunch,
+	buildLaunchOptions,
 	type ContextIdentityOptions,
 	contextIdentity,
 	createdContextId,
-	buildLaunchOptions,
 	type GeolocationOption,
-	launchConfig,
 	type LaunchOptions,
+	launchConfig,
 	launchDefaults,
 	launchOptionsOf,
 	launchOs,
@@ -93,14 +96,16 @@ export async function NewBrowser(
 	// humanize runs in this process: checked before the launch, attached to
 	// the browser after it (also with from_options).
 	normalize(kwargs.humanize);
-	const resolved = prepared
-		? from_options
+	const built = prepared
+		? { options: from_options }
 		: await buildLaunchOptions({ ...kwargs, headless, debug });
+	const resolved = built.options;
 	const browser = await launchWith(
 		browserType,
 		resolved,
 		Boolean(persistent_context),
 	);
+	attachIdentityLaunch(browser, built.identity);
 	return attach(
 		browser,
 		kwargs.humanize,
@@ -132,7 +137,20 @@ async function launchWith(
 			userDataDir,
 		);
 		attachDriverDefaults(context);
-		return context;
+		if (!userDataDir) return context;
+		try {
+			return await attachLaunchedBrowser(context, userDataDir);
+		} catch (error) {
+			// The attach error is the one to report; a failed close only warns.
+			await context
+				.close()
+				.catch(() =>
+					process.emitWarning(
+						"Closing the browser after a failed launch failed.",
+					),
+				);
+			throw error;
+		}
 	}
 	if (userDataDir !== undefined) {
 		// Playwright-Python refuses the keyword; playwright-core would ignore
@@ -229,19 +247,21 @@ export async function NewContext(
 	const fromOptions = launchOptionsOf(browser);
 	if (parsedProxy)
 		validateContextProxyAccount(parsedProxy, launchConfig(fromOptions));
-	const { identity, languages } = await contextIdentity(fromOptions, {
-		proxy: parsedProxy,
-		os,
-		fingerprint,
-		config,
-		webgl_config,
-		webrtc_ip,
-		fonts,
-		custom_fonts_only,
-		locale,
-		timezoneId,
-		i_know_what_im_doing,
-	});
+	const { identity, languages } = await oneLaunch(() =>
+		contextIdentity(fromOptions, {
+			proxy: parsedProxy,
+			os,
+			fingerprint,
+			config,
+			webgl_config,
+			webrtc_ip,
+			fonts,
+			custom_fonts_only,
+			locale,
+			timezoneId,
+			i_know_what_im_doing,
+		}),
+	);
 	const options = newContextOptions(
 		contextOptions,
 		identity,

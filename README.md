@@ -107,7 +107,7 @@ Left as stock Chromium has it, on purpose:
 | `select_option` and date fills fire trusted events | `0040` |
 | Wheel events carry the claimed OS's ticks; drags hold the left button | `0038`, `0039` |
 | Many identities in one browser: each `NewContext()` is another machine | `0034` |
-| One machine across launches: `createIdentity()` saves an identity as JSON, and `identity:` launches it with the same device, languages, timezone and position; an exit that left its country or timezone throws `ExitMoved` ([`an-identity-stays-put`](ci/tribal-rules.yml)) | launcher |
+| One machine across launches: `createIdentity()` saves an identity as JSON, and `identity:` launches it with the same device, languages, timezone and position; an exit that left its country or timezone throws `ExitMoved` ([`an-identity-stays-put`](ci/tribal-rules.yml)); an environment keeps one with its proxy and profile ([`docs/ENVIRONMENTS.md`](docs/ENVIRONMENTS.md)) | launcher |
 
 ### Automation
 
