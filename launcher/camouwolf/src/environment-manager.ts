@@ -9,6 +9,7 @@ import {
 	keepProxyPassword,
 	type ProxyConfig,
 	parseProxy,
+	proxyFields,
 	shownProxy,
 } from "../../core/src/ip.js";
 import {
@@ -69,6 +70,8 @@ export class EnvironmentError extends Error {
 	constructor(
 		message: string,
 		readonly code: "state" | "moved" | "in-use" | "invalid" | "failed",
+		/** For stopAll: the environments that did not stop. */
+		readonly ids: string[] = [],
 	) {
 		super(message);
 	}
@@ -138,6 +141,13 @@ export class EnvironmentManager extends EventEmitter {
 
 	state(id: string): EnvironmentState {
 		return this.lifecycles.get(id)?.state ?? "stopped";
+	}
+
+	/** How many environments are running, from memory: the store is not read. */
+	runningCount(): number {
+		return [...this.lifecycles.values()].filter(
+			({ state }) => state === "running",
+		).length;
 	}
 
 	async list(): Promise<{
@@ -317,6 +327,7 @@ export class EnvironmentManager extends EventEmitter {
 			throw new EnvironmentError(
 				`Environments ${failed.join(", ")} did not stop.`,
 				"failed",
+				failed,
 			);
 	}
 
@@ -627,7 +638,7 @@ function acceptedProxy(
 			"invalid",
 		);
 	try {
-		const proxy = keepProxyPassword(given as ProxyConfig, stored);
+		const proxy = proxyFields(keepProxyPassword(given as ProxyConfig, stored));
 		parseProxy(proxy);
 		return proxy;
 	} catch (error) {
