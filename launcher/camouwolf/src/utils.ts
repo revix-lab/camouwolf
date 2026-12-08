@@ -2092,6 +2092,8 @@ function drawOs(
 export async function launchOptions(
 	options: LaunchOptions = {},
 ): Promise<Record<string, any>> {
+	// With `identity`, the result is a snapshot of the exit check made here: a
+	// raw Playwright launch uses it as it is, and NewBrowser refuses it.
 	return buildLaunchOptions(launchDefaults(options));
 }
 
@@ -2452,8 +2454,16 @@ export async function buildLaunchOptions({
 		ignoreDefaultArgs,
 		...(hasValue(browserProxy) ? { proxy: browserProxy } : {}),
 		...playwrightOptions,
+		...(identity ? { [IDENTITY_SNAPSHOT]: true } : {}),
 	};
 }
+
+/**
+ * Marks launch options built for a saved identity: a snapshot of its exit
+ * check, which NewBrowser refuses as from_options. Enumerable, so a shallow
+ * copy keeps it; Playwright ignores symbol keys.
+ */
+export const IDENTITY_SNAPSHOT = Symbol("camouwolfIdentitySnapshot");
 
 /*
  * Saved identities: one person on one machine, fixed at creation

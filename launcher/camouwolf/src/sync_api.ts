@@ -17,6 +17,7 @@ import {
 	createdContextId,
 	buildLaunchOptions,
 	type GeolocationOption,
+	IDENTITY_SNAPSHOT,
 	launchConfig,
 	type LaunchOptions,
 	launchDefaults,
@@ -34,7 +35,9 @@ import {
 
 export interface NewBrowserOptions extends LaunchOptions {
 	/** Reuse `launchOptions()` output. The launcher supplies a scoped Crashpad
-	 * path unless `env.BREAKPAD_DUMP_LOCATION` was explicitly supplied. */
+	 * path unless `env.BREAKPAD_DUMP_LOCATION` was explicitly supplied. Output
+	 * built for a saved `identity` is refused: pass `identity` itself, so its
+	 * exit is checked immediately before the launch. */
 	from_options?: Record<string, any>;
 	/** Whether to use a persistent context. */
 	persistent_context?: boolean;
@@ -79,10 +82,10 @@ export async function NewBrowser(
 	const { headless, from_options, persistent_context, debug, ...kwargs } =
 		launchDefaults(options);
 	const prepared = from_options && Object.keys(from_options).length;
-	if (prepared && kwargs.identity) {
+	if (prepared && (kwargs.identity || IDENTITY_SNAPSHOT in from_options)) {
 		throw new ValueError(
-			"identity checks the exit immediately before each launch, so it cannot be " +
-				"combined with from_options. Pass identity without from_options.",
+			"A saved identity checks its exit immediately before each launch, so neither it nor " +
+				"launchOptions() built for it can be from_options. Pass identity without from_options.",
 		);
 	}
 	const browserType: BrowserType =
