@@ -2134,7 +2134,7 @@ async function buildLaunchOptions({
 	const browserBinary = launchPath(
 		executable_path ??
 			playwrightOptions.executablePath ??
-			environ.CAMOUWOLF_EXECUTABLE_PATH,
+			environ.CAMOUWOLF_EXECUTABLE_PATH?.trim(),
 	);
 	delete playwrightOptions.executablePath;
 

@@ -1,8 +1,10 @@
+import { createInterface } from "node:readline/promises";
 import { Command } from "commander";
 import { ensureModel } from "fpgen-js";
 import {
 	allowGeoip,
 	downloadMmdb,
+	loadGeoipConfig,
 	loadGeoipRepos,
 	saveGeoipConfig,
 	warnIfDeprecated,
@@ -10,7 +12,7 @@ import {
 import { writeUserDefaults } from "../../core/src/settings.js";
 import { LIBRARY_VERSION } from "./__version__.js";
 import { fetchDefaultAddons } from "./addons.js";
-import { launchPath } from "./local-browser.js";
+import { launchPath, resolveVersion } from "./local-browser.js";
 import { DEFAULTS_FILE } from "./paths.js";
 import { PRODUCT } from "./product.js";
 import { launchServer } from "./server.js";
@@ -27,17 +29,38 @@ program
 	});
 
 program
-	.command("geoip")
-	.description("List GeoIP sources or choose the default by name")
-	.argument("[source]", "Name of a configured GeoIP source")
-	.action((name?: string) => {
+	.command("set")
+	.description("Choose the GeoIP source")
+	.requiredOption(
+		"--geoip [source]",
+		"Choose a source by name or from the list",
+	)
+	.action(async ({ geoip }) => {
 		const [sources] = loadGeoipRepos();
-		if (!name) {
-			for (const source of sources) console.log(source.name);
-			return;
+		const current = loadGeoipConfig().name;
+		let source = sources.find((repo) => repo.name === geoip);
+		if (geoip === true) {
+			sources.forEach((repo, i) =>
+				console.log(
+					`${i + 1}) ${repo.name}${repo.name === current ? " [active]" : ""}`,
+				),
+			);
+			if (!process.stdin.isTTY) return;
+			const prompt = createInterface({
+				input: process.stdin,
+				output: process.stdout,
+			});
+			try {
+				const answer = (
+					await prompt.question("GeoIP source number (Enter to cancel): ")
+				).trim();
+				if (!answer) return;
+				source = sources[Number(answer) - 1];
+			} finally {
+				prompt.close();
+			}
 		}
-		const source = sources.find((repo) => repo.name === name);
-		if (!source) throw new Error(`Unknown GeoIP source: ${name}`);
+		if (!source) throw new Error("Unknown GeoIP source");
 		saveGeoipConfig(source, true);
 		warnIfDeprecated(source);
 	});
@@ -52,7 +75,9 @@ program
 program
 	.command("path")
 	.description("Print the executable selected by CAMOUWOLF_EXECUTABLE_PATH")
-	.action(() => console.log(launchPath(process.env.CAMOUWOLF_EXECUTABLE_PATH)));
+	.action(() =>
+		console.log(launchPath(process.env.CAMOUWOLF_EXECUTABLE_PATH?.trim())),
+	);
 
 program
 	.command("server")
@@ -64,6 +89,40 @@ program
 		const close = () => void server.close();
 		process.once("SIGINT", close);
 		process.once("SIGTERM", close);
+	});
+
+program
+	.command("version")
+	.description(
+		"Print the launcher version and the local browser's version when configured",
+	)
+	.action(() => {
+		console.log(`Launcher ${LIBRARY_VERSION}`);
+		const configured = process.env.CAMOUWOLF_EXECUTABLE_PATH?.trim();
+		if (configured)
+			console.log(`Chromium ${resolveVersion(launchPath(configured))}`);
+	});
+
+program
+	.command("test")
+	.description("Open a page with the local browser")
+	.argument("[url]", "Page to open")
+	.option("--executable-path <path>", "Path to the Camouwolf app or executable")
+	.option("--visible", "Show the browser and open Playwright Inspector")
+	.action(async (url, { executablePath, visible }) => {
+		const { Camouwolf } = await import("./sync_api.js");
+		const browser = await Camouwolf({
+			executable_path: executablePath,
+			headless: !visible,
+		});
+		try {
+			const page = await browser.newPage();
+			if (url) await page.goto(url);
+			if (visible) await page.pause();
+			else console.log(await page.title());
+		} finally {
+			await browser.close();
+		}
 	});
 
 program.command("mcp").description("Serve browser tools over MCP stdio");

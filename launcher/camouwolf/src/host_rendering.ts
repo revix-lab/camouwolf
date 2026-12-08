@@ -1,22 +1,5 @@
-/**
- * What this machine's own GPU reports through the browser.
- *
- * A library probe, not part of the launch: Camouwolf's identity names its GPU
- * in webGl:vendor / webGl:renderer, which the browser reports whatever the
- * host renders on, so a launch never needs to know the host's device. The
- * probe answers the question a caller choosing between headless modes has:
- * does this display render on hardware, or on SwiftShader?
- *
- *     import { hostGpu, rendersOnHardware } from "camouwolf";
- *     const gpu = await hostGpu(executablePath, true, process.env, []);
- *
- * TypeScript twin of python/camouwolf/src/host_rendering.py. Python runs the
- * probe in a child interpreter (its sync API cannot start inside a running
- * loop); Node has no such limit, so the probe runs in-process under the same
- * deadline.
- */
+/** Probe the WebGL GPU visible to the same local executable and launch mode. */
 import { chromium } from "playwright-core";
-import { isSoftwareRenderer } from "./fingerprints.js";
 
 /** A GPU as WEBGL_debug_renderer_info reports it: [vendor, renderer]. */
 export type Gpu = [string, string];
@@ -25,10 +8,6 @@ export type Gpu = [string, string];
 // reads the device, not an identity's claim about it.
 const LAUNCHER_ENV = "CAMOU_CONFIG_";
 
-/**
- * A display that accepts TCP but never completes the X handshake leaves the
- * browser's launch waiting forever; the probe is given this long.
- */
 export const HOST_GPU_PROBE_TIMEOUT_MS = 30_000;
 const HOST_GPU_CLOSE_TIMEOUT_MS = 1_000;
 
@@ -55,14 +34,7 @@ function within<T>(
 	});
 }
 
-/**
- * The [vendor, renderer] the browser reports on this machine with no identity
- * applied, or null without WebGL.
- *
- * Read under the given display and switches: headless, Xvfb, a GPU display and
- * a real display can each render on a different device, and so can a launch
- * with gpudisplay.GPU_SWITCHES. The strings are ANGLE's.
- */
+/** Read the browser's own WebGL renderer before applying the launch identity. */
 export function hostGpu(
 	executablePath: string,
 	headless: boolean,
@@ -71,9 +43,7 @@ export function hostGpu(
 ): Promise<Gpu | null> {
 	const hostEnv = Object.entries(env)
 		.filter(
-			([key, value]) =>
-				value !== undefined &&
-				!key.startsWith(LAUNCHER_ENV),
+			([key, value]) => value !== undefined && !key.startsWith(LAUNCHER_ENV),
 		)
 		.map(([key, value]) => [key, String(value)])
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -148,9 +118,4 @@ async function readHostGpu(
 			).catch(() => {});
 		}
 	}
-}
-
-/** Whether the host's canvas and WebGL come from a GPU, not a software rasterizer. */
-export function rendersOnHardware(gpu: Gpu | null): gpu is Gpu {
-	return gpu !== null && !isSoftwareRenderer(gpu[1]);
 }

@@ -51,7 +51,7 @@ export async function serve(
 		(options.launcher
 			? `usage: ${program} ${flags}\n`
 			: `usage: ${program} <launcher> ${flags}\n` +
-				"  <launcher>  the launcher module to drive: camoucore/camoufox or camoucore/camouwolf\n") +
+				"  <launcher>  the launcher module to drive: camouwolf or a local module implementing its launcher interface\n") +
 		"  --profile   your own browser profile, which session_open { profile: true } runs a copy of\n" +
 		"  --uploads   the one directory upload_file may attach files from";
 	let parsed: ReturnType<typeof parse>;

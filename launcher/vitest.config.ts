@@ -29,6 +29,15 @@ export default defineConfig({
 				test: {
 					name: "mcp",
 					include: ["core/tests/mcp/*.test.ts"],
+					exclude: ["core/tests/mcp/real-browser.test.ts"],
+					testTimeout: 120_000,
+					hookTimeout: 120_000,
+				},
+			},
+			{
+				test: {
+					name: "browser",
+					include: ["core/tests/mcp/real-browser.test.ts"],
 					testTimeout: 120_000,
 					hookTimeout: 120_000,
 				},

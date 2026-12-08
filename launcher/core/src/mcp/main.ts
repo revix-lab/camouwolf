@@ -2,7 +2,7 @@
 /**
  * `node dist/core/src/mcp/main.js <launcher> [options]`: the MCP server for any
  * launcher module, named on the command line. Users run it through their
- * launcher instead (`npx camoufox mcp`).
+ * launcher instead (`camouwolf mcp`).
  */
 import { serve } from "./cli.js";
 

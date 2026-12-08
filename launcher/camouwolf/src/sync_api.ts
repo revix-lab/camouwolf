@@ -36,11 +36,7 @@ export interface NewBrowserOptions extends LaunchOptions {
 	user_data_dir?: string;
 }
 
-/**
- * Launches a Camouwolf browser and returns it (Python: `with Camouwolf(...) as
- * browser`). Close it with `browser.close()`; a virtual display, if one was
- * spawned, is torn down with it.
- */
+/** Launch the local Camouwolf build. The caller closes the browser. */
 export async function Camouwolf(
 	options: NewBrowserOptions & { persistent_context: true },
 ): Promise<BrowserContext>;

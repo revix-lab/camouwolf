@@ -28,7 +28,7 @@ import { redactValue, Secrets, UrlPattern } from "./secrets.js";
 import { findInTree } from "./tree.js";
 
 const VERSION: string = JSON.parse(
- fs.readFileSync(path.join(LAUNCHER_ROOT, "package.json"), "utf8"),
+	fs.readFileSync(path.join(LAUNCHER_ROOT, "package.json"), "utf8"),
 ).version;
 
 /** What a launcher package exports for this server to drive it. */
@@ -36,7 +36,7 @@ export interface Launcher {
 	PRODUCT: {
 		readonly name: string;
 		readonly title: string;
-		readonly engine: { readonly name: "firefox" | "chromium" };
+		readonly engine: { readonly name: "chromium" };
 	};
 	/**
 	 * True when NewBrowser takes `passthrough`. A launcher without it would
@@ -59,7 +59,10 @@ export async function loadLauncher(
 	specifier: string,
 ): Promise<{ launcher: Launcher; browserType: BrowserType }> {
 	const module = await import(specifier);
-	if (!module.PRODUCT?.engine || typeof module.NewBrowser !== "function") {
+	if (
+		module.PRODUCT?.engine?.name !== "chromium" ||
+		typeof module.NewBrowser !== "function"
+	) {
 		throw new Error(
 			`${specifier} does not export PRODUCT and NewBrowser, so it is not a launcher this server can drive.`,
 		);
@@ -72,28 +75,14 @@ export async function loadLauncher(
 }
 
 /**
- * A file at the top of each engine's profile directory, so a Chromium profile
- * given to a Firefox launcher (or no profile at all) is refused before launch.
- */
-const PROFILE_MARKER: Record<Launcher["PRODUCT"]["engine"]["name"], string> = {
-	firefox: "prefs.js",
-	chromium: "Local State",
-};
-
-/**
  * What a running browser leaves in its profile to keep a second one out, and
  * caches the copy does not need. Skipping the locks is what lets a session
  * open a profile the person's own browser has open.
  */
 const PROFILE_SKIP = new Set([
-	"lock",
-	".parentlock",
-	"parent.lock",
 	"SingletonLock",
 	"SingletonSocket",
 	"SingletonCookie",
-	"cache2",
-	"startupCache",
 	"Cache",
 	"Code Cache",
 	"GPUCache",
@@ -104,14 +93,11 @@ const PROFILE_SKIP = new Set([
  * to its profile (Playwright adds its own prefs), so the original is never
  * launched; what the session changes is thrown away with the copy.
  */
-function copyProfile(
-	source: string,
-	engine: Launcher["PRODUCT"]["engine"]["name"],
-): string {
-	const marker = PROFILE_MARKER[engine];
+function copyProfile(source: string): string {
+	const marker = "Local State";
 	if (!fs.existsSync(path.join(source, marker))) {
 		throw new Error(
-			`${source} has no ${marker}, so it is not a ${engine} profile directory.`,
+			`${source} has no ${marker}, so it is not a Chromium profile directory.`,
 		);
 	}
 	// mkdtemp makes the directory 0700: the copy holds the person's cookies.
@@ -360,7 +346,7 @@ export function createServer(
 						"since the sites know that profile with this machine's fingerprint."
 					: ""),
 			inputSchema: {
-				os: z.enum(["windows", "macos", "linux"]).optional(),
+				os: z.literal("macos").optional(),
 				visible: z.boolean().optional(),
 				humanize: z.boolean().optional(),
 				passthrough: z.boolean().optional(),
@@ -419,7 +405,7 @@ export function createServer(
 				}
 				if (args.profile) {
 					if (!profile) throw new Error("No profile is configured.");
-					copy = copyProfile(profile, PRODUCT.engine.name);
+					copy = copyProfile(profile);
 				}
 				const launched = await launcher.NewBrowser(browserType, {
 					headless: !visible,
