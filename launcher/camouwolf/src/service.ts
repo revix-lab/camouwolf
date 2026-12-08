@@ -572,7 +572,9 @@ async function acquireLock(
 			);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error;
-			refused ??= fsSync.statSync(file, { throwIfNoEntry: false }) ?? null;
+			// The first refusal only: `??=` would take a later file for a vanished one.
+			if (refused === undefined)
+				refused = fsSync.statSync(file, { throwIfNoEntry: false }) ?? null;
 			if (Date.now() > deadline || (await served())) return null;
 			await sleep(50);
 			continue;
