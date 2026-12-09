@@ -89,6 +89,9 @@ export function splitProxy(text: string) {
 	};
 }
 
+export const proxyLabel = (saved: Environment["proxy"]): string =>
+	saved ? saved.server : "直连";
+
 /** A saved proxy as the form shows it. The password is never known here. */
 export function proxyForm(saved: Environment["proxy"]): ProxyForm {
 	const empty = { host: "", port: "", username: "", password: "" };

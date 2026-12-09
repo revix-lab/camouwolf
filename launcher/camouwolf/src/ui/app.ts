@@ -14,6 +14,7 @@ import {
 	launch,
 	type ProxyForm,
 	proxyForm,
+	proxyLabel,
 	readEvents,
 	request,
 	ServiceLost,
@@ -250,11 +251,7 @@ function row(environment: Environment) {
 			element("div", {}, environment.name),
 			element("div", { className: "hint" }, environment.memo),
 		),
-		element(
-			"td",
-			{ className: proxy ? "mono" : "" },
-			proxy ? proxy.server : "直连",
-		),
+		element("td", { className: proxy ? "mono" : "" }, proxyLabel(proxy)),
 	);
 	const exit = exits.get(id) ?? environment.exit;
 	tr.append(
