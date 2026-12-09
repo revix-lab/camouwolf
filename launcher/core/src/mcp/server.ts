@@ -260,6 +260,8 @@ interface Holding {
 	/** Its release began: only session_close takes it, to release it again if that failed. */
 	closing: boolean;
 	releasing?: Promise<void>;
+	/** Its session_open's steps, while they run: a release waits for them. */
+	setup?: Promise<void>;
 }
 
 /** A holding the agent was given an id for. */
@@ -497,6 +499,7 @@ export function createServer(
 			new Error("A tool call on this session is still running.");
 		// Recorded before anything runs: an event it fires joins this attempt.
 		const attempt = Promise.resolve().then(async () => {
+			await holding.setup;
 			if (!(await settled(holding)) && !holding.owned) throw busy();
 			for (
 				let resource = holding.resources.at(-1);
@@ -525,6 +528,33 @@ export function createServer(
 			},
 		);
 		return attempt;
+	}
+
+	/**
+	 * Run a session_open's steps on its holding. A release meanwhile marks it
+	 * closing and waits for the steps, which are still using what they
+	 * acquired (a launch writes to its profile copy) and give up at their next
+	 * step; only then does it release, with everything acquired. A failure
+	 * rolls back through that same release.
+	 */
+	async function setUp(
+		holding: Holding,
+		steps: () => Promise<ToolResult>,
+		explain: (error: unknown) => unknown = (error) => error,
+	): Promise<ToolResult> {
+		const running = steps();
+		holding.setup = running.then(
+			() => undefined,
+			() => undefined,
+		);
+		try {
+			return await running;
+		} catch (error) {
+			await release(holding).catch(() => undefined);
+			return refuse(explain(error));
+		} finally {
+			holding.setup = undefined;
+		}
 	}
 
 	/** Give the holding an id and its first tab; one closing meanwhile is refused. */
@@ -768,7 +798,7 @@ export function createServer(
 				passthrough = false,
 			} = args;
 			const holding = hold("a temporary browser");
-			try {
+			return setUp(holding, async () => {
 				if (passthrough && !launcher.PASSTHROUGH) {
 					throw new Error(
 						`This ${PRODUCT.title} launcher does not take passthrough, so it would launch ` +
@@ -828,10 +858,7 @@ export function createServer(
 					),
 				);
 				return answer({ session_id: session.id });
-			} catch (error) {
-				await release(holding).catch(() => undefined);
-				return refuse(error);
-			}
+			});
 		}
 	}
 
@@ -854,42 +881,43 @@ export function createServer(
 			);
 		const service = environments as EnvironmentSessions;
 		const holding = hold(`environment ${args.environment}`);
-		try {
-			const held = await service.open(args.environment as string, {
-				visible: args.visible ?? false,
-				takeOver: args.take_over ?? false,
-				confirmDrift: args.confirm_drift,
-			});
-			const { context, launched } = held;
-			// A take-over's context is the person's: its close does not end
-			// the session's calls, which its release waits for instead.
-			holding.owned = launched;
-			// Registered before anything else can fail, so a failed setup's
-			// stop is the same retryable release.
-			acquire(holding, { release: () => held.release() });
-			const page = launched
-				? (context.pages()[0] ?? (await context.newPage()))
-				: await context.newPage();
-			if (launched) await grantPermissions(page, AGENT_GRANTS);
-			const session = admit(holding, page, held.visible);
-			// Stopped by the person: the session ends, and its release finds
-			// nothing left of its launch to stop.
-			acquire(
-				session,
-				listen(
-					context,
-					"close",
-					() => void release(session).catch(() => undefined),
-				),
-			);
-			return answer({
-				session_id: session.id,
-				...(launched ? {} : { taken_over: true }),
-			});
-		} catch (error) {
-			await release(holding).catch(() => undefined);
-			return refuse(service.explain(error));
-		}
+		return setUp(
+			holding,
+			async () => {
+				const held = await service.open(args.environment as string, {
+					visible: args.visible ?? false,
+					takeOver: args.take_over ?? false,
+					confirmDrift: args.confirm_drift,
+				});
+				const { context, launched } = held;
+				// A take-over's context is the person's: its close does not end
+				// the session's calls, which its release waits for instead.
+				holding.owned = launched;
+				// Registered before anything else can fail, so a failed setup's
+				// stop is the same retryable release.
+				acquire(holding, { release: () => held.release() });
+				const page = launched
+					? (context.pages()[0] ?? (await context.newPage()))
+					: await context.newPage();
+				if (launched) await grantPermissions(page, AGENT_GRANTS);
+				const session = admit(holding, page, held.visible);
+				// Stopped by the person: the session ends, and its release finds
+				// nothing left of its launch to stop.
+				acquire(
+					session,
+					listen(
+						context,
+						"close",
+						() => void release(session).catch(() => undefined),
+					),
+				);
+				return answer({
+					session_id: session.id,
+					...(launched ? {} : { taken_over: true }),
+				});
+			},
+			service.explain,
+		);
 	}
 
 	// A web page only: file:, about:, data: and javascript: URLs would hand the

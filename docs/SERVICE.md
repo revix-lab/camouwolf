@@ -232,7 +232,9 @@ with nothing of the session left on them.
 it as it is acquired, from `session_open`'s first step: a profile copy, a
 browser, an environment's launch, the listeners on its context and on each
 tab. It is given back only by the session's one release, which:
-1. waits, up to 2.5 s, for the session's tool calls under way (a take-over
+1. waits for a `session_open` still under way, which is using what it
+   acquired (a launch writes to its profile copy) and gives up at its next
+   step, then, up to 2.5 s, for the session's tool calls under way (a take-over
    whose call still runs releases nothing and fails, so its watcher stays on
    the person's tab);
 2. releases every resource, last acquired first, each forgotten only once
