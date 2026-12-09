@@ -26,7 +26,7 @@ WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
 
 
 def test_upstream_sh_is_coherent() -> None:
-    # package-camouwolf.sh writes these into the version.json the launcher reads.
+    # package-dcodebrowser.sh writes these into the version.json the launcher reads.
     up = read_upstream_sh()
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", up["version"])
     assert up["milestone"] == up["version"].split(".")[0]
@@ -281,8 +281,8 @@ def test_fetch_sources_retries_a_throttled_file_and_reads_only_404_as_missing(tm
         def fetch(*paths: str) -> subprocess.CompletedProcess:
             files = tmp_path / "files.txt"
             files.write_text("\n".join(paths) + "\n")
-            env = {"PATH": "/usr/bin:/bin", "CAMOUWOLF_FILELIST": str(files),
-                   "CAMOUWOLF_SOURCE_BASE": f"http://127.0.0.1:{server.server_port}"}
+            env = {"PATH": "/usr/bin:/bin", "DCODEBROWSER_FILELIST": str(files),
+                   "DCODEBROWSER_SOURCE_BASE": f"http://127.0.0.1:{server.server_port}"}
             return subprocess.run(["bash", str(REPO_ROOT / "browser" / "scripts" / "fetch-sources.sh"), str(tmp_path / "m")],
                                   env=env, capture_output=True, text=True, timeout=120)
 

@@ -2,14 +2,14 @@
 
 An environment is a saved identity (`createIdentity`) with its proxy, a name
 and a memo, and a browser profile of its own. `EnvironmentManager`
-(`launcher/camouwolf/src/environment-manager.ts`) is the one writer; the
+(`launcher/dcodebrowser/src/environment-manager.ts`) is the one writer; the
 service ([SERVICE.md](SERVICE.md)) and the page through it call it and nothing
 else.
 
 ## On disk
 
 ```
-~/Library/Application Support/camouwolf/      the store root (injectable)
+~/Library/Application Support/dcodebrowser/      the store root (injectable)
   environments/                                0700
     <id>/                                      0700, a random UUID
       environment.json                         0600

@@ -13,7 +13,7 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
  #include "net/log/net_log_source.h"
  #include "net/log/net_log_source_type.h"
  #include "net/log/net_log_with_source.h"
-+#include "net/socket/socks5_client_socket.h"  // CAMOUWOLF: ProxyCredentialsFor
++#include "net/socket/socks5_client_socket.h"  // DCODEBROWSER: ProxyCredentialsFor
  #include "net/ssl/ssl_info.h"
  #include "url/scheme_host_port.h"
  
@@ -23,7 +23,7 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
    return params;
 +}
 +
-+// CAMOUWOLF: the credentials the launch gave for the proxy `challenger`
++// DCODEBROWSER: the credentials the launch gave for the proxy `challenger`
 +// (proxy:credentials); a server never has any.
 +std::optional<AuthCredentials> ConfiguredCredentials(
 +    HttpAuth::Target target,
@@ -47,7 +47,7 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
          HistogramAuthEvent(AUTH_EVENT_REJECT);
          InvalidateCurrentHandler(INVALIDATE_HANDLER_AND_DISABLE_SCHEME);
 +      } else if (target_ == HttpAuth::AUTH_PROXY && embedded_identity_used_) {
-+        // CAMOUWOLF: the proxy refused the launch's credentials. Fail here:
++        // DCODEBROWSER: the proxy refused the launch's credentials. Fail here:
 +        // passed on, the challenge would reach a login prompt.
 +        net_log_.EndEventWithNetErrorCode(
 +            NetLogEventType::AUTH_HANDLE_CHALLENGE,
@@ -61,7 +61,7 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
                             handler_->auth_scheme(), network_anonymization_key_,
                             identity_.credentials);
 +
-+  // CAMOUWOLF: refused credentials that are the launch's have had their one
++  // DCODEBROWSER: refused credentials that are the launch's have had their one
 +  // answer for this transaction, also when the cache sent them preemptively.
 +  const std::optional<AuthCredentials> configured =
 +      ConfiguredCredentials(target_, auth_scheme_host_port_);
@@ -77,7 +77,7 @@ diff --git a/net/http/http_auth_controller.cc b/net/http/http_auth_controller.cc
      return true;
 +  }
 +
-+  // CAMOUWOLF: a proxy's embedded identity is the one the launch gave for it,
++  // DCODEBROWSER: a proxy's embedded identity is the one the launch gave for it,
 +  // tried once per transaction as a URL's is, by a scheme that sends it (not
 +  // Negotiate, which would spend it on the host's own ticket).
 +  if (!embedded_identity_used_ && handler_->AllowsExplicitCredentials()) {

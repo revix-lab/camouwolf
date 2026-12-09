@@ -1,4 +1,4 @@
-"""Camouwolf's static checks. A workflow runs a suite through `python -m ci.<stage>`
+"""DCodeBrowser's static checks. A workflow runs a suite through `python -m ci.<stage>`
 or a package.json script, never by calling the test runner.
 
   tribal-rules.yml     settled decisions, checked by run_native.py

@@ -5,11 +5,11 @@ diff --git a/ui/base/l10n/l10n_util_mac.mm b/ui/base/l10n/l10n_util_mac.mm
  
  #import "base/apple/bundle_locations.h"
  #import "base/check.h"
-+#import "base/command_line.h"  // CAMOUWOLF
++#import "base/command_line.h"  // DCODEBROWSER
  #import "base/lazy_instance.h"
  #import "base/strings/sys_string_conversions.h"
  #import "ui/base/l10n/l10n_util.h"
-+#import "ui/base/ui_base_switches.h"  // CAMOUWOLF
++#import "ui/base/ui_base_switches.h"  // DCODEBROWSER
  
  namespace {
  
@@ -22,7 +22,7 @@ diff --git a/ui/base/l10n/l10n_util_mac.mm b/ui/base/l10n/l10n_util_mac.mm
 -  // macOS uses "_" instead of "-", so swap to get a real locale value.
 -  std::string locale_value = base::SysNSStringToUTF8(
 -      [first_locale stringByReplacingOccurrencesOfString:@"_" withString:@"-"]);
-+  // CAMOUWOLF: --lang names the UI language, as it does on Linux and Windows.
++  // DCODEBROWSER: --lang names the UI language, as it does on Linux and Windows.
 +  // Upstream's Mac ignores it for the host user's language list, which then
 +  // decides every string Chrome shows a page (validation messages) and, as
 +  // the locale handed to ICU, Intl's default locale.

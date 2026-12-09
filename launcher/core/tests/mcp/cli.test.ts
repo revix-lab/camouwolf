@@ -91,7 +91,7 @@ describe("camoucore-mcp", () => {
 
 const bundle = fileURLToPath(
 	new URL(
-		"../../../camouwolf/tests/fixtures/launch/bundle/camouwolf",
+		"../../../dcodebrowser/tests/fixtures/launch/bundle/dcodebrowser",
 		import.meta.url,
 	),
 );
@@ -100,7 +100,7 @@ describe("<launcher> mcp, the launcher bin", () => {
 	const bin = (launcher: string) =>
 		path.join(HERE, "..", "..", "..", "dist", launcher, "src", "cli.js");
 
-	for (const launcher of ["camouwolf"]) {
+	for (const launcher of ["dcodebrowser"]) {
 		it(`${launcher} mcp serves that launcher; anything else is its CLI`, () => {
 			const isolated = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-cli-flags-"));
 			try {
@@ -232,7 +232,7 @@ it.each([
 			.soft(result.stderr)
 			.toMatch(kind === "oversized" ? /64|size|too large/i : /regular file/i);
 		const { serviceStatus } = await import(
-			"camouwolf/camouwolf/service-cli.js"
+			"dcodebrowser/dcodebrowser/service-cli.js"
 		);
 		await expect(serviceStatus(service.root, 500)).resolves.toMatchObject({
 			state: "running",
@@ -254,7 +254,7 @@ it.each([
 	const root = path.join(sandbox, "config");
 	const log = path.join(sandbox, "service.log");
 	const cli = fileURLToPath(
-		new URL("../../../dist/camouwolf/src/cli.js", import.meta.url),
+		new URL("../../../dist/dcodebrowser/src/cli.js", import.meta.url),
 	);
 	try {
 		const child = spawn(
@@ -264,7 +264,7 @@ it.each([
 				env: {
 					PATH: process.env.PATH ?? "",
 					HOME: sandbox,
-					CAMOUWOLF_EXECUTABLE_PATH: path.join(sandbox, "no-browser"),
+					DCODEBROWSER_EXECUTABLE_PATH: path.join(sandbox, "no-browser"),
 					[variable]: "fixture",
 				},
 				stdio: ["pipe", "pipe", "pipe"],
@@ -279,7 +279,7 @@ it.each([
 		try {
 			await expect.poll(() => child.exitCode, { timeout: 3000 }).toBe(2);
 			expect(await exited).toEqual([2, null]);
-			expect(stderr).toContain(`Unset ${variable} to run camouwolf mcp`);
+			expect(stderr).toContain(`Unset ${variable} to run dcodebrowser mcp`);
 			expect(fs.existsSync(root)).toBe(false);
 			expect(fs.existsSync(log)).toBe(false);
 		} finally {

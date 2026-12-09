@@ -1,7 +1,7 @@
 /**
  * The MCP server as a command: serve(argv, options) runs the stdio server
  * for one launcher. main.ts runs it for any launcher module named on the
- * command line; camouwolf's own `camouwolf mcp` is a bridge to its service,
+ * command line; dcodebrowser's own `dcodebrowser mcp` is a bridge to its service,
  * which takes the same arguments (mcpArguments, serverOptions).
  */
 import fs from "node:fs";
@@ -120,7 +120,7 @@ export async function serve(
 		(options.launcher
 			? `usage: ${program} ${MCP_FLAGS}\n`
 			: `usage: ${program} <launcher> ${MCP_FLAGS}\n` +
-				"  <launcher>  the launcher module to drive: camouwolf or a local module implementing its launcher interface\n") +
+				"  <launcher>  the launcher module to drive: dcodebrowser or a local module implementing its launcher interface\n") +
 		MCP_FLAGS_HELP;
 	let parsed: ReturnType<typeof parse>;
 	function parse() {

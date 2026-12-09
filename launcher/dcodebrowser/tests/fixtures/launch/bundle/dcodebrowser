@@ -1,0 +1,6 @@
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'DCodeBrowser 158.0.8127.36\n'
+  exit 0
+fi
+exit 1

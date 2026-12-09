@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="browser/assets/CamouwolfLogo.svg" alt="Camouwolf" width="160">
+  <img src="browser/assets/DCodeBrowserLogo.svg" alt="DCodeBrowser" width="160">
 </p>
 
-<h1 align="center">Camouwolf</h1>
+<h1 align="center">DCodeBrowser</h1>
 
 <h4 align="center">An open source anti-detect Chromium for web scraping and AI agents.</h4>
 
-Camouwolf is the Chromium counterpart of
+DCodeBrowser is the Chromium counterpart of
 [Camoufox](https://github.com/daijro/camoufox): the same idea and the same
 launcher API, on Chrome's engine.
 
@@ -21,7 +21,7 @@ macOS arm64 only and publishes no packages or browser releases.
 **It claims Chromium, not Chrome.** The browser sends Chromium's own brand list
 (`Chromium` and one GREASE entry) and offers only local speech voices. Emulating
 Google Chrome itself (the `"Google Chrome"` brand, Google's network voices) is
-part of Camouwolf Pro.
+part of DCodeBrowser Pro.
 
 ## Quick start
 
@@ -30,24 +30,24 @@ Build and package the browser (below), then:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck                       # also builds the launcher
-export CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app
-node launcher/dist/camouwolf/src/cli.js fetch                        # the fpgen model, GeoIP, uBlock Origin Lite
-node launcher/dist/camouwolf/src/cli.js test https://example.com     # one page, headless; prints its title
+export DCODEBROWSER_EXECUTABLE_PATH=/path/to/DCodeBrowser.app
+node launcher/dist/dcodebrowser/src/cli.js fetch                        # the fpgen model, GeoIP, uBlock Origin Lite
+node launcher/dist/dcodebrowser/src/cli.js test https://example.com     # one page, headless; prints its title
 ```
 
-From a workspace package that depends on `camouwolf` (`"workspace:*"`):
+From a workspace package that depends on `dcodebrowser` (`"workspace:*"`):
 
 ```js
-import { Camouwolf } from "camouwolf";
+import { DCodeBrowser } from "dcodebrowser";
 
-const browser = await Camouwolf({ os: "macos", humanize: true });
+const browser = await DCodeBrowser({ os: "macos", humanize: true });
 const page = await browser.newPage();
 await page.goto("https://example.com");
 await browser.close();
 ```
 
 The launcher is in [`launcher/`](launcher/). Every option is documented on
-`LaunchOptions` in [`launcher/camouwolf/src/utils.ts`](launcher/camouwolf/src/utils.ts).
+`LaunchOptions` in [`launcher/dcodebrowser/src/utils.ts`](launcher/dcodebrowser/src/utils.ts).
 
 ## Features
 
@@ -118,7 +118,7 @@ Left as stock Chromium has it, on purpose:
 | Finish animations at once (a page can read it) | `instant_animations: true` | `0043` |
 | Show where automation clicks | `show_cursor: true` | `0046` |
 | Extensions cannot open tabs unless allowed | `allow_addon_new_tab: true` | `0044` |
-| MCP server driving the browser | `camouwolf mcp` | launcher |
+| MCP server driving the browser | `dcodebrowser mcp` | launcher |
 
 ## Layout
 
@@ -136,8 +136,8 @@ several hours; a warm rebuild after a patch edit takes 10 to 20 minutes.
 
 ```bash
 bash browser/scripts/build.sh                  # sync Chromium at the pin, apply the series, compile
-bash scripts/build-camouwolf-incremental.sh    # warm tree: re-apply and rebuild what changed
-bash scripts/package-camouwolf.sh              # the app the launcher runs, smoke-tested
+bash scripts/build-dcodebrowser-incremental.sh    # warm tree: re-apply and rebuild what changed
+bash scripts/package-dcodebrowser.sh              # the app the launcher runs, smoke-tested
 ```
 
 The header of `browser/scripts/build.sh` lists the environment variables that
@@ -151,8 +151,8 @@ pip install -r ci/requirements.txt
 python3 -m ci.run_native --subset rules        # settled decisions
 python3 -m ci.run_patch_guards                 # the series against the pinned tag
 pnpm install --frozen-lockfile
-pnpm --filter camouwolf test                   # the launcher's unit tests
-CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app/Contents/MacOS/Camouwolf pnpm test:browser
+pnpm --filter dcodebrowser test                   # the launcher's unit tests
+DCODEBROWSER_EXECUTABLE_PATH=/path/to/DCodeBrowser.app/Contents/MacOS/DCodeBrowser pnpm test:browser
 ```
 
 See [`ci/README.md`](ci/README.md) and [`tests/README.md`](tests/README.md).

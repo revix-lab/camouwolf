@@ -58,7 +58,7 @@ function localCertificate(directory: string, host: string) {
 }
 
 it("uses the HTTPS proxy's certificate and SNI for CONNECT", async () => {
-	const directory = mkdtempSync(join(tmpdir(), "camouwolf-proxy-tls-"));
+	const directory = mkdtempSync(join(tmpdir(), "dcodebrowser-proxy-tls-"));
 	try {
 		const { key, cert } = localCertificate(directory, "localhost");
 		const actual = await vi.importActual<typeof https>("node:https");
@@ -127,7 +127,7 @@ it("gets the public IP through authenticated SOCKS5 with a domain CONNECT", asyn
 	const exit = "203.0.113.7";
 	const username = "socks-fixture-user";
 	const password = "socks-fixture-password";
-	const directory = mkdtempSync(join(tmpdir(), "camouwolf-socks-tls-"));
+	const directory = mkdtempSync(join(tmpdir(), "dcodebrowser-socks-tls-"));
 	const sockets = new Set<net.Socket>();
 	try {
 		const { key, cert } = localCertificate(directory, host);

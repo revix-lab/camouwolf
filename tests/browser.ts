@@ -11,28 +11,28 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	Camouwolf,
+	DCodeBrowser,
 	launchConfig,
 	launchOptions,
 	type LaunchOptions,
 	type NewBrowserOptions,
-} from "camouwolf";
-import { launchOptionsOf } from "camouwolf/camouwolf/utils.js";
+} from "dcodebrowser";
+import { launchOptionsOf } from "dcodebrowser/dcodebrowser/utils.js";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { expect, test as base, vi } from "vitest";
 
 function executablePath(): string {
-	const executable = process.env.CAMOUWOLF_EXECUTABLE_PATH;
+	const executable = process.env.DCODEBROWSER_EXECUTABLE_PATH;
 	if (!executable)
 		throw new Error(
-			"Set CAMOUWOLF_EXECUTABLE_PATH to the locally built Camouwolf executable",
+			"Set DCODEBROWSER_EXECUTABLE_PATH to the locally built DCodeBrowser executable",
 		);
 	accessSync(executable, constants.X_OK);
 	return executable;
 }
 
 const executable = executablePath();
-const headless = process.env.CAMOUWOLF_TEST_HEADED !== "1";
+const headless = process.env.DCODEBROWSER_TEST_HEADED !== "1";
 
 type Options = Omit<LaunchOptions, "headless" | "os" | "executable_path">;
 type Running = Browser | BrowserContext;
@@ -47,7 +47,7 @@ export function withIdentitySeed<T>(seed: number, draw: () => Promise<T>) {
 }
 
 export class BrowserRun {
-	readonly directory = mkdtempSync(join(tmpdir(), "camouwolf-vitest-"));
+	readonly directory = mkdtempSync(join(tmpdir(), "dcodebrowser-vitest-"));
 	readonly crashDirectory = join(this.directory, "crashpad");
 	readonly marker = `--ci-browser-run=${randomUUID()}`;
 	private readonly running = new Set<Running>();
@@ -71,7 +71,7 @@ export class BrowserRun {
 	}
 
 	async launch(input: Options = {}): Promise<Browser> {
-		const browser = await Camouwolf(this.options(input));
+		const browser = await DCodeBrowser(this.options(input));
 		this.running.add(browser);
 		return browser;
 	}
@@ -80,7 +80,7 @@ export class BrowserRun {
 		const prepared = input.identity
 			? undefined
 			: await withIdentitySeed(seed, () => launchOptions(this.options(input)));
-		const browser = await Camouwolf(
+		const browser = await DCodeBrowser(
 			prepared ? { from_options: prepared } : this.options(input),
 		);
 		this.running.add(browser);
@@ -93,7 +93,7 @@ export class BrowserRun {
 	}
 
 	async persistent(input: Options = {}) {
-		const context = await Camouwolf({
+		const context = await DCodeBrowser({
 			...this.options(input),
 			persistent_context: true,
 			user_data_dir: join(this.directory, "profile"),
@@ -204,9 +204,9 @@ export const test = base.extend<{ run: BrowserRun }>({
 	run: async ({}, use) => {
 		const run = new BrowserRun();
 		const previousTmp = process.env.TMPDIR;
-		const previousDefaults = process.env.CAMOUWOLF_DEFAULTS;
+		const previousDefaults = process.env.DCODEBROWSER_DEFAULTS;
 		process.env.TMPDIR = run.directory;
-		process.env.CAMOUWOLF_DEFAULTS = join(run.directory, "defaults.json");
+		process.env.DCODEBROWSER_DEFAULTS = join(run.directory, "defaults.json");
 		try {
 			await use(run);
 		} finally {
@@ -216,8 +216,8 @@ export const test = base.extend<{ run: BrowserRun }>({
 				if (previousTmp === undefined) delete process.env.TMPDIR;
 				else process.env.TMPDIR = previousTmp;
 				if (previousDefaults === undefined)
-					delete process.env.CAMOUWOLF_DEFAULTS;
-				else process.env.CAMOUWOLF_DEFAULTS = previousDefaults;
+					delete process.env.DCODEBROWSER_DEFAULTS;
+				else process.env.DCODEBROWSER_DEFAULTS = previousDefaults;
 			}
 		}
 	},

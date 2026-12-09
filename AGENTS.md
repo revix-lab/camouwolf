@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Instructions for any coding agent working in this repository or writing code
-against Camouwolf. `CLAUDE.md` only imports this file, so there is one set of
+against DCodeBrowser. `CLAUDE.md` only imports this file, so there is one set of
 rules. Edit them here.
 
 ---
@@ -21,7 +21,7 @@ rules. Edit them here.
 
 Search for an existing implementation first: `ci/`, `browser/scripts/`,
 `scripts/`, `browser/additions/`, and the launcher in `launcher/`
-(`camouwolf/src`, `core/src`). If something close exists, extend it. Duplicated logic is
+(`dcodebrowser/src`, `core/src`). If something close exists, extend it. Duplicated logic is
 a serious defect here: the copies drift, and a fingerprint built from two
 drifting copies is detectable.
 
@@ -55,7 +55,7 @@ drifting copies is detectable.
 - **A missing prerequisite fails; it never passes as a skip.**
 - **Never open a browser window on a desktop.** The test framework
   (`tests/browser.ts`) launches headless; only the person at the machine sets
-  `CAMOUWOLF_TEST_HEADED=1`.
+  `DCODEBROWSER_TEST_HEADED=1`.
 
 ## Security
 
@@ -71,25 +71,25 @@ drifting copies is detectable.
 
 ## What this is
 
-Camouwolf is an anti-detect Chromium for web scraping and automation. This is a
+DCodeBrowser is an anti-detect Chromium for web scraping and automation. This is a
 hard fork for local use on an Apple Silicon Mac: it builds macOS arm64 only and
 publishes nothing. The repo is **not the Chromium source**. It is a patch
 series, a build system and a launcher: `browser/scripts/build.sh` syncs Chromium
 at the tag pinned in `browser/upstream.sh`, applies `browser/patches/` in the
 order `series` lists, copies in `browser/additions/`, and compiles. The identity
 a page sees is answered from C++, from a config the launcher passes in
-`CAMOU_CONFIG_n` environment variables, so there is no injected JavaScript for a
+`DCODEBROWSER_CONFIG_n` environment variables, so there is no injected JavaScript for a
 page to find.
 
 | Path | What it is |
 |---|---|
-| `browser/upstream.sh` | The pin: Chromium `version`, Camouwolf `release`, `milestone`. |
+| `browser/upstream.sh` | The pin: Chromium `version`, DCodeBrowser `release`, `milestone`. |
 | `browser/patches/` | The patch series, one behaviour per patch; `series` is the order. [`docs/PATCHES.md`](docs/PATCHES.md) describes each. |
-| `browser/additions/camouwolfcfg/` | The C++ config layer the patches read. |
+| `browser/additions/dcodebrowsercfg/` | The C++ config layer the patches read. |
 | `browser/settings/properties.json` | Every config key and its type. The launcher reads this file. |
 | `browser/scripts/` | `build.sh`, `fetch-sources.sh` (a mirror of only the files the series touches), `mkpatch.py`, `apply-patches.sh`, `generate-branding.py`. |
-| `launcher/` | The TypeScript launcher and MCP server: `camouwolf/` draws an identity with fpgen, checks it for coherence and launches the binary through Playwright; `core/` is the shared code. |
-| `scripts/` | Patch checkers (`check-*.py`), generators (`gen-*.py`), `build-camouwolf-incremental.sh`, `package-camouwolf.sh`. |
+| `launcher/` | The TypeScript launcher and MCP server: `dcodebrowser/` draws an identity with fpgen, checks it for coherence and launches the binary through Playwright; `core/` is the shared code. |
+| `scripts/` | Patch checkers (`check-*.py`), generators (`gen-*.py`), `build-dcodebrowser-incremental.sh`, `package-dcodebrowser.sh`. |
 | `tests/` | The Node browser suites and the settled-decision rules; [`tests/README.md`](tests/README.md). |
 | `ci/` | The static checks; [`ci/README.md`](ci/README.md). |
 | `docs/` | Patch notes and measurement records. |
@@ -100,12 +100,12 @@ Built on the Apple Silicon Mac it runs on, with Xcode. A cold build needs about
 120 GB of disk and several hours.
 
 ```bash
-bash browser/scripts/build.sh               # sync, patch, compile (CAMOUWOLF_STAGES picks stages)
-bash scripts/build-camouwolf-incremental.sh # warm tree: re-apply the series, rebuild what changed
-bash scripts/package-camouwolf.sh           # the app the launcher runs, smoke-tested
+bash browser/scripts/build.sh               # sync, patch, compile (DCODEBROWSER_STAGES picks stages)
+bash scripts/build-dcodebrowser-incremental.sh # warm tree: re-apply the series, rebuild what changed
+bash scripts/package-dcodebrowser.sh           # the app the launcher runs, smoke-tested
 ```
 
-`CAMOUWOLF_BUILD_DIR` is where the Chromium checkout lives. The header of
+`DCODEBROWSER_BUILD_DIR` is where the Chromium checkout lives. The header of
 `browser/scripts/build.sh` lists the resource and network caps; use them on a
 shared machine.
 
@@ -125,17 +125,17 @@ python3 -m ci.run_patch_guards                      # the series still applies, 
 
 | You changed | Run |
 |---|---|
-| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `CAMOUWOLF_EXECUTABLE_PATH=<app> pnpm test:browser` |
-| The launcher | `pnpm typecheck` and `pnpm --filter camouwolf test`, then `pnpm test:browser` against a build |
+| A patch, `browser/additions/`, `properties.json` | `python3 -m ci.run_patch_guards`, then against a build: `DCODEBROWSER_EXECUTABLE_PATH=<app> pnpm test:browser` |
+| The launcher | `pnpm typecheck` and `pnpm --filter dcodebrowser test`, then `pnpm test:browser` against a build |
 | `ci/` itself, a workflow | `python3 -m pytest ci/tests -q` and `python3 -m ci.run_native --subset rules` |
 
 ---
 
-# Using Camouwolf
+# Using DCodeBrowser
 
-The launch options are `LaunchOptions` in `launcher/camouwolf/src/utils.ts`,
+The launch options are `LaunchOptions` in `launcher/dcodebrowser/src/utils.ts`,
 each with its documentation. The browser is the local build: pass
-`executable_path` or set `CAMOUWOLF_EXECUTABLE_PATH`.
+`executable_path` or set `DCODEBROWSER_EXECUTABLE_PATH`.
 
 - **Do not set identity values by hand.** The identity is drawn as a whole; a
   Playwright `userAgent`, or a `navigator.*` key in `config`, leaves the rest

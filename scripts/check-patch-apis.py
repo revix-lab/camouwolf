@@ -94,7 +94,7 @@ BANNED: list[tuple[str, str]] = [
         "camel case.",
     ),
     (
-        r"DEFINE_THREAD_SAFE_STATIC_LOCAL\([^)]*String[^)]*CamouwolfConfig",
+        r"DEFINE_THREAD_SAFE_STATIC_LOCAL\([^)]*String[^)]*DCodeBrowserConfig",
         "assignment in the constructor — caching a spoofed value in a function "
         "local static pins the FIRST object's value for the process lifetime.",
     ),
@@ -373,7 +373,7 @@ def check_includes(
     checked = skipped = 0
     deps_roots = deps_managed_roots(version, cache, offline)
 
-    # Files an additions tree installs. camouwolf<lib> mirrors third_party/<lib>,
+    # Files an additions tree installs. dcodebrowser<lib> mirrors third_party/<lib>,
     # whose sources include through their own include dirs, so any trailing part
     # of the path names the file.
     provided = set()
@@ -381,8 +381,8 @@ def check_includes(
         for f in d.rglob("*") if d.is_dir() else ():
             parts = f.relative_to(d).parts
             provided.update("/".join(parts[i:]) for i in range(len(parts)))
-            if d.name.startswith("camouwolf"):
-                provided.add(f"third_party/{d.name.removeprefix('camouwolf')}/" + "/".join(parts))
+            if d.name.startswith("dcodebrowser"):
+                provided.add(f"third_party/{d.name.removeprefix('dcodebrowser')}/" + "/".join(parts))
 
     for patch in sorted(PATCHES.glob("*.patch")):
         target = ""
@@ -398,7 +398,7 @@ def check_includes(
             path = match.group(1)
 
             # Ours, by definition not upstream yet.
-            if "camouwolf" in path or path in provided:
+            if "dcodebrowser" in path or path in provided:
                 continue
             # Skia includes from its own root.
             if target.startswith("third_party/skia/") and not path.startswith("third_party/"):

@@ -1,4 +1,4 @@
-# Contributing to Camouwolf
+# Contributing to DCodeBrowser
 
 This is a hard fork for local use on an Apple Silicon Mac. Branch off `main`.
 

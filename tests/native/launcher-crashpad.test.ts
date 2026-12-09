@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { Camouwolf, launchServer } from "camouwolf";
+import { DCodeBrowser, launchServer } from "dcodebrowser";
 import { expect } from "vitest";
 import { type BrowserRun, test } from "../browser.js";
 
@@ -14,7 +14,7 @@ function defaultCrashpadOptions(run: BrowserRun) {
 
 function crashpadRoot(run: BrowserRun) {
 	const databases = readdirSync(run.directory).filter((name) =>
-		name.startsWith("camouwolf-crashpad-"),
+		name.startsWith("dcodebrowser-crashpad-"),
 	);
 	expect(databases).toHaveLength(1);
 	return join(run.directory, databases[0]);
@@ -23,7 +23,7 @@ function crashpadRoot(run: BrowserRun) {
 test("the launcher keeps a real renderer dump in its temporary crash database", async ({
 	run,
 }) => {
-	const browser = await Camouwolf(defaultCrashpadOptions(run));
+	const browser = await DCodeBrowser(defaultCrashpadOptions(run));
 	let root: string;
 	try {
 		root = crashpadRoot(run);

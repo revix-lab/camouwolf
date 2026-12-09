@@ -6,12 +6,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Camouwolf } from "camouwolf";
-import { browserPidOf } from "camouwolf/camouwolf/browser-process.js";
-import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
-import { EnvironmentStore } from "camouwolf/camouwolf/environment-store.js";
-import { utilsDeps } from "camouwolf/camouwolf/utils.js";
-import { Geolocation, Locale } from "camouwolf/locales.js";
+import { DCodeBrowser } from "dcodebrowser";
+import { browserPidOf } from "dcodebrowser/dcodebrowser/browser-process.js";
+import { EnvironmentManager } from "dcodebrowser/dcodebrowser/environment-manager.js";
+import { EnvironmentStore } from "dcodebrowser/dcodebrowser/environment-store.js";
+import { utilsDeps } from "dcodebrowser/dcodebrowser/utils.js";
+import { Geolocation, Locale } from "dcodebrowser/locales.js";
 import type { BrowserContext } from "playwright-core";
 import { afterEach, expect, vi } from "vitest";
 import { type BrowserRun, test, withIdentitySeed } from "../browser.js";
@@ -34,7 +34,7 @@ async function environmentFixture(run: BrowserRun, closeTimeoutMs?: number) {
 		executable_path: executable,
 		closeTimeoutMs,
 		launch: async (launch) => {
-			context = await Camouwolf({ ...options, ...launch, env });
+			context = await DCodeBrowser({ ...options, ...launch, env });
 			return context;
 		},
 	});
@@ -178,7 +178,7 @@ test("ends the environment browser within five seconds if its manager is killed"
 		{
 			env: {
 				...fixture.env,
-				CAMOUWOLF_TEST_LAUNCH_OPTIONS: JSON.stringify(fixture.options),
+				DCODEBROWSER_TEST_LAUNCH_OPTIONS: JSON.stringify(fixture.options),
 			},
 			execArgv: [],
 			stdio: ["ignore", "inherit", "inherit", "ipc"],

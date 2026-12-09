@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the exact upstream Chromium files Camouwolf patches, at the pinned tag, into
+# Fetch the exact upstream Chromium files DCodeBrowser patches, at the pinned tag, into
 # a scratch mirror tree. This is the patch-AUTHORING rig, not the build: a real
 # build syncs the whole tree with depot_tools (see browser/scripts/build.sh).
 #
@@ -10,8 +10,8 @@
 #
 # Usage:  bash browser/scripts/fetch-sources.sh [dest]
 #           dest defaults to browser/.pristine/<version>
-#         CAMOUWOLF_FILELIST overrides the file list (default: browser/scripts/patched-files.txt)
-#         CAMOUWOLF_SOURCE_BASE overrides the googlesource URL (the self-tests serve one)
+#         DCODEBROWSER_FILELIST overrides the file list (default: browser/scripts/patched-files.txt)
+#         DCODEBROWSER_SOURCE_BASE overrides the googlesource URL (the self-tests serve one)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -19,8 +19,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO/browser/upstream.sh"
 
 DEST="${1:-$REPO/browser/.pristine/$version}"
-FILELIST="${CAMOUWOLF_FILELIST:-$REPO/browser/scripts/patched-files.txt}"
-BASE="${CAMOUWOLF_SOURCE_BASE:-https://chromium.googlesource.com/chromium/src/+/refs/tags/$version}"
+FILELIST="${DCODEBROWSER_FILELIST:-$REPO/browser/scripts/patched-files.txt}"
+BASE="${DCODEBROWSER_SOURCE_BASE:-https://chromium.googlesource.com/chromium/src/+/refs/tags/$version}"
 
 mkdir -p "$DEST"
 echo "==> mirroring Chromium $version -> $DEST"
@@ -32,12 +32,12 @@ deps_revision() {
   curl -sS --retry 6 --retry-max-time 300 "$BASE/DEPS?format=TEXT" | base64 -d \
     | sed -nE "s/.*'$1': '([0-9a-f]{40})'.*/\1/p" | grep . || { echo "!! DEPS pins no $1" >&2; exit 1; }
 }
-grep -q '^v8/' "$FILELIST" && : "${CAMOUWOLF_V8_BASE:=https://chromium.googlesource.com/v8/v8/+/$(deps_revision v8_revision)}"
-grep -q '^third_party/skia/' "$FILELIST" && : "${CAMOUWOLF_SKIA_BASE:=https://skia.googlesource.com/skia/+/$(deps_revision skia_revision)}"
+grep -q '^v8/' "$FILELIST" && : "${DCODEBROWSER_V8_BASE:=https://chromium.googlesource.com/v8/v8/+/$(deps_revision v8_revision)}"
+grep -q '^third_party/skia/' "$FILELIST" && : "${DCODEBROWSER_SKIA_BASE:=https://skia.googlesource.com/skia/+/$(deps_revision skia_revision)}"
 source_url() {
   case "$1" in
-    v8/*) echo "$CAMOUWOLF_V8_BASE/${1#v8/}" ;;
-    third_party/skia/*) echo "$CAMOUWOLF_SKIA_BASE/${1#third_party/skia/}" ;;
+    v8/*) echo "$DCODEBROWSER_V8_BASE/${1#v8/}" ;;
+    third_party/skia/*) echo "$DCODEBROWSER_SKIA_BASE/${1#third_party/skia/}" ;;
     *) echo "$BASE/$1" ;;
   esac
 }

@@ -25,7 +25,7 @@ def render(records: Dict[str, dict], required: List[str], problems: List[str]) -
     lines = [
         "## " + ("❌ Static checks failed" if problems else "✅ Static checks passed"),
         "",
-        f"Camouwolf `{up.get('version')}` (`{up.get('release')}`).",
+        f"DCodeBrowser `{up.get('version')}` (`{up.get('release')}`).",
         "",
         "| Suite | Result | Detail |",
         "| --- | --- | --- |",

@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
-# Full Camouwolf browser build on the Apple Silicon Mac it runs on: depot_tools,
+# Full DCodeBrowser browser build on the Apple Silicon Mac it runs on: depot_tools,
 # sync to the pinned tag, apply the patch series, configure, compile.
 #
 # Usage:  bash browser/scripts/build.sh
-#   then  bash scripts/package-camouwolf.sh   (the app the launcher runs)
+#   then  bash scripts/package-dcodebrowser.sh   (the app the launcher runs)
 #
 # Needs ~120 GB free and, cold, several hours. Warm rebuilds after a patch edit
-# are ~10-20 min (see scripts/build-camouwolf-incremental.sh).
+# are ~10-20 min (see scripts/build-dcodebrowser-incremental.sh).
 #
 # Env:
-#   CAMOUWOLF_BUILD_DIR  where the checkout lives (default ~/camouwolf-build;
+#   DCODEBROWSER_BUILD_DIR  where the checkout lives (default ~/dcodebrowser-build;
 #                        browser/scripts/mac-env.sh)
-#   CAMOUWOLF_OUT        the out/ directory name (default Camouwolf)
+#   DCODEBROWSER_OUT        the out/ directory name (default DCodeBrowser)
 #   CHROMIUM_VERSION     override the pin in browser/upstream.sh
 #   DEVELOPER_DIR        the Xcode to build with (default: the one xcode-select names)
 #
 # Resource caps — for building on a machine that is doing something else:
-#   CAMOUWOLF_NINJA_JOBS  cap ninja parallelism (default: all cores)
-#   CAMOUWOLF_NICE=1      run the compile under `nice -n 19`
-#   CAMOUWOLF_START_FREE_GB refuse to start with less free than this (default 130)
-#   CAMOUWOLF_MIN_FREE_GB abort if free space on the work volume drops below this
+#   DCODEBROWSER_NINJA_JOBS  cap ninja parallelism (default: all cores)
+#   DCODEBROWSER_NICE=1      run the compile under `nice -n 19`
+#   DCODEBROWSER_START_FREE_GB refuse to start with less free than this (default 130)
+#   DCODEBROWSER_MIN_FREE_GB abort if free space on the work volume drops below this
 #                     (default 40). A Chromium link that runs the disk to zero
 #                     takes everything else on the machine down with it, so
 #                     this is checked continuously, not just at startup.
 #
 # Network:
-#   CAMOUWOLF_RATE_LIMIT_MB  cap the whole sync's download speed, in MB/s.
+#   DCODEBROWSER_RATE_LIMIT_MB  cap the whole sync's download speed, in MB/s.
 #                     gclient, git, cipd and gsutil have no limit of their own;
 #                     this routes them through browser/scripts/ratecap-proxy.py.
-#   CAMOUWOLF_SYNC_JOBS  gclient sync parallelism (default 16)
+#   DCODEBROWSER_SYNC_JOBS  gclient sync parallelism (default 16)
 #
 # Stages:
-#   CAMOUWOLF_STAGES  space-separated subset of "sync patch build" (default:
+#   DCODEBROWSER_STAGES  space-separated subset of "sync patch build" (default:
 #                     all three). "sync" alone prepares a checkout while the
 #                     patch series is still being worked on.
 set -euo pipefail
@@ -43,25 +43,25 @@ source "$REPO/browser/upstream.sh"
 source "$REPO/browser/scripts/mac-env.sh"
 
 if [ "$(uname -s)/$(uname -m)" != Darwin/arm64 ]; then
-  echo "!! Camouwolf builds on an Apple Silicon Mac, not $(uname -s)/$(uname -m)." >&2
+  echo "!! DCodeBrowser builds on an Apple Silicon Mac, not $(uname -s)/$(uname -m)." >&2
   exit 2
 fi
 
-WORK="$CAMOUWOLF_BUILD_DIR"
+WORK="$DCODEBROWSER_BUILD_DIR"
 VER="${CHROMIUM_VERSION:-$version}"
-OUT="$CAMOUWOLF_OUT"
+OUT="$DCODEBROWSER_OUT"
 mkdir -p "$WORK"
 
 # ------------------------------------------------------------- resource caps
 NPROC="$(sysctl -n hw.ncpu)"
-JOBS="${CAMOUWOLF_NINJA_JOBS:-$NPROC}"
-MIN_FREE_GB="${CAMOUWOLF_MIN_FREE_GB:-40}"
-START_FREE_GB="${CAMOUWOLF_START_FREE_GB:-130}"
+JOBS="${DCODEBROWSER_NINJA_JOBS:-$NPROC}"
+MIN_FREE_GB="${DCODEBROWSER_MIN_FREE_GB:-40}"
+START_FREE_GB="${DCODEBROWSER_START_FREE_GB:-130}"
 
 # nice is applied to the COMPILE only, not to the sync. `gclient sync` is
 # network-bound; niceing it just makes the slowest phase slower.
 NICE=()
-[ "${CAMOUWOLF_NICE:-0}" = 1 ] && NICE=(nice -n 19)
+[ "${DCODEBROWSER_NICE:-0}" = 1 ] && NICE=(nice -n 19)
 
 free_gb() { df -g "$WORK" | awk 'NR == 2 { print $4 }'; }
 
@@ -71,11 +71,11 @@ AVAIL="$(free_gb)"
 if [ "$AVAIL" -lt "$START_FREE_GB" ]; then
   echo "!! only ${AVAIL}G free on $(df "$WORK" | awk 'NR == 2 { print $NF }')." >&2
   echo "   A cold Chromium checkout + official build needs ~120G." >&2
-  echo "   Point CAMOUWOLF_BUILD_DIR at a bigger volume." >&2
+  echo "   Point DCODEBROWSER_BUILD_DIR at a bigger volume." >&2
   exit 1
 fi
 
-echo "==> Camouwolf $release | Chromium $VER | macOS arm64 | out/$OUT | $WORK"
+echo "==> DCodeBrowser $release | Chromium $VER | macOS arm64 | out/$OUT | $WORK"
 echo "    ${JOBS}/${NPROC} jobs${NICE:+ | niced} | ${AVAIL}G free | abort below ${MIN_FREE_GB}G"
 
 # ----------------------------------------------------------- disk watchdog
@@ -98,15 +98,15 @@ watchdog &
 WATCHDOG_PID=$!
 trap 'kill "$WATCHDOG_PID" 2>/dev/null || true' EXIT
 
-STAGES=" ${CAMOUWOLF_STAGES:-sync patch build} "
+STAGES=" ${DCODEBROWSER_STAGES:-sync patch build} "
 stage() { case "$STAGES" in *" $1 "*) return 0 ;; esac; return 1; }
 
 # ----------------------------------------------------------------- rate limit
-if [ -n "${CAMOUWOLF_RATE_LIMIT_MB:-}" ] && stage sync; then
+if [ -n "${DCODEBROWSER_RATE_LIMIT_MB:-}" ] && stage sync; then
   PORT_FILE="$WORK/ratecap-port.$$"
   rm -f "$PORT_FILE"
   python3 "$REPO/browser/scripts/ratecap-proxy.py" \
-    --mb-per-s "$CAMOUWOLF_RATE_LIMIT_MB" --port-file "$PORT_FILE" &
+    --mb-per-s "$DCODEBROWSER_RATE_LIMIT_MB" --port-file "$PORT_FILE" &
   RATECAP_PID=$!
   trap 'kill "$WATCHDOG_PID" "$RATECAP_PID" 2>/dev/null || true; rm -f "$PORT_FILE"' EXIT
   for _ in $(seq 50); do [ -s "$PORT_FILE" ] && break; sleep 0.1; done
@@ -114,7 +114,7 @@ if [ -n "${CAMOUWOLF_RATE_LIMIT_MB:-}" ] && stage sync; then
   export https_proxy="http://127.0.0.1:$(cat "$PORT_FILE")"
   export http_proxy="$https_proxy" HTTPS_PROXY="$https_proxy" HTTP_PROXY="$https_proxy"
   export no_proxy="localhost,127.0.0.1" NO_PROXY="localhost,127.0.0.1"
-  echo "    downloads capped at ${CAMOUWOLF_RATE_LIMIT_MB} MB/s"
+  echo "    downloads capped at ${DCODEBROWSER_RATE_LIMIT_MB} MB/s"
 fi
 
 # ---------------------------------------------------------------- depot_tools
@@ -155,7 +155,7 @@ if stage sync; then
 # patches, which is what makes a rebuild reproducible rather than cumulative.
 git fetch --depth 1 origin "refs/tags/$VER:refs/tags/$VER"
 git checkout -f "tags/$VER"
-rm -f .camouwolf-patched
+rm -f .dcodebrowser-patched
 
 # `-j` capped deliberately. gclient defaults to one job per core, and Chromium's
 # DEPS has ~350 entries — that means hundreds of concurrent git fetches against
@@ -167,7 +167,7 @@ rm -f .camouwolf-patched
 # throws away the whole run. gclient sync is incremental — already-fetched repos
 # are kept — so each attempt resumes rather than restarting, and the backoff
 # halves parallelism each time to climb back under whatever limit was tripped.
-SYNC_JOBS="${CAMOUWOLF_SYNC_JOBS:-16}"
+SYNC_JOBS="${DCODEBROWSER_SYNC_JOBS:-16}"
 SYNC_OK=0
 for attempt in 1 2 3 4; do
   echo "--> gclient sync (attempt $attempt, -j $SYNC_JOBS)"
@@ -201,8 +201,8 @@ gn gen "out/$OUT" --args="$GN_ARGS"
 
 # `ninja -j`, not `autoninja`. autoninja recomputes its own job count from the
 # machine, which silently overrides the cap — the whole point of
-# CAMOUWOLF_NINJA_JOBS on a machine that is doing something else.
+# DCODEBROWSER_NINJA_JOBS on a machine that is doing something else.
 "${NICE[@]}" ninja -C "out/$OUT" -j "$JOBS" chrome
 
-echo "==> built $PWD/out/$OUT/Camouwolf.app"
-echo "    package and smoke-test it: bash scripts/package-camouwolf.sh"
+echo "==> built $PWD/out/$OUT/DCodeBrowser.app"
+echo "    package and smoke-test it: bash scripts/package-dcodebrowser.sh"

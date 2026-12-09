@@ -1,4 +1,4 @@
-import { NewContext } from "camouwolf";
+import { NewContext } from "dcodebrowser";
 import { expect } from "vitest";
 import { test } from "../browser.js";
 

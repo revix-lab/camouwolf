@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Emit a Camouwolf patch from the pristine/work mirror pair.
+"""Emit a DCodeBrowser patch from the pristine/work mirror pair.
 
 Patch authoring flow (see docs/PATCHES.md):
 
@@ -45,7 +45,7 @@ def unified(rel: str, pristine: pathlib.Path, work: pathlib.Path) -> str:
 
 
 def added(rel: str, work: pathlib.Path) -> str:
-    """Emit a create-file diff for a file Camouwolf adds that upstream has no copy of.
+    """Emit a create-file diff for a file DCodeBrowser adds that upstream has no copy of.
 
     A file we introduce has no pristine counterpart, so the usual pristine/work
     diff cannot describe it. git apply only CREATES a file when the diff carries
@@ -78,9 +78,9 @@ def main(argv: list[str]) -> int:
             print(f"!! not in work tree: {rel}", file=sys.stderr)
             return 1
         if not pristine.exists():
-            # A file Camouwolf adds outright. Upstream has no copy to diff against,
+            # A file DCodeBrowser adds outright. Upstream has no copy to diff against,
             # so this is a creation rather than a modification. Deliberately NOT
-            # an error: the ucrt-math replica and camouwolf_config are new files.
+            # an error: the ucrt-math replica and dcodebrowser_config are new files.
             print(f"   (new file) {rel}", file=sys.stderr)
             chunks.append(added(rel, work))
             continue

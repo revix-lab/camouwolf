@@ -1,11 +1,11 @@
 diff --git a/third_party/blink/renderer/platform/runtime_enabled_features.json5 b/third_party/blink/renderer/platform/runtime_enabled_features.json5
 --- a/third_party/blink/renderer/platform/runtime_enabled_features.json5
 +++ b/third_party/blink/renderer/platform/runtime_enabled_features.json5
-@@ -803,10 +803,37 @@
+@@ -854,10 +854,37 @@
        status: "stable",
      },
      {
-+      // CAMOUWOLF: never let the automation bit reach a web-visible surface.
++      // DCODEBROWSER: never let the automation bit reach a web-visible surface.
 +      //
 +      // Upstream, --enable-automation (which Playwright, Puppeteer and
 +      // chromedriver all pass) turns this on, and its ONLY web-visible consumer

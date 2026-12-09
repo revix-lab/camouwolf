@@ -9,11 +9,11 @@ import {
 	SERVICE_FILE,
 	type ServiceState,
 	TOKEN_HEADER,
-} from "camouwolf/camouwolf/service.js";
+} from "dcodebrowser/dcodebrowser/service.js";
 import {
 	serviceRequest,
 	serviceStatus,
-} from "camouwolf/camouwolf/service-cli.js";
+} from "dcodebrowser/dcodebrowser/service-cli.js";
 import { expect } from "vitest";
 import { test } from "../browser.js";
 import { startDaemon } from "./service-daemon.js";

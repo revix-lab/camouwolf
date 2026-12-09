@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import type { LaunchOptions } from "camouwolf";
+import type { LaunchOptions } from "dcodebrowser";
 import { expect } from "vitest";
 import { type BrowserRun, test } from "../browser.js";
 import {

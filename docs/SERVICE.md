@@ -3,28 +3,28 @@
 The service holds one `EnvironmentManager` ([ENVIRONMENTS.md](ENVIRONMENTS.md))
 and serves it over HTTP on 127.0.0.1, for the management page. It has no logic
 of its own: each endpoint calls one manager operation.
-`launcher/camouwolf/src/service.ts` is the service, and `service-cli.ts` is its
+`launcher/dcodebrowser/src/service.ts` is the service, and `service-cli.ts` is its
 process and its clients.
 
 ## Commands
 
 | Command | |
 |---|---|
-| `camouwolf ui` | Uses the running service, or starts one in the background and waits for it. Then it opens `http://127.0.0.1:<port>/#code=<code>` in the default browser, with a one-time code. The page exchanges the code for the token; the token is in no URL and no command line. |
-| `camouwolf service start` | The same, without opening the page. |
-| `camouwolf service stop` | Asks the service to stop through its API and prints the outcome, non-zero when an environment did not stop. It waits until that service is gone and never signals a pid. |
-| `camouwolf service status` | One of three states, as below; when running, its port and pid and how many environments run. Never the token. |
-| `camouwolf mcp` | An agent's MCP server on stdio: a bridge to the service's `/mcp`, starting the service as `start` does. See [Agent access](#agent-access). |
-| `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` or `NODE_DEBUG` is set. |
+| `dcodebrowser ui` | Uses the running service, or starts one in the background and waits for it. Then it opens `http://127.0.0.1:<port>/#code=<code>` in the default browser, with a one-time code. The page exchanges the code for the token; the token is in no URL and no command line. |
+| `dcodebrowser service start` | The same, without opening the page. |
+| `dcodebrowser service stop` | Asks the service to stop through its API and prints the outcome, non-zero when an environment did not stop. It waits until that service is gone and never signals a pid. |
+| `dcodebrowser service status` | One of three states, as below; when running, its port and pid and how many environments run. Never the token. |
+| `dcodebrowser mcp` | An agent's MCP server on stdio: a bridge to the service's `/mcp`, starting the service as `start` does. See [Agent access](#agent-access). |
+| `dcodebrowser service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` or `NODE_DEBUG` is set. |
 
 Each takes `--root <dir>`, for a store other than the default, and `--log
-<file>`. The browser is `CAMOUWOLF_EXECUTABLE_PATH`, resolved once when the
+<file>`. The browser is `DCODEBROWSER_EXECUTABLE_PATH`, resolved once when the
 service starts: a service with no browser does not start.
 
 ## Lifecycle
 
 ```
-store root (~/Library/Application Support/camouwolf/)
+store root (~/Library/Application Support/dcodebrowser/)
   service.lock    0600, locked by the running service
   service.json    0600, {pid, port, token, startedAt}
 ```
@@ -105,7 +105,7 @@ store root (~/Library/Application Support/camouwolf/)
   next service takes the lock and rewrites `service.json`.
 - **Windows.** Environments the service launches open a window. The tests
   launch them headless.
-- **Log.** `~/Library/Logs/camouwolf/service.log`. It gets:
+- **Log.** `~/Library/Logs/dcodebrowser/service.log`. It gets:
   - the manager's state lines;
   - the service's start and stop;
   - a failure to start, with its reason, which has no proxy data;
@@ -128,14 +128,14 @@ store root (~/Library/Application Support/camouwolf/)
 
 ## Agent access
 
-`camouwolf mcp` is a bridge, not a server. It takes the arguments it always
+`dcodebrowser mcp` is a bridge, not a server. It takes the arguments it always
 took (`--secrets`, `--allowed-domains`, `--profile`, `--uploads`), plus `--root`
 and `--log` as the other commands do. It ensures the service runs, as `start`
 does, then carries MCP between its stdin and stdout and the service's `/mcp`.
 The service runs the MCP server, the same `createServer` from
 `launcher/core/src/mcp/server.ts`, one instance per bridge connection, so the
 tools are the browser tools plus the environment tools below.
-`launcher/camouwolf/src/service-mcp.ts` is that side, and `mcp-bridge.ts` the
+`launcher/dcodebrowser/src/service-mcp.ts` is that side, and `mcp-bridge.ts` the
 bridge.
 
 **Transport.** One bridge is one HTTP/1.1 exchange, `POST /mcp`, held open
@@ -169,13 +169,13 @@ the token, the service's state and the bridge's arguments have been checked. Eve
 `Connection: close`, so a body still arriving cannot hold the socket after
 it. A stop closes every connection whatever it is doing.
 The bridge reads the token from `service.json` (0600) and sends it in
-`X-Camouwolf-Token`, as every client does; it is in no argument list, no
+`X-DCodeBrowser-Token`, as every client does; it is in no argument list, no
 child's environment and no log. The bridge follows the client rules above:
 `node:http` to 127.0.0.1 through no proxy, no redirect, and a deadline on
 the service's answer to the request, after which the exchange is the stream.
 
 **Arguments.** The bridge sends its arguments, with each path made absolute,
-as base64url JSON in `X-Camouwolf-Mcp`, which is required: a missing, empty
+as base64url JSON in `X-DCodeBrowser-Mcp`, which is required: a missing, empty
 or undecodable header is refused, never read as no arguments. It is at most
 `MCP_HEADER_LIMIT` (8 KB) encoded; the bridge measures it first and refuses
 a larger one itself, naming its size. The service checks them before it
@@ -411,10 +411,10 @@ matter, the follow-up is to pass the code through a 0600 file.
 | Threat | Answer |
 |---|---|
 | Another machine on the network | Listens on 127.0.0.1 only, on a random port. |
-| A web page calling the API | Every `/api/` request needs `X-Camouwolf-Token`. No response has an `Access-Control-*` header, preflights included, so a browser never sends that header from another origin ([`the-service-sends-no-cors-headers`](../ci/tribal-rules.yml)). |
+| A web page calling the API | Every `/api/` request needs `X-DCodeBrowser-Token`. No response has an `Access-Control-*` header, preflights included, so a browser never sends that header from another origin ([`the-service-sends-no-cors-headers`](../ci/tribal-rules.yml)). |
 | DNS rebinding | `Host` must be `127.0.0.1:<port>`, for static files too. A request with two `Host` or two `Origin` headers is refused (400), not read as its first. |
 | A cross-origin form or fetch | An `Origin`, when present, must be `http://127.0.0.1:<port>`. |
-| A site in an environment finding the service | A request whose `Sec-Fetch-Site` is `cross-site` or `same-site` is refused (403). Every response has `Cross-Origin-Resource-Policy: same-origin`, so another site cannot load the page's files to learn Camouwolf runs here. |
+| A site in an environment finding the service | A request whose `Sec-Fetch-Site` is `cross-site` or `same-site` is refused (403). Every response has `Cross-Origin-Resource-Policy: same-origin`, so another site cannot load the page's files to learn DCodeBrowser runs here. |
 | Guessing the token by timing | The token and the codes are compared only in `tokenMatches`: the lengths, then `timingSafeEqual` ([`the-service-token-is-compared-in-constant-time`](../ci/tribal-rules.yml)). |
 | The token leaking | `ui` opens a one-time code: 32 random bytes, good once and for 60 s, at most 16 waiting. `POST /api/session` is the one route without the token, because it is how the page gets it. The page exchanges the code there for the token, keeps the token in `sessionStorage` and drops the fragment from the address bar and the history. An unknown, used or expired code gets the same 401. A failed opener reports a fixed message, not its command line. The token is never in a URL, an argument list or the log. |
 | A client's token going elsewhere | Clients use `node:http` to 127.0.0.1 through no proxy and follow no redirect. |
@@ -460,9 +460,9 @@ An error is `{error: {code, message}}`:
 
 ## The page
 
-`camouwolf ui` opens the management page, in Chinese: the environment list,
+`dcodebrowser ui` opens the management page, in Chinese: the environment list,
 and one form that creates or edits an environment. It is plain TypeScript with
-no framework. `launcher/camouwolf/src/ui/` is compiled by `tsconfig.ui.json`
+no framework. `launcher/dcodebrowser/src/ui/` is compiled by `tsconfig.ui.json`
 into `data/ui/js/` (built, not committed), beside `index.html` and `app.css`.
 `logic.ts` holds what the page sends and reads and has no DOM; `app.ts` draws.
 
@@ -471,7 +471,7 @@ into `data/ui/js/` (built, not committed), beside `index.html` and `app.css`.
 - **States** follow `GET /api/events`; a `warning`, such as two environments
   sharing an exit IP, is shown until dismissed. An event with `change` makes
   the page read the list again. When the stream ends, the page says to run
-  `camouwolf ui` again.
+  `dcodebrowser ui` again.
 - **A hidden tab** closes its stream, which would hold one of the browser's few
   connections to the service, and reopens it and reads the list when shown.
   A warning sent meanwhile is not seen there.

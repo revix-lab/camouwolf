@@ -1,12 +1,12 @@
-import { Camouwolf } from "camouwolf";
-import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
-import { EnvironmentStore } from "camouwolf/camouwolf/environment-store.js";
-import { utilsDeps } from "camouwolf/camouwolf/utils.js";
-import { Geolocation, Locale } from "camouwolf/locales.js";
+import { DCodeBrowser } from "dcodebrowser";
+import { EnvironmentManager } from "dcodebrowser/dcodebrowser/environment-manager.js";
+import { EnvironmentStore } from "dcodebrowser/dcodebrowser/environment-store.js";
+import { utilsDeps } from "dcodebrowser/dcodebrowser/utils.js";
+import { Geolocation, Locale } from "dcodebrowser/locales.js";
 
 const [root, trash, id] = process.argv.slice(2);
 const launchOptions = JSON.parse(
-	process.env.CAMOUWOLF_TEST_LAUNCH_OPTIONS ?? "null",
+	process.env.DCODEBROWSER_TEST_LAUNCH_OPTIONS ?? "null",
 );
 if (!root || !trash || !id || !launchOptions?.executable_path || !process.send)
 	throw new Error(
@@ -33,7 +33,7 @@ const manager = new EnvironmentManager({
 	store,
 	executable_path: launchOptions.executable_path,
 	launch: (options) =>
-		Camouwolf({ ...launchOptions, ...options, env: { ...process.env } }),
+		DCodeBrowser({ ...launchOptions, ...options, env: { ...process.env } }),
 });
 const result = await manager.launch(id);
 process.send(result);

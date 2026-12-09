@@ -3,7 +3,7 @@ import path from "node:path";
 import { UnsupportedOS } from "./exceptions.js";
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
-	throw new UnsupportedOS("Camouwolf requires native arm64 Node.js on macOS");
+	throw new UnsupportedOS("DCodeBrowser requires native arm64 Node.js on macOS");
 }
 
 export const OS_NAME = "mac";

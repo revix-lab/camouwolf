@@ -26,9 +26,9 @@ export default defineConfig({
 			{
 				root: launcher,
 				test: {
-					name: "camouwolf",
-					include: ["camouwolf/tests/*.test.ts"],
-					setupFiles: ["camouwolf/tests/setup.ts"],
+					name: "dcodebrowser",
+					include: ["dcodebrowser/tests/*.test.ts"],
+					setupFiles: ["dcodebrowser/tests/setup.ts"],
 					testTimeout: 30_000,
 					hookTimeout: 30_000,
 				},

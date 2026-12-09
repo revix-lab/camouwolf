@@ -263,7 +263,7 @@ export function unzip(
 /**
  * Move the contents of an archive's single top-level directory up.
  *
- * A release zip can hold one directory (camouwolf-<version>-<release>/); the
+ * A release zip can hold one directory (dcodebrowser-<version>-<release>/); the
  * launcher expects the binary and version.json directly in the install
  * directory.
  */

@@ -3,28 +3,28 @@ import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Camouwolf } from "camouwolf";
-import { addonsDeps } from "camouwolf/camouwolf/addons.js";
-import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
-import { runService } from "camouwolf/camouwolf/service-cli.js";
-import { utilsDeps } from "camouwolf/camouwolf/utils.js";
-import { Geolocation, Locale } from "camouwolf/locales.js";
-import { MACOS_RECORD } from "../../launcher/camouwolf/tests/macOS-record.mjs";
+import { DCodeBrowser } from "dcodebrowser";
+import { addonsDeps } from "dcodebrowser/dcodebrowser/addons.js";
+import { EnvironmentManager } from "dcodebrowser/dcodebrowser/environment-manager.js";
+import { runService } from "dcodebrowser/dcodebrowser/service-cli.js";
+import { utilsDeps } from "dcodebrowser/dcodebrowser/utils.js";
+import { Geolocation, Locale } from "dcodebrowser/locales.js";
+import { MACOS_RECORD } from "../../launcher/dcodebrowser/tests/macOS-record.mjs";
 
 const [root, trash, logFile] = process.argv.slice(2);
 const launchOptions = JSON.parse(
-	process.env.CAMOUWOLF_TEST_LAUNCH_OPTIONS ?? "null",
+	process.env.DCODEBROWSER_TEST_LAUNCH_OPTIONS ?? "null",
 );
 if (!root || !trash || !logFile || !launchOptions?.executable_path)
 	throw new Error(
 		"Expected isolated service files and browser fixture options",
 	);
 
-const control = process.env.CAMOUWOLF_TEST_MCP_CONTROL;
+const control = process.env.DCODEBROWSER_TEST_MCP_CONTROL;
 if (control) {
 	const createServer = http.createServer;
 	http.createServer = (options, listener) => {
-		const timeout = process.env.CAMOUWOLF_TEST_MCP_REQUEST_TIMEOUT;
+		const timeout = process.env.DCODEBROWSER_TEST_MCP_REQUEST_TIMEOUT;
 		const server = createServer(
 			timeout
 				? {
@@ -89,7 +89,7 @@ globalThis.fetch = async () => {
 	);
 };
 
-const deadline = process.env.CAMOUWOLF_TEST_MCP_CLIENT_DEADLINE;
+const deadline = process.env.DCODEBROWSER_TEST_MCP_CLIENT_DEADLINE;
 process.exitCode = await runService({
 	...(deadline ? { clientDeadlineMs: Number(deadline) } : {}),
 	...launchOptions,
@@ -106,7 +106,7 @@ process.exitCode = await runService({
 				await sleep(20);
 			}
 		}
-		const context = await Camouwolf({
+		const context = await DCodeBrowser({
 			...launchOptions,
 			...options,
 			env: { ...process.env },
@@ -114,7 +114,7 @@ process.exitCode = await runService({
 		try {
 			if (control && existsSync(join(control, "gate-launch")))
 				appendFileSync(join(control, "shutdown-order"), "launch\n");
-			const pageUrl = process.env.CAMOUWOLF_TEST_SERVICE_PAGE;
+			const pageUrl = process.env.DCODEBROWSER_TEST_SERVICE_PAGE;
 			if (pageUrl) await (await context.newPage()).goto(pageUrl);
 			return context;
 		} catch (error) {

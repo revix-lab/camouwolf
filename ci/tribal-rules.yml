@@ -17,18 +17,18 @@ rules:
     decision: No stage or test has a default browser path.
     why: >-
       A default path tests whatever build happens to be at it. The browser
-      tests require an explicit binary in CAMOUWOLF_EXECUTABLE_PATH.
+      tests require an explicit binary in DCODEBROWSER_EXECUTABLE_PATH.
     forbidden:
       paths: ["ci/*.py", "tests/**/*.py", "tests/**/*.ts", ".github/workflows/*.yml"]
       except: ["ci/tests/*"]
-      pattern: 'browser-cache/|/(?:home|Users)/[a-zA-Z]|\.camouwolf-build/chromium/src/out|camouwolf-build/dist/|/Applications/Camouwolf\.app|CAMOUWOLF_EXECUTABLE_PATH(?:\.trim\(\))?\s*(?:\|\||\?\?)'
+      pattern: 'browser-cache/|/(?:home|Users)/[a-zA-Z]|\.dcodebrowser-build/chromium/src/out|dcodebrowser-build/dist/|/Applications/DCodeBrowser\.app|DCODEBROWSER_EXECUTABLE_PATH(?:\.trim\(\))?\s*(?:\|\||\?\?)'
 
   - id: no-window-on-a-desktop
     decision: The Node browser test framework runs headless by default.
     why: A test run on a workstation must leave desktop focus with its user unless they opt in.
     required:
       paths: [tests/browser.ts]
-      pattern: 'const headless = process\.env\.CAMOUWOLF_TEST_HEADED !== "1"[\s\S]*^\s*headless,'
+      pattern: 'const headless = process\.env\.DCODEBROWSER_TEST_HEADED !== "1"[\s\S]*^\s*headless,'
 
   - id: no-window-on-a-desktop-node-tests
     decision: Node browser tests use the framework's launch mode.
@@ -39,7 +39,7 @@ rules:
       pattern: '(?i)\bheadless\s*[:=]|\bvisible\s*:\s*true|--(?:headed|headless|no-headless|visible)'
 
   - id: launches-go-through-the-launcher
-    decision: Browser tests launch through Camouwolf’s launcher API.
+    decision: Browser tests launch through DCodeBrowser’s launcher API.
     why: >-
       What is tested must be the pair a user runs: this tree's launcher and the
       binary. A raw launch passes while the launcher's own switches are broken.
@@ -94,7 +94,7 @@ rules:
       breaks.
     required:
       paths: [browser/patches/0035-media-platform-codecs.patch]
-      pattern: '!base::CamouwolfConfig::Get\(\)\.Has\("media:platformDecoders"\)'
+      pattern: '!base::DCodeBrowserConfig::Get\(\)\.Has\("media:platformDecoders"\)'
 
   - id: public-build-claims-chromium
     decision: >-
@@ -194,7 +194,7 @@ rules:
       geoip lookup does not, so the identity's place would describe a different
       exit from the one websites see.
     required:
-      paths: [launcher/camouwolf/src/utils.ts]
+      paths: [launcher/dcodebrowser/src/utils.ts]
       pattern: '^\s*if \(!hasValue\(browserProxy\)\) launchArgs\.push\("--no-proxy-server"\);'
 
   - id: proxy-switches-belong-to-the-launcher
@@ -207,8 +207,8 @@ rules:
     forbidden:
       paths: ["launcher/*/src/**/*.ts", "tests/**/*.ts"]
       except:
-        - launcher/camouwolf/src/switches.ts
-        - launcher/camouwolf/src/utils.ts
+        - launcher/dcodebrowser/src/switches.ts
+        - launcher/dcodebrowser/src/utils.ts
         - tests/native/network-exit.test.ts  # reads the running browser's
       pattern: '--(?:no-proxy-server|proxy-(?:server|pac-url|auto-detect|bypass-list))'
 
@@ -242,7 +242,7 @@ rules:
       (proxy-auth-is-the-browsers). Only raw Playwright objects the launcher
       never sees can still do that.
     required:
-      paths: [launcher/camouwolf/src/utils.ts]
+      paths: [launcher/dcodebrowser/src/utils.ts]
       pattern: 'adjust\(contextProxyOptions\(options, launched\)\)[\s\S]*const browserProxy = parsedProxy && playwrightProxy\(parsedProxy\);\s+const proxyCredentials = parsedProxy && browserProxyCredentials\(parsedProxy\);[\s\S]*config\["proxy:credentials"\] = proxyCredentials;'
 
   - id: proxy-default-ports-match-chromium
@@ -278,7 +278,7 @@ rules:
       it from the new exit would silently rewrite what it saved. A new IP in
       the same country and timezone only warns.
     required:
-      paths: [launcher/camouwolf/src/utils.ts]
+      paths: [launcher/dcodebrowser/src/utils.ts]
       pattern: '^\s*\} else if \(identity\) \{\n(?:\s*//.*\n)*\s*const \{ exit, verdict \} = await identityExit\([^;]*;[\s\S]*?await replay\([\s\S]*^async function identityExit\([\s\S]*?if \(verdict === "moved"\) \{(?:\n.*){0,2}\n\s*throw new ExitMoved\('
 
   - id: environments-are-never-deleted-in-place
@@ -291,7 +291,7 @@ rules:
       cannot be drawn again. A delete that falls back to removing it on a
       failed move loses both for good.
     forbidden:
-      paths: ["launcher/camouwolf/src/environment-*.ts"]
+      paths: ["launcher/dcodebrowser/src/environment-*.ts"]
       pattern: '\b(?:rmSync|rmdir|rmdirSync)\s*\(|(?<![.\w])rm\s*\(|\bfs\.rm\((?!staging, )'
 
   - id: a-browser-is-owned-by-its-launch
@@ -317,7 +317,7 @@ rules:
       token. Written in place, a crash leaves one cut short, and a file made
       wider and then narrowed is readable in between.
     forbidden:
-      paths: ["launcher/camouwolf/src/environment-*.ts", "launcher/camouwolf/src/service.ts"]
+      paths: ["launcher/dcodebrowser/src/environment-*.ts", "launcher/dcodebrowser/src/service.ts"]
       pattern: '(?<!handle\.)\b(?:writeFile|appendFile|createWriteStream|copyFile|truncate|chmod)\w*\s*\(|\bopen\([^)]*,\s*["''](?:w|a|r\+|w\+|a\+)["'']'
 
   - id: the-service-sends-no-cors-headers
@@ -340,13 +340,13 @@ rules:
       A comparison that stops at the first differing byte lets a page that can
       time requests to 127.0.0.1 recover the token byte by byte.
     forbidden:
-      paths: ["launcher/camouwolf/src/service*.ts"]
+      paths: ["launcher/dcodebrowser/src/service*.ts"]
       pattern: '(?i)\btoken\w*\s*[!=]==?|[!=]==?\s*[\w.]*\btoken\b|\bBuffer\.compare\(|\.equals\(|\btimingSafeEqual\([\s\S]*\btimingSafeEqual\('
 
   - id: identity-is-a-launch-entry-option
     decision: >-
       A saved identity is given to an entry that starts the browser at once
-      (Camouwolf, NewBrowser, launchServer). The public launchOptions()
+      (DCodeBrowser, NewBrowser, launchServer). The public launchOptions()
       refuses it, so no prepared launch options carry an identity.
     why: >-
       Launch options are plain data. Reused, copied or serialized, they would
@@ -354,7 +354,7 @@ rules:
       a moved or unreachable exit. A mark on the options was tried and was
       lost in a structured clone or a JSON copy.
     required:
-      paths: [launcher/camouwolf/src/utils.ts]
+      paths: [launcher/dcodebrowser/src/utils.ts]
       pattern: '^export async function launchOptions\(\n\toptions: LaunchOptions = \{\},\n\): Promise<Record<string, any>> \{\n(?:\t//.*\n)*\tif \(options\.identity\) \{\n\t\tthrow new ValueError\('
 
   - id: agent-sessions-deny-only-camera-and-microphone
@@ -400,7 +400,7 @@ rules:
       paths:
         - "launcher/core/src/*.ts"
         - "launcher/core/src/mcp/*.ts"
-        - "launcher/camouwolf/src/service-mcp.ts"
-        - "launcher/camouwolf/src/mcp-bridge.ts"
+        - "launcher/dcodebrowser/src/service-mcp.ts"
+        - "launcher/dcodebrowser/src/mcp-bridge.ts"
       except: ["launcher/core/src/permissions.ts"]
       pattern: '(?i)\.browser\(\)|wsEndpoint|CDPSession|connectOverCDP|remote-debugging|launchServer'

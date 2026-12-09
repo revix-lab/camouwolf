@@ -8,8 +8,8 @@ Two rules govern all of them:
 1. **Single surface per patch.** A patch that touches two unrelated surfaces
    cannot be reverted on its own when a Chromium bump breaks it — and a bump
    will break some.
-2. **Always fall through.** Every accessor reads `CamouwolfConfig` and, when the key
-   is absent, runs upstream's code untouched. An unconfigured Camouwolf binary *is*
+2. **Always fall through.** Every accessor reads `DCodeBrowserConfig` and, when the key
+   is absent, runs upstream's code untouched. An unconfigured DCodeBrowser binary *is*
    Chromium. This is what makes the series safe to carry and a bisect
    meaningful.
 
@@ -66,9 +66,9 @@ fuzzy hunk in the wrong place and report success.
 
 ### 0001 — config plumbing
 
-Adds `base/camouwolf_config.{h,cc}` to `base/BUILD.gn`.
+Adds `base/dcodebrowser_config.{h,cc}` to `base/BUILD.gn`.
 
-`CamouwolfConfig` reads `CAMOU_CONFIG_1..N` from the environment once per process,
+`DCodeBrowserConfig` reads `DCODEBROWSER_CONFIG_1..N` from the environment once per process,
 under a `NoDestructor` + `call_once`, and exposes typed getters. Every Chromium
 process inherits the environment at spawn, so browser, renderer, GPU and utility
 processes reconstruct the same identity with no IPC and no mojo plumbing.
@@ -103,7 +103,7 @@ either blanks the client-hint metadata or leaves it describing the real host. So
 `--user-agent` produces a browser whose UA says Windows and whose
 `Sec-CH-UA-Platform` says Linux — checkable server-side, on the first request,
 before any JS runs. This patch drives the UA **and** the full hint set from one
-config, and `camoucore.camouwolf.switches` (camoucore) refuses `--user-agent` outright.
+config, and `camoucore.dcodebrowser.switches` (camoucore) refuses `--user-agent` outright.
 
 Covers the low-entropy hints (`platform`, `mobile`) before the command-line
 early-return, and the high-entropy ones (`architecture`, `bitness`, `model`,
@@ -112,7 +112,7 @@ early-return, and the high-entropy ones (`architecture`, `bitness`, `model`,
 **The brand lists** are Chromium's own: `Chromium` and one GREASE entry,
 which Chromium permutes for its version. The public build claims Chromium
 (ci/tribal-rules.yml, `public-build-claims-chromium`); the `"Google Chrome"`
-brand is part of Camouwolf Pro.
+brand is part of DCodeBrowser Pro.
 
 ### 0004 — screen
 
@@ -302,7 +302,7 @@ reports the same set — so the unconfigured answer is already the right one and
 a key could only make it wrong. (Hook, if a bump ever changes that:
 `GatherWGSLLanguageFeatures()` in `gpu.cc`, which fills the set in the `GPU`
 constructor.) Camoufox has no
-`webGpu:*` keys to mirror; these names are Camouwolf's own.
+`webGpu:*` keys to mirror; these names are DCodeBrowser's own.
 
 ### Not patched: canvas, text and audio readback
 
@@ -365,7 +365,7 @@ future upstream consumer of the flag landing unnoticed.
 
 **This only covers layer C.** The CDP-side tells (`Runtime.enable`'s
 `executionContextCreated` leak, init-script residue, the isolated-world seam)
-are the driver's responsibility, handled in `camoucore.camouwolf.switches` (camoucore) and verified by
+are the driver's responsibility, handled in `camoucore.dcodebrowser.switches` (camoucore) and verified by
 the [Build Tester](../tests/README.md). No browser patch can fix a driver that announces
 itself.
 
@@ -376,8 +376,8 @@ itself.
 
 Windows resolves the geometry `sin`/`cos`/`atan2` whose results reach content to
 ucrtbase; Linux resolves them to glibc, which disagrees by 1 ULP often enough to
-read as "not really Windows". `base/camouwolf/camouwolf_ucrt_math.h` carries a bit-exact
-replica, gated on the `CAMOUWOLF_UCRT_MATH` environment variable — an environment
+read as "not really Windows". `base/dcodebrowser/dcodebrowser_ucrt_math.h` carries a bit-exact
+replica, gated on the `DCODEBROWSER_UCRT_MATH` environment variable — an environment
 variable rather than a config key because gfx needs the answer in every process
 and before any config plumbing exists.
 
@@ -430,7 +430,7 @@ linux→linux and macos→macos keep the real host palette.
 The installed-font set is the highest-entropy signal a page can read with no
 permission prompt, and the launcher has always drawn a per-identity subset into
 `config.fonts` — but until this patch nothing read it. `FONTCONFIG_FILE` bounds
-what the *build* can render, per OS; it cannot vary per identity. So every Camouwolf
+what the *build* can render, per OS; it cannot vary per identity. So every DCodeBrowser
 browser claiming Windows reported a byte-identical font list, which turns the
 highest-entropy axis there is into a fleet-wide clone marker.
 
@@ -692,8 +692,8 @@ as in `content_shell`; a page cannot see which of the two set the policy.
 
 ### 0031 — WebRTC behind a proxy (`webrtc:ipv4`, `webrtc:ipv6`)
 
-`services/network/p2p/`, plus `camouwolf_proxied_p2p.{h,cc}` from
-`browser/additions/camouwolfp2p/`. Without it a proxied browser sends STUN and
+`services/network/p2p/`, plus `dcodebrowser_proxied_p2p.{h,cc}` from
+`browser/additions/dcodebrowserp2p/`. Without it a proxied browser sends STUN and
 media straight from the host, so the srflx candidate is the host's own public
 address. With it, WebRTC in a proxied context looks like Chrome on a machine at
 the proxy's exit.
@@ -761,8 +761,8 @@ for the context.
   `new_context()` keeps the launch's identity.
 - `Target.setBrowserContextIdentity(browserContextId, identity, languages)`,
   a CDP command in chrome's `TargetHandler`, stores the identity (the same JSON
-  as `CAMOU_CONFIG`) against the browser context with
-  `CamouwolfConfig::SetForContext`. The launcher sends it right after creating
+  as `DCODEBROWSER_CONFIG`) against the browser context with
+  `DCodeBrowserConfig::SetForContext`. The launcher sends it right after creating
   the context, before the context has a renderer. Without `locale:intl` the
   handler writes the UI locale Chrome resolves the first language to, as it
   does the launch's (0026). It calls `l10n_util::CheckAndResolveLocale`
@@ -779,7 +779,7 @@ for the context.
   (`AdoptForProcess`). Every renderer-side patch, workers included, then reads
   the context's values unchanged.
 - In the browser process, code that runs for a context reads
-  `CamouwolfConfig::ForContext(context)`, or runs under a `ScopedIdentity`:
+  `DCodeBrowserConfig::ForContext(context)`, or runs under a `ScopedIdentity`:
   client hints, the user agent of navigations, prefetches, shared and service
   workers, touch points (0024), the WebRTC addresses the socket dispatcher
   hands the network service (0031), and the voices the speech engine lists.
@@ -980,7 +980,7 @@ hover-only position would need a page-visible element. Off by default.
 
 ### 0047 — canvas farbling (`canvas:farblingToken`)
 
-`camouwolf_farbling.{h,cc}` in `core/canvas_interventions/`, called from
+`dcodebrowser_farbling.{h,cc}` in `core/canvas_interventions/`, called from
 `getImageData` (`base_rendering_context_2d.cc`), `toDataURL`
 (`html_canvas_element.cc`) and `toBlob` / `convertToBlob`
 (`canvas_async_blob_creator.cc`). Brave's balanced-mode farbling, ported as
@@ -998,7 +998,7 @@ launches without the key, are not farbled.
 Brave farbles the encoder's buffer in place. For a software canvas that buffer
 can be the canvas's own pixels, which would make later reads drift and the
 noise stack up, so `toDataURL` and `toBlob` farble a copy
-(`CamouwolfPerturbedCopy`, `ImageDataBuffer::ReplacePixels`).
+(`DCodeBrowserPerturbedCopy`, `ImageDataBuffer::ReplacePixels`).
 
 The launcher sets the key only when the identity is on another OS than the
 host (`no-readback-noise` in `ci/tribal-rules.yml`). On the host's OS it claims
@@ -1062,7 +1062,7 @@ on the Mac, or acting only on a value that describes another OS or CPU.
 | --- | --- | --- |
 | 0022 system-ui font | removed | The `system-ui` hunk sits inside `#if !BUILDFLAG(IS_MAC)` in `font_cache.cc`. The CSS2 keyword hunk acts only when `navigator.platform` is `Win32`, which a macOS identity never claims. |
 | 0032 speech engine | removed | It changes only `content/browser/speech/tts_linux.cc`, which a Mac build does not compile. macOS speaks with its own engine. |
-| 0048 CPU arithmetic | removed, with `browser/additions/camouwolfskia/`, `camouwolfopus/`, `tests/cpu-estimates/`, `scripts/gen-cpu-estimate-tables.py` and the `cpu:identity` key | `CamouwolfConfig::EmulatedCpu()` answered `kHost` off x86, so `sk_cpu_estimates()` is null and `sk_cpu_emulates_arm64()` false. Every Skia hook is under `SK_CPU_X86` or `!SK_ARM_HAS_NEON`. The NEON blends moved to `SkBlitRow_D32_neon.inc` were byte-identical to upstream's. Opus on arm64 presumes NEON without run-time detection, so `celt_inner_prod` ignores the `arch` the patch passed. |
+| 0048 CPU arithmetic | removed, with `browser/additions/dcodebrowserskia/`, `dcodebrowseropus/`, `tests/cpu-estimates/`, `scripts/gen-cpu-estimate-tables.py` and the `cpu:identity` key | `DCodeBrowserConfig::EmulatedCpu()` answered `kHost` off x86, so `sk_cpu_estimates()` is null and `sk_cpu_emulates_arm64()` false. Every Skia hook is under `SK_CPU_X86` or `!SK_ARM_HAS_NEON`. The NEON blends moved to `SkBlitRow_D32_neon.inc` were byte-identical to upstream's. Opus on arm64 presumes NEON without run-time detection, so `celt_inner_prod` ignores the `arch` the patch passed. |
 | 0019 web features | kept | Web Bluetooth answers as a machine without an adapter (`web-bluetooth-has-no-adapter`). |
 | 0018, 0020, 0029, 0033 | kept, not audited | Windows-related patches, left as they are by the user's decision. |
 
