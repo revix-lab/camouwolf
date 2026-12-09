@@ -704,7 +704,9 @@ export function createServer(
 		const blocked = state?.blocked ?? (isAllowed(url) ? undefined : url);
 		if (blocked !== undefined) {
 			if (state) delete state.blocked;
-			if (!isAllowed(url)) await page.goto("about:blank");
+			// The tab's watcher may be blanking it already, which interrupts this;
+			// the next call checks the tab again before it acts.
+			if (!isAllowed(url)) await page.goto("about:blank").catch(() => {});
 			throw outside(blocked);
 		}
 		assertAllowedPage(page);
