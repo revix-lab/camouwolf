@@ -77,7 +77,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm --filter camouwolf test
+      - run: pnpm --filter dcodebrowser test
 
   summary:
     name: Summary

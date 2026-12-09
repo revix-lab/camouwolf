@@ -1,4 +1,4 @@
-# Every upstream Chromium file the Camouwolf patch series touches, one per line.
+# Every upstream Chromium file the DCodeBrowser patch series touches, one per line.
 # Consumed by fetch-sources.sh (patch authoring) and check-dead-patches.py
 # (post-bump reconciliation). Keep in sync with browser/patches/series.
 

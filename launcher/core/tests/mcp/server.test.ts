@@ -17,7 +17,7 @@ import type {
 } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deadline } from "../../../camouwolf/tests/service-fixture.js";
+import { deadline } from "../../../dcodebrowser/tests/service-fixture.js";
 import { Secrets, totp } from "../../src/mcp/secrets.js";
 import {
 	AGENT_GRANTS,

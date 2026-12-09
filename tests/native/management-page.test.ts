@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { ServiceState } from "camouwolf/camouwolf/service.js";
-import { serviceRequest } from "camouwolf/camouwolf/service-cli.js";
+import type { ServiceState } from "dcodebrowser/dcodebrowser/service.js";
+import { serviceRequest } from "dcodebrowser/dcodebrowser/service-cli.js";
 import type { Browser, Page } from "playwright-core";
 import { expect } from "vitest";
-import * as uiLogic from "../../launcher/camouwolf/src/ui/logic.js";
+import * as uiLogic from "../../launcher/dcodebrowser/src/ui/logic.js";
 import { test as browserTest } from "../browser.js";
 import { startDaemon } from "./service-daemon.js";
 
@@ -301,7 +301,7 @@ test("clears the sign-in fragment before handling a denied storage read", async 
 	expect.soft(page.url() === url, "sign-in fragment was cleared").toBe(true);
 	const lost = page.locator("#lost");
 	expect.soft(await lost.isVisible()).toBe(true);
-	expect.soft(await lost.innerText()).toContain("camouwolf ui");
+	expect.soft(await lost.innerText()).toContain("dcodebrowser ui");
 	expect(await page.locator("#error").isVisible()).toBe(false);
 });
 

@@ -4,8 +4,8 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { ServiceState } from "camouwolf/camouwolf/service.js";
-import { serviceStatus } from "camouwolf/camouwolf/service-cli.js";
+import type { ServiceState } from "dcodebrowser/dcodebrowser/service.js";
+import { serviceStatus } from "dcodebrowser/dcodebrowser/service-cli.js";
 import type { BrowserRun } from "../browser.js";
 import { browserPids } from "./browser-pids.js";
 
@@ -34,8 +34,8 @@ export async function startDaemon(
 		{
 			env: {
 				...childEnv,
-				CAMOUWOLF_TEST_LAUNCH_OPTIONS: JSON.stringify(launchOptions),
-				CAMOUWOLF_TEST_SERVICE_PAGE: page,
+				DCODEBROWSER_TEST_LAUNCH_OPTIONS: JSON.stringify(launchOptions),
+				DCODEBROWSER_TEST_SERVICE_PAGE: page,
 			},
 			stdio: ["ignore", "inherit", "inherit"],
 		},

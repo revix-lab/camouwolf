@@ -3,11 +3,11 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 const root = dirname(
-	createRequire(import.meta.url).resolve("camouwolf/package.json"),
+	createRequire(import.meta.url).resolve("dcodebrowser/package.json"),
 );
 const known: { lists: Record<string, string[]>; fallback: string } = JSON.parse(
 	readFileSync(
-		join(root, "camouwolf", "data", "data", "chrome-languages.json"),
+		join(root, "dcodebrowser", "data", "data", "chrome-languages.json"),
 		"utf8",
 	),
 );

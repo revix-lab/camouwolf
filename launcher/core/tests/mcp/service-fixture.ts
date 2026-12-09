@@ -9,10 +9,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { startDaemon } from "../../../../tests/native/service-daemon.js";
 
 const cli = fileURLToPath(
-	new URL("../../../dist/camouwolf/src/cli.js", import.meta.url),
+	new URL("../../../dist/dcodebrowser/src/cli.js", import.meta.url),
 );
 const { serviceRequest, serviceStatus } = await import(
-	"camouwolf/camouwolf/service-cli.js"
+	"dcodebrowser/dcodebrowser/service-cli.js"
 );
 
 async function until<T>(
@@ -35,17 +35,17 @@ export async function startMcpService(
 		clientDeadlineMs,
 	}: { requestTimeout?: number; clientDeadlineMs?: number } = {},
 ) {
-	const directory = await mkdtemp(join(tmpdir(), "camouwolf-mcp-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "dcodebrowser-mcp-test-"));
 	const { DEBUG: _debug, NODE_DEBUG: _nodeDebug, ...env } = process.env;
 	const childEnv = {
 		...env,
 		HOME: directory,
 		TMPDIR: directory,
-		CAMOUWOLF_EXECUTABLE_PATH: executable,
-		CAMOUWOLF_DEFAULTS: join(directory, "unused-defaults.json"),
-		CAMOUWOLF_TEST_MCP_CONTROL: directory,
-		CAMOUWOLF_TEST_MCP_REQUEST_TIMEOUT: requestTimeout?.toString() ?? "",
-		CAMOUWOLF_TEST_MCP_CLIENT_DEADLINE: clientDeadlineMs?.toString() ?? "",
+		DCODEBROWSER_EXECUTABLE_PATH: executable,
+		DCODEBROWSER_DEFAULTS: join(directory, "unused-defaults.json"),
+		DCODEBROWSER_TEST_MCP_CONTROL: directory,
+		DCODEBROWSER_TEST_MCP_REQUEST_TIMEOUT: requestTimeout?.toString() ?? "",
+		DCODEBROWSER_TEST_MCP_CLIENT_DEADLINE: clientDeadlineMs?.toString() ?? "",
 	};
 	let daemon: Awaited<ReturnType<typeof startDaemon>>;
 	try {

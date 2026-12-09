@@ -2,17 +2,17 @@
 /dist/
 /node_modules/
 **/node_modules/
-/launcher/camouwolf/data/ui/js/
+/launcher/dcodebrowser/data/ui/js/
 /browser-cache/
 
 # --- Chromium checkout + patch-authoring scratch ---------------------------
 # The checkout is ~100GB and fully regenerable: build.sh fetches a pristine tag
 # and applies browser/patches/. The .pristine mirror and .work tree are
 # likewise regenerable (fetch-sources.sh).
-/.camouwolf-build/
+/.dcodebrowser-build/
 /browser/.pristine/
 /browser/.work/
-/browser/**/.camouwolf-patched
+/browser/**/.dcodebrowser-patched
 
 # --- left over from removed tooling ----------------------------------------
 # Older checkouts hold the downloaded fonts, whose licences forbid redistribution,

@@ -96,7 +96,7 @@ importers:
       '@types/pngjs':
         specifier: 6.0.5
         version: 6.0.5
-      camouwolf:
+      dcodebrowser:
         specifier: workspace:*
         version: link:../launcher
       playwright-core:

@@ -1,6 +1,6 @@
-import { createIdentity } from "camouwolf";
-import { utilsDeps } from "camouwolf/camouwolf/utils.js";
-import { Geolocation, Locale } from "camouwolf/locales.js";
+import { createIdentity } from "dcodebrowser";
+import { utilsDeps } from "dcodebrowser/dcodebrowser/utils.js";
+import { Geolocation, Locale } from "dcodebrowser/locales.js";
 import type { Page } from "playwright-core";
 import { expect, vi } from "vitest";
 import { test, withIdentitySeed } from "../browser.js";

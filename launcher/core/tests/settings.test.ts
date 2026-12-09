@@ -11,7 +11,7 @@ import {
 	writeUserDefaults,
 } from "../src/settings.js";
 
-const WOLF = new Product("camouwolf", "Camouwolf", CHROMIUM);
+const WOLF = new Product("dcodebrowser", "DCodeBrowser", CHROMIUM);
 const PACKAGED = {
 	$schema: "ignored",
 	_readme: "ignored",
@@ -30,13 +30,13 @@ let user: string;
 
 beforeEach(() => {
 	dir = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-settings-"));
-	packaged = path.join(dir, "camouwolf.defaults.json");
+	packaged = path.join(dir, "dcodebrowser.defaults.json");
 	fs.writeFileSync(packaged, JSON.stringify(PACKAGED));
 	user = path.join(dir, "user", "defaults.json");
-	process.env.CAMOUWOLF_DEFAULTS = user;
+	process.env.DCODEBROWSER_DEFAULTS = user;
 });
 afterEach(() => {
-	delete process.env.CAMOUWOLF_DEFAULTS;
+	delete process.env.DCODEBROWSER_DEFAULTS;
 	vi.restoreAllMocks();
 	fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -99,13 +99,13 @@ it("copies the packaged file to the user's path once", () => {
 });
 
 it("leaves the upstream defaults file alone", () => {
-	delete process.env.CAMOUWOLF_DEFAULTS;
+	delete process.env.DCODEBROWSER_DEFAULTS;
 	vi.spyOn(os, "homedir").mockReturnValue(dir);
 	const configDir = path.join(
 		dir,
 		"Library",
 		"Application Support",
-		"camouwolf",
+		"dcodebrowser",
 	);
 	const upstream = path.join(configDir, "defaults.json");
 	const retired = '{"pin_cpu_cores": true}';

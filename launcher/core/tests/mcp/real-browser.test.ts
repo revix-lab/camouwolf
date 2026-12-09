@@ -13,9 +13,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startMcpService } from "./service-fixture.js";
 
-const executable = process.env.CAMOUWOLF_EXECUTABLE_PATH;
+const executable = process.env.DCODEBROWSER_EXECUTABLE_PATH;
 if (!executable)
-	throw new Error("Set CAMOUWOLF_EXECUTABLE_PATH for the browser smoke test");
+	throw new Error(
+		"Set DCODEBROWSER_EXECUTABLE_PATH for the browser smoke test",
+	);
 
 const GRANTED = [
 	"geolocation",
@@ -90,7 +92,7 @@ document.body.append(f);
 </form>`,
 };
 
-describe("camouwolf mcp against the local browser", () => {
+describe("dcodebrowser mcp against the local browser", () => {
 	let site: http.Server;
 	let url: string;
 	let client: Client;

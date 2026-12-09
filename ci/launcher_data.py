@@ -3,5 +3,5 @@
 from pathlib import Path
 
 LAUNCHER_ROOT = Path(__file__).resolve().parent.parent / "launcher"
-LAUNCHER = LAUNCHER_ROOT / "camouwolf"
+LAUNCHER = LAUNCHER_ROOT / "dcodebrowser"
 CORE = LAUNCHER_ROOT / "core"

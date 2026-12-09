@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { NewContext } from "camouwolf";
+import { NewContext } from "dcodebrowser";
 import type { Browser, Page } from "playwright-core";
 import { expect, vi } from "vitest";
 import { test, withIdentitySeed } from "../browser.js";

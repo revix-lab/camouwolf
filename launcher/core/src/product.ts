@@ -5,9 +5,9 @@ export type Engine = typeof CHROMIUM;
 
 export class Product {
 	constructor(
-		/** The package and cache name: "camoufox", "camouwolf". */
+		/** The package and cache name: "camoufox", "dcodebrowser". */
 		readonly name: string,
-		/** The name in messages: "Camoufox", "Camouwolf". */
+		/** The name in messages: "Camoufox", "DCodeBrowser". */
 		readonly title: string,
 		readonly engine: Engine,
 	) {}
@@ -16,7 +16,7 @@ export class Product {
 		return userCacheDir(this.name);
 	}
 
-	/** This launcher's name for an environment variable: CAMOUWOLF_<key>. */
+	/** This launcher's name for an environment variable: DCODEBROWSER_<key>. */
 	envVar(key: string): string {
 		return `${this.name.toUpperCase()}_${key}`;
 	}

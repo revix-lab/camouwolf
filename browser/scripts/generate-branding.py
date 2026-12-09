@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Render every Camouwolf icon in the tree from the one canonical vector.
+"""Render every DCodeBrowser icon in the tree from the one canonical vector.
 
 Single source of truth:
 
-    browser/assets/CamouwolfLogo.svg     (traced from the chosen artwork; cropped to it)
+    browser/assets/DCodeBrowserLogo.svg     (traced from the chosen artwork; cropped to it)
 
 Destination, committed:
 
@@ -11,7 +11,7 @@ Destination, committed:
                                      apply-patches.sh copies this over the
                                      upstream art before the build, so the
                                      window icon, the task-switcher icon and
-                                     chrome://-page logos are Camouwolf's.
+                                     chrome://-page logos are DCodeBrowser's.
 
 Which of these files actually reach a Linux `is_chrome_branded=false` build --
 verified against the pinned tag's theme_resources.grd, chrome_unscaled_resources
@@ -46,7 +46,7 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BROWSER_DIR = SCRIPT_DIR.parent
-SOURCE_SVG = BROWSER_DIR / "assets" / "CamouwolfLogo.svg"
+SOURCE_SVG = BROWSER_DIR / "assets" / "DCodeBrowserLogo.svg"
 BRANDING_DIR = BROWSER_DIR / "branding"
 
 # Fraction of each edge left empty. None: the mark's viewBox is cropped to the
@@ -232,7 +232,7 @@ def build() -> dict:
 
     # Raw-SVG resources: IDR_PRODUCT_LOGO_SVG and IDR_PRODUCT_LOGO_ANIMATION_SVG.
     # The animation one is replaced by a static mark on purpose -- it is the
-    # Chromium ball's spin, it has no Camouwolf equivalent, and a still frame is a
+    # Chromium ball's spin, it has no DCodeBrowser equivalent, and a still frame is a
     # correct SVG where a leftover ball would be a stray Chromium tell.
     # Extents match the upstream files they stand in for.
     desired[BRANDING_DIR / "chromium/product_logo.svg"] = _square_svg(256)

@@ -5,18 +5,18 @@ for browser tests.
 
 ```sh
 pnpm install --frozen-lockfile
-export CAMOUWOLF_EXECUTABLE_PATH=/path/to/Camouwolf.app/Contents/MacOS/Camouwolf
+export DCODEBROWSER_EXECUTABLE_PATH=/path/to/DCodeBrowser.app/Contents/MacOS/DCodeBrowser
 pnpm test:browser
 ```
 
-The browser projects use Vitest and the public Camouwolf launcher. The
+The browser projects use Vitest and the public DCodeBrowser launcher. The
 executable path is required. Browsers launch headless by default. Set
-`CAMOUWOLF_TEST_HEADED=1` to open real windows during an interactive run.
+`DCODEBROWSER_TEST_HEADED=1` to open real windows during an interactive run.
 
 Each test sets Chromium’s supported `BREAKPAD_DUMP_LOCATION` to its temporary
 directory. This keeps Crashpad active for the renderer crash test and keeps its
 minidump out of the user's Chromium profile. The suite checks for leftover
-Camouwolf processes after Vitest exits.
+DCodeBrowser processes after Vitest exits.
 
 | Project | Coverage |
 | --- | --- |

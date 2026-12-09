@@ -1,22 +1,22 @@
 {
-  "name": "camouwolf",
+  "name": "dcodebrowser",
   "version": "0.6.4",
-  "description": "Local TypeScript launcher and MCP server for Camouwolf on Apple Silicon",
+  "description": "Local TypeScript launcher and MCP server for DCodeBrowser on Apple Silicon",
   "type": "module",
-  "main": "dist/camouwolf/src/index.js",
-  "types": "dist/camouwolf/src/index.d.ts",
+  "main": "dist/dcodebrowser/src/index.js",
+  "types": "dist/dcodebrowser/src/index.d.ts",
   "exports": {
-    ".": "./dist/camouwolf/src/index.js",
-    "./camouwolf": "./dist/camouwolf/src/index.js",
+    ".": "./dist/dcodebrowser/src/index.js",
+    "./dcodebrowser": "./dist/dcodebrowser/src/index.js",
     "./mcp": "./dist/core/src/mcp/index.js",
     "./package.json": "./package.json",
-    "./camouwolf/*.js": "./dist/camouwolf/src/*.js",
+    "./dcodebrowser/*.js": "./dist/dcodebrowser/src/*.js",
     "./mcp/*.js": "./dist/core/src/mcp/*.js",
     "./*.js": "./dist/core/src/*.js"
   },
   "scripts": {
-    "build": "rimraf dist camouwolf/data/ui/js && tsc && tsc -p tsconfig.ui.json",
-    "test": "pnpm build && vitest run --config ../vitest.config.ts --project core --project camouwolf --project mcp",
+    "build": "rimraf dist dcodebrowser/data/ui/js && tsc && tsc -p tsconfig.ui.json",
+    "test": "pnpm build && vitest run --config ../vitest.config.ts --project core --project dcodebrowser --project mcp",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json --noEmit",
     "test:browser": "pnpm build && vitest run --config ../vitest.config.ts --project mcp-browser"
   },
@@ -58,7 +58,7 @@
   },
   "private": true,
   "bin": {
-    "camouwolf": "dist/camouwolf/src/cli.js"
+    "dcodebrowser": "dist/dcodebrowser/src/cli.js"
   },
   "os": [
     "darwin"

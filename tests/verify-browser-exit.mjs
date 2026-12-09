@@ -8,7 +8,7 @@ const alive = rows.flatMap((row) => {
 	const match = /^\s*(\d+)\s+(.*)$/.exec(row);
 	if (!match) return [];
 	const [, pid, command] = match;
-	return /(?:^|\/)Camouwolf\.app\/|(?:^|[/(])Camouwolf(?: Helper[^/()]*(?:\([^/()]*\))?)?\)?$/i.test(
+	return /(?:^|\/)DCodeBrowser\.app\/|(?:^|[/(])DCodeBrowser(?: Helper[^/()]*(?:\([^/()]*\))?)?\)?$/i.test(
 		command,
 	)
 		? [pid]
@@ -17,9 +17,9 @@ const alive = rows.flatMap((row) => {
 
 if (alive.length) {
 	console.error(
-		`Camouwolf processes remain after the browser suite: ${alive.join(", ")}`,
+		`DCodeBrowser processes remain after the browser suite: ${alive.join(", ")}`,
 	);
 	process.exitCode = 1;
 } else {
-	console.log("No Camouwolf processes remain after the browser suite.");
+	console.log("No DCodeBrowser processes remain after the browser suite.");
 }

@@ -1,4 +1,4 @@
-# Camouwolf — GN build args shared by every target. browser/scripts/gn-args.sh
+# DCodeBrowser — GN build args shared by every target. browser/scripts/gn-args.sh
 # appends the target's OS and CPU fragments from browser/args/.
 #
 # Every flag here is either "make this an official Chrome-shaped binary" or

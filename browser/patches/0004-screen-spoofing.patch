@@ -5,7 +5,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  
  #include "third_party/blink/renderer/core/frame/screen.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/dcodebrowser_config.h"  // DCODEBROWSER
  #include "base/numerics/safe_conversions.h"
  #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
  #include "third_party/blink/renderer/core/dom/document.h"
@@ -13,7 +13,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
    return true;
  }
  
-+// CAMOUWOLF: read one screen.* key, falling back to the real value. Stock's
++// DCODEBROWSER: read one screen.* key, falling back to the real value. Stock's
 +// detached-frame answer comes first: a frame whose window is gone reads 0.
 +//
 +// These are separate keys rather than a rect because the launcher fixes the
@@ -25,7 +25,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::height() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.height")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.height")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/false).height();
@@ -34,7 +34,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::width() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.width")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.width")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/false).width();
@@ -44,7 +44,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::availLeft() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availLeft")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.availLeft")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/true).x();
@@ -53,7 +53,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::availTop() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availTop")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.availTop")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/true).y();
@@ -62,7 +62,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::availHeight() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availHeight")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.availHeight")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/true).height();
@@ -71,7 +71,7 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
  int Screen::availWidth() const {
    if (!DomWindow())
      return 0;
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.availWidth")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.availWidth")) {
 +    return *v;
 +  }
    return GetRect(/*available=*/true).width();
@@ -83,13 +83,13 @@ diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink
            network::mojom::PermissionsPolicyFeature::kWindowManagement)) {
 +    return false;
 +  }
-+  // CAMOUWOLF: a multi-monitor claim the identity did not ask for is a mismatch with
++  // DCODEBROWSER: a multi-monitor claim the identity did not ask for is a mismatch with
 +  // the single screen.* rect above, so this is configurable and defaults false
 +  // whenever any screen.* key is set.
-+  if (const auto v = base::CamouwolfConfig::Get().GetBool("screen.isExtended")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetBool("screen.isExtended")) {
 +    return *v;
 +  }
-+  if (base::CamouwolfConfig::Get().Has("screen.width")) {
++  if (base::DCodeBrowserConfig::Get().Has("screen.width")) {
      return false;
    }
  
@@ -100,7 +100,7 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  
  #include "third_party/blink/renderer/core/css/media_values.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/dcodebrowser_config.h"  // DCODEBROWSER
  #include "third_party/blink/public/common/css/scripting.h"
  #include "third_party/blink/renderer/core/css/css_resolution_units.h"
  #include "third_party/blink/renderer/core/css/css_to_length_conversion_data.h"
@@ -108,9 +108,9 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  }
  
  int MediaValues::CalculateDeviceWidth(LocalFrame* frame) {
-+  // CAMOUWOLF: device-width is the screen.width the page reads, or a
++  // DCODEBROWSER: device-width is the screen.width the page reads, or a
 +  // matchMedia probe finds the host's screen behind the claimed one.
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.width")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.width")) {
 +    return *v;
 +  }
    DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
@@ -120,9 +120,9 @@ diff --git a/third_party/blink/renderer/core/css/media_values.cc b/third_party/b
  }
  
  int MediaValues::CalculateDeviceHeight(LocalFrame* frame) {
-+  // CAMOUWOLF: device-height is the screen.height the page reads, or a
++  // DCODEBROWSER: device-height is the screen.height the page reads, or a
 +  // matchMedia probe finds the host's screen behind the claimed one.
-+  if (const auto v = base::CamouwolfConfig::Get().GetInt("screen.height")) {
++  if (const auto v = base::DCodeBrowserConfig::Get().GetInt("screen.height")) {
 +    return *v;
 +  }
    DCHECK(frame && frame->View() && frame->GetSettings() && frame->GetPage());
@@ -135,7 +135,7 @@ diff --git a/ui/display/display_util.cc b/ui/display/display_util.cc
  
  #include "ui/display/display_util.h"
  
-+#include "base/camouwolf_config.h"  // CAMOUWOLF
++#include "base/dcodebrowser_config.h"  // DCODEBROWSER
  #include "base/notreached.h"
  #include "build/build_config.h"
  #include "ui/display/display.h"
@@ -143,10 +143,10 @@ diff --git a/ui/display/display_util.cc b/ui/display/display_util.cc
    screen_info->display_color_spaces = display.GetColorSpaces();
    screen_info->depth = display.color_depth();
    screen_info->depth_per_component = display.depth_per_component();
-+  // CAMOUWOLF: the identity's colour depth, set on the ScreenInfo that both
++  // DCODEBROWSER: the identity's colour depth, set on the ScreenInfo that both
 +  // screen.colorDepth and the `color` media feature read, so they agree as on
 +  // a real Mac: 24 bits at 8 a component, or 30 at 10 on an HDR display.
-+  if (const auto depth = base::CamouwolfConfig::Get().GetInt("screen.colorDepth")) {
++  if (const auto depth = base::DCodeBrowserConfig::Get().GetInt("screen.colorDepth")) {
 +    screen_info->depth = *depth;
 +    screen_info->depth_per_component = *depth / 3;
 +  }
