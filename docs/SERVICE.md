@@ -228,7 +228,9 @@ launched it.
 environment, owns every tab in it, a tab opened with a modifier chord
 included, which has no opener. A take-over owns the page it opened and every
 tab one of its pages opens, and nothing else: never the context's other
-tabs, which are the person's. `tabs`, the
+tabs, which are the person's. A tab one of its pages opens with a modifier
+chord has no opener, so it is not the take-over's either: it stays the
+person's, in no session. `tabs`, the
 allowed-domains watcher and every tool act on those pages only. A tab's
 listeners are one group, removed when the tab closes or the session ends. A
 taken-over session's tabs stay open in the person's context when it ends,
