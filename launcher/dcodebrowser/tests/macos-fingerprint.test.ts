@@ -42,6 +42,8 @@ function macRecord(
 
 beforeEach(() => {
 	vi.spyOn(utilsDeps, "ensureModel").mockResolvedValue(undefined);
+	// A draw has no more cores than the host; a CI runner has fewer than a Mac.
+	vi.spyOn(utilsDeps, "hostCpu").mockReturnValue({ cpuCount: 16 });
 });
 
 afterEach(() => {

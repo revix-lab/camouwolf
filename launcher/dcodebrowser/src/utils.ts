@@ -1600,9 +1600,14 @@ export async function drawFingerprint(
 			continue;
 		return fingerprint;
 	}
+	const coreLimit = hasValue(cores)
+		? `a chip that ships the browser's ${cores} cores`
+		: host
+			? `no more cores than the host's ${host}`
+			: "a recorded core count";
 	throw new RuntimeError(
-		`fpgen drew no desktop Chrome fingerprint with a usable GPU and local voices for os=${inspect(os ?? null)} in ` +
-			`${MAX_FINGERPRINT_DRAWS} draws`,
+		`fpgen drew no desktop Chrome fingerprint with a usable GPU, local voices and ${coreLimit} ` +
+			`for os=${inspect(os ?? null)} in ${MAX_FINGERPRINT_DRAWS} draws`,
 	);
 }
 
