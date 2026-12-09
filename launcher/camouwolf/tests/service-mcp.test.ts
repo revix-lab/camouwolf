@@ -238,6 +238,103 @@ it("retries a failed disconnect release on the service drain", async () => {
 	expect(manager.state(id)).toBe("stopped");
 });
 
+it("retries a failed environment rollback on the service drain after permission setup fails", async () => {
+	const { id, manager, context } = await mockEnvironment();
+	const hidden = "private-fixture-message";
+	vi.spyOn(context, "newCDPSession").mockRejectedValueOnce(
+		new Error("permission setup fixture failure"),
+	);
+	const stop = manager.stop.getMockImplementation();
+	if (!stop) throw new Error("Expected a fixture stop implementation");
+	let draining = false;
+	manager.stop.mockImplementation(async (...args) => {
+		if (!draining) throw new TypeError(hidden);
+		await stop(...args);
+	});
+	const service = await fixture.launch();
+	const { client } = await connect();
+	const opened = await call(client, "session_open", { environment: id });
+	expect(opened.isError, opened.text).toBe(true);
+	expect(manager.launch).toHaveBeenCalledOnce();
+	expect(manager.state(id)).toBe("running");
+	await client.close();
+
+	const lines = () => fixture.logger.mock.calls.flat();
+	const disconnect = () =>
+		lines().find((line) =>
+			line.startsWith("service: an MCP bridge disconnected"),
+		);
+	await expect.poll(() => Boolean(disconnect())).toBe(true);
+	expect.soft(disconnect()).toContain("could not be released");
+	expect.soft(lines().find((line) => line.includes(id))).toContain("TypeError");
+	expect.soft(lines().join("\n")).not.toContain(hidden);
+	const attempts = manager.stop.mock.calls.length;
+	expect(attempts).toBeGreaterThan(0);
+
+	draining = true;
+	await expect(service.shutdown()).resolves.toBe(0);
+	expect(manager.stop).toHaveBeenCalledTimes(attempts + 1);
+	expect(manager.state(id)).toBe("stopped");
+});
+
+it("moves ownership of the takeover tab and its domain watcher across bridges", async () => {
+	const { context, id } = await mockEnvironment();
+	await fixture.launch();
+	const { client: owner } = await connect([
+		"--allowed-domains",
+		"https://owner.invalid",
+	]);
+	const ownerSession = await call(owner, "session_open", { environment: id });
+	expect(ownerSession.isError, ownerSession.text).toBe(false);
+	const { client: peer } = await connect();
+	const takeover = await call(peer, "session_open", {
+		environment: id,
+		take_over: true,
+	});
+	expect(takeover.isError, takeover.text).toBe(false);
+
+	const tab = context.pages().at(-1);
+	tab.commit("https://peer.invalid/");
+	const ownerTabs = await call(owner, "tabs", {
+		session_id: ownerSession.json.session_id,
+	});
+	const peerTabs = await call(peer, "tabs", {
+		session_id: takeover.json.session_id,
+	});
+	expect
+		.soft(ownerTabs.json.tabs.map(({ url }: { url: string }) => url))
+		.toEqual(["about:blank"]);
+	expect
+		.soft(peerTabs.json.tabs.map(({ url }: { url: string }) => url))
+		.toEqual(["https://peer.invalid/"]);
+	expect(tab.url()).toBe("https://peer.invalid/");
+});
+
+it("does not adopt a tab the person opens while a takeover is active", async () => {
+	const { context, id } = await mockEnvironment("running");
+	await fixture.launch();
+	const { client } = await connect([
+		"--allowed-domains",
+		"https://allowed.invalid",
+	]);
+	const opened = await call(client, "session_open", {
+		environment: id,
+		take_over: true,
+	});
+	expect(opened.isError, opened.text).toBe(false);
+	const args = { session_id: opened.json.session_id };
+	const personUrl = "https://person.invalid/new-tab";
+	const person = context.openTab(personUrl, null);
+	expect(
+		(await call(client, "tabs", args)).json.tabs.map(
+			({ url }: { url: string }) => url,
+		),
+	).toEqual(["about:blank"]);
+	expect(person.listenerCount("framenavigated")).toBe(0);
+	expect(person.url()).toBe(personUrl);
+	await call(client, "session_close", args);
+});
+
 it("leaves no takeover watch on its open tab or context after repeated sessions", async () => {
 	const { context, id } = await mockEnvironment("running");
 	await fixture.launch();

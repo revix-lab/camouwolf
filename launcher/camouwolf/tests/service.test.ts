@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import * as fsSync from "node:fs";
+import * as fs from "node:fs/promises";
 import { lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import * as http from "node:http";
 import { createConnection } from "node:net";
@@ -13,6 +14,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { type BrowserContext, chromium } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Secrets } from "../../core/src/mcp/secrets.js";
 import * as mcp from "../../core/src/mcp/server.js";
 import {
 	EnvironmentError,
@@ -52,6 +54,10 @@ vi.mock("../../core/src/mcp/server.js", async (importActual) => {
 	return { ...actual, loadLauncher: vi.fn(actual.loadLauncher) };
 });
 vi.mock("node:fs", { spy: true });
+vi.mock("node:fs/promises", async (importActual) => {
+	const fs = await importActual<typeof import("node:fs/promises")>();
+	return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 vi.mock("node:http", async (importActual) => {
 	const http = await importActual<typeof import("node:http")>();
 	return { ...http, createServer: vi.fn(http.createServer) };
@@ -1469,6 +1475,7 @@ it.each(
 it.each([
 	{ label: "missing", value: undefined },
 	{ label: "undecodable", value: "%%%%" },
+	{ label: "noncanonical", value: `!${emptyMcpHeader}` },
 	{
 		label: "non-JSON",
 		value: Buffer.from("not a JSON document").toString("base64url"),
@@ -1532,5 +1539,132 @@ it("keeps an authenticated event stream alive beyond the client deadline", async
 		expect(await stream.frame()).toContain('"id":"fixture"');
 	} finally {
 		stream.abort.abort();
+	}
+});
+
+it("never dispatches a timed-out request whose body arrives behind a pending response", async () => {
+	const gate = Promise.withResolvers<void>();
+	const timedOut = Promise.withResolvers<void>();
+	const arrived = Promise.withResolvers<void>();
+	fixture.manager.list.mockImplementationOnce(async () => {
+		await gate.promise;
+		return { environments: [], unreadable: [] };
+	});
+	const actual = await vi.importActual<typeof http>("node:http");
+	vi.spyOn(http, "createServer").mockImplementationOnce((options, listener) => {
+		const server = actual.createServer(options, listener);
+		server.prependListener("request", (request, response) => {
+			if (request.method !== "POST" || request.url !== "/api/environments")
+				return;
+			request.once("end", () => arrived.resolve());
+			const end = response.end.bind(response);
+			response.end = ((...args: Parameters<typeof response.end>) => {
+				if (response.statusCode === 408) timedOut.resolve();
+				return end(...args);
+			}) as typeof response.end;
+		});
+		return server;
+	});
+	const service = await fixture.launch({ clientDeadlineMs: 100 });
+	const { socket, disconnected } = openWire(service);
+	const host = `Host: 127.0.0.1:${service.port}\r\n`;
+	const token = `${TOKEN_HEADER}: ${service.token}\r\n`;
+	const body = JSON.stringify({ name: "Fixture", proxy: false });
+	try {
+		socket.write(
+			`GET /api/environments HTTP/1.1\r\n${host}${token}\r\n` +
+				`POST /api/environments HTTP/1.1\r\n${host}${token}Content-Length: ${Buffer.byteLength(body)}\r\n\r\n`,
+		);
+		await deadline(timedOut.promise, "the queued 408");
+		socket.write(body);
+		await deadline(
+			arrived.promise,
+			"the complete late body reaching the server",
+		);
+		gate.resolve();
+		const wire = await deadline(disconnected, "the pipelined responses");
+		expect
+			.soft(wire.match(/HTTP\/1\.1 \d{3}/g))
+			.toEqual(["HTTP/1.1 200", "HTTP/1.1 408"]);
+		expect.soft(wire).toContain('"code":"timeout"');
+		expect(fixture.manager.create).not.toHaveBeenCalled();
+	} finally {
+		gate.resolve();
+		socket.destroy();
+		await disconnected;
+	}
+});
+
+it("answers a bodyless static GET even when reading the file exceeds the client deadline", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const staticFile = await fs.realpath(join(fixture.staticDir, "index.html"));
+	const { readFile: read } =
+		await vi.importActual<typeof fs>("node:fs/promises");
+	vi.spyOn(fs, "readFile").mockImplementation(
+		async (...args: Parameters<typeof fs.readFile>) => {
+			if (args[0] === staticFile) {
+				entered.resolve();
+				await release.promise;
+			}
+			return read(...args);
+		},
+	);
+	const clientDeadlineMs = 100;
+	const service = await fixture.launch({ clientDeadlineMs });
+	const response = ask(service, "/");
+	void response.catch(() => undefined);
+	try {
+		await deadline(entered.promise, "reading the static page");
+		await sleep(clientDeadlineMs * 3);
+		release.resolve();
+		expect(await response).toMatchObject({
+			status: 200,
+			body: "<title>Fixture UI</title>",
+		});
+	} finally {
+		release.resolve();
+		await response.catch(() => undefined);
+	}
+});
+
+it("answers a complete MCP POST even when its route takes longer than the client deadline", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	vi.spyOn(Secrets, "load").mockImplementationOnce(async () => {
+		entered.resolve();
+		await release.promise;
+		return new Secrets({});
+	});
+	const clientDeadlineMs = 100;
+	const service = await fixture.launch({ clientDeadlineMs });
+	const { socket, disconnected } = openWire(service);
+	const first = Promise.withResolvers<string>();
+	socket.once("data", (chunk) => first.resolve(chunk.toString()));
+	const header = Buffer.from(
+		JSON.stringify({ secrets: join(fixture.sandbox, "secrets.json") }),
+	).toString("base64url");
+	try {
+		socket.write(
+			[
+				"POST /mcp HTTP/1.1",
+				`Host: 127.0.0.1:${service.port}`,
+				`${TOKEN_HEADER}: ${service.token}`,
+				`X-Camouwolf-Mcp: ${header}`,
+				"Content-Length: 2",
+				"",
+				"{}",
+			].join("\r\n"),
+		);
+		await deadline(entered.promise, "validating bridge arguments");
+		await sleep(clientDeadlineMs * 3);
+		release.resolve();
+		expect(await deadline(first.promise, "the bridge response")).toMatch(
+			/^HTTP\/1.1 200/,
+		);
+	} finally {
+		release.resolve();
+		socket.destroy();
+		await disconnected;
 	}
 });

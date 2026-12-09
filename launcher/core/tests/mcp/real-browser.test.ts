@@ -38,6 +38,11 @@ const PAGES: Record<string, string> = {
 	"/popup-link": "<title>Linked tab</title><p>Linked tab</p>",
 	"/popup-noopener": "<title>Noopener tab</title><p>Noopener tab</p>",
 	"/popup-script": "<title>Scripted tab</title><p>Scripted tab</p>",
+	"/modifier-link":
+		'<!doctype html><a href="/modifier-tab">Open with a modifier</a>',
+	"/modifier-tab":
+		'<!doctype html><a href="{other}/modifier-outside">Open outside</a>',
+	"/modifier-outside": "<title>Outside modifier tab</title>",
 	"/permissions": `<!doctype html><title>Permission probe</title><p id="result">Pending</p>
 <script>
 (async () => {
@@ -93,12 +98,14 @@ describe("camouwolf mcp against the local browser", () => {
 	let uploads: string;
 	let secretsDir: string;
 	const fetched = new Set<string>();
+	let modifierTabRequests = 0;
 	const newPids = () => service.newPids();
 
 	beforeAll(async () => {
 		site = http.createServer((request, response) => {
 			const port = (site.address() as AddressInfo).port;
 			const route = request.url ?? "";
+			if (route === "/modifier-tab") modifierTabRequests += 1;
 			if (request.headers.host?.startsWith("localhost:")) fetched.add(route);
 			if (route === "/redirect") {
 				response.writeHead(302, {
@@ -588,16 +595,18 @@ describe("camouwolf mcp against the local browser", () => {
 				{ environment: id, take_over: true },
 				peer.client,
 			);
-			for (const [connection, opened, route] of [
-				[client, owner, "form"],
-				[peer.client, takeover, "permissions"],
-			] as const) {
-				await tool(
-					"navigate",
-					{ session_id: opened.session_id, url: new URL(route, url).href },
-					connection,
-				);
-			}
+			const ownerUrl = new URL("form", url).href;
+			const peerUrl = new URL("permissions", url);
+			peerUrl.hostname = "localhost";
+			await tool("navigate", { session_id: owner.session_id, url: ownerUrl });
+			const peerNavigation = await call(
+				"navigate",
+				{ session_id: takeover.session_id, url: peerUrl.href },
+				peer.client,
+			);
+			expect
+				.soft(peerNavigation)
+				.toMatchObject({ isError: false, json: { url: peerUrl.href } });
 			const ownerTabs = await tool("tabs", { session_id: owner.session_id });
 			const peerTabs = await tool(
 				"tabs",
@@ -606,9 +615,9 @@ describe("camouwolf mcp against the local browser", () => {
 			);
 			expect
 				.soft(ownerTabs.tabs.map(({ url }: { url: string }) => url))
-				.toEqual([new URL("form", url).href]);
+				.toEqual([ownerUrl]);
 			expect(peerTabs.tabs.map(({ url }: { url: string }) => url)).toEqual([
-				new URL("permissions", url).href,
+				peerUrl.href,
 			]);
 			await tool(
 				"session_close",
@@ -648,6 +657,52 @@ describe("camouwolf mcp against the local browser", () => {
 			}
 		} finally {
 			await tool("session_close", { session_id });
+		}
+	});
+
+	it.each([
+		"temporary",
+		"environment",
+	] as const)("tracks modifier-opened tabs in an owned %s browser", async (mode) => {
+		const id = mode === "environment" ? await createEnvironment() : undefined;
+		const { session_id } = await tool(
+			"session_open",
+			id ? { environment: id } : {},
+		);
+		const args = { session_id };
+		try {
+			await tool("navigate", {
+				...args,
+				url: new URL("modifier-link", url).href,
+			});
+			const before = modifierTabRequests;
+			await tool("press_key", { ...args, key: "Tab" });
+			await tool("press_key", { ...args, key: "Meta+Enter" });
+			await expect.poll(() => modifierTabRequests).toBeGreaterThan(before);
+			const opened = new URL("modifier-tab", url).href;
+			await expect
+				.poll(async () => (await tool("tabs", args)).tabs[1]?.url)
+				.toBe(opened);
+			expect(await tool("switch_tab", { ...args, index: 1 })).toMatchObject({
+				url: opened,
+			});
+
+			fetched.delete("/modifier-outside");
+			await tool("press_key", { ...args, key: "Tab" });
+			await tool("press_key", { ...args, key: "Meta+Enter" });
+			await expect.poll(() => fetched.has("/modifier-outside")).toBe(true);
+			await expect
+				.poll(async () => (await tool("tabs", args)).tabs[2]?.url)
+				.toBe("about:blank");
+			await expect
+				.poll(async () => {
+					const result = await call("switch_tab", { ...args, index: 2 });
+					return result.isError ? result.json.message : undefined;
+				})
+				.toContain("outside the allowed domains");
+		} finally {
+			await tool("session_close", args);
+			if (id) await tool("environment_delete", { id });
 		}
 	});
 

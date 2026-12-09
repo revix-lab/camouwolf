@@ -23,6 +23,7 @@ export const page = {
 	navigatesDuringSnapshot: undefined,
 	refFrameUrl: undefined,
 	passwordValues: [],
+	beforeClick: undefined,
 };
 
 function note(entry) {
@@ -66,6 +67,7 @@ function fakePage(context, opener) {
 		const act = (action) => async (argument) => {
 			if (selector === "aria-ref=gone")
 				throw new Error("Element is not attached: stale ref");
+			if (action === "click" && page.beforeClick) await page.beforeClick();
 			note({ action, selector, argument });
 		};
 		return {
