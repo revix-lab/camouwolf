@@ -190,13 +190,13 @@ function environmentSessions(
 				if (own)
 					throw Object.assign(
 						new EnvironmentError(
-							`This connection already holds environment ${environmentId} as session ${own}: use it, or session_close it.`,
+							"This connection already holds the environment as this session: use it, or session_close it.",
 							"held",
 						),
 						{ session_id: own },
 					);
 				throw new EnvironmentError(
-					`Another agent session is using environment ${environmentId}: wait until it closes, then open again.`,
+					"Another agent session is using the environment: wait until it closes, then open again.",
 					"held",
 				);
 			}
@@ -215,18 +215,15 @@ function environmentSessions(
 		},
 		async open(environmentId, { visible, takeOver, confirmDrift }) {
 			if (!id.test(environmentId))
-				throw new EnvironmentError(
-					`${environmentId} is not an environment id.`,
-					"invalid",
-				);
+				throw new EnvironmentError("That is not an environment id.", "invalid");
 			const state = manager.state(environmentId);
 			if (state !== "stopped") {
 				const held = takeOver ? manager.running(environmentId) : undefined;
 				if (!held)
 					throw new EnvironmentError(
 						takeOver
-							? `Environment ${environmentId} is ${state}: wait until it runs or stops, then open again.`
-							: `Environment ${environmentId} is ${state}. Open again with take_over: true to drive its browser, or wait until it stops.`,
+							? `The environment is ${state}: wait until it runs or stops, then open again.`
+							: `The environment is ${state}. Open again with take_over: true to drive its browser, or wait until it stops.`,
 						"state",
 					);
 				return {
@@ -239,11 +236,11 @@ function environmentSessions(
 			if (takeOver) {
 				if (!(await manager.has(environmentId)))
 					throw new EnvironmentError(
-						`There is no environment ${environmentId}.`,
+						"There is no environment with that id.",
 						"missing",
 					);
 				throw new EnvironmentError(
-					`Environment ${environmentId} is not running, so there is nothing to take over.`,
+					"The environment is not running, so there is nothing to take over.",
 					"state",
 				);
 			}
@@ -260,7 +257,7 @@ function environmentSessions(
 			const held = manager.running(environmentId);
 			if (!held)
 				throw new EnvironmentError(
-					`Environment ${environmentId} stopped as it started.`,
+					"The environment stopped as it started.",
 					"failed",
 				);
 			const { context } = held;

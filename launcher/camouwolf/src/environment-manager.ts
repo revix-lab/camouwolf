@@ -395,7 +395,10 @@ export class EnvironmentManager extends EventEmitter {
 
 	private async requirePresent(id: string): Promise<void> {
 		if (!(await this.store.has(id)))
-			throw new EnvironmentError(`There is no environment ${id}.`, "missing");
+			throw new EnvironmentError(
+				"There is no environment with that id.",
+				"missing",
+			);
 	}
 
 	private async read(id: string): Promise<Environment> {
@@ -640,7 +643,7 @@ export class EnvironmentManager extends EventEmitter {
 		if (lifecycle.state === "stopped") return;
 		this.release(id, lifecycle);
 		throw new EnvironmentError(
-			`Environment ${id} is ${lifecycle.state}: it must be stopped to ${action}.`,
+			`The environment is ${lifecycle.state}: it must be stopped to ${action}.`,
 			"state",
 		);
 	}

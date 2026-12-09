@@ -205,6 +205,39 @@ export interface EnvironmentSession {
 	release(): Promise<void>;
 }
 
+/**
+ * A result's keys whose values are ids the service minted: they come back
+ * exactly as minted, never redacted, since a short secret can occur inside a
+ * random id. A message names no minted id; it travels under one of these.
+ */
+const MINTED = new Set([
+	"session_id",
+	"id",
+	"ref",
+	"clicked",
+	"typed",
+	"scrolled",
+	"hovered",
+]);
+
+/** `value` with every string redacted, but those under a MINTED key. */
+function redactResult(
+	value: unknown,
+	redact: (text: string) => string,
+): unknown {
+	if (typeof value === "string") return redact(value);
+	if (Array.isArray(value))
+		return value.map((item) => redactResult(item, redact));
+	if (value !== null && typeof value === "object")
+		return Object.fromEntries(
+			Object.entries(value).map(([key, item]) => [
+				key,
+				MINTED.has(key) ? item : redactResult(item, redact),
+			]),
+		);
+	return value;
+}
+
 /** Who asks for an environment's hold: a server instance, one per bridge. */
 export interface Holder {
 	server: object;
@@ -405,12 +438,21 @@ export function createServer(
 		{ blocked?: string; disallowedCommits: number }
 	>();
 
-	// Every result passes through redaction, so a secret the page shows back
-	// (a field's value in the snapshot, an echo in an error) reaches the model
-	// as <secret:name>.
+	// Every result's text passes through redaction, so a secret the page shows
+	// back (a field's value in the snapshot, an echo in an error) reaches the
+	// model as <secret:name>. An id the service minted is not text.
 	const answer = (value: object, extra: Content[] = []): ToolResult => ({
 		content: [
-			{ type: "text", text: secrets.redact(JSON.stringify(value, null, 2)) },
+			{
+				type: "text",
+				text: JSON.stringify(
+					redactResult(JSON.parse(JSON.stringify(value)), (text) =>
+						secrets.redact(text),
+					),
+					null,
+					2,
+				),
+			},
 			...extra,
 		],
 	});
@@ -423,15 +465,12 @@ export function createServer(
 				...(typeof failure.session_id === "string"
 					? { session_id: failure.session_id }
 					: {}),
-				message: failure.message,
+				message: secrets.redact(failure.message),
 			},
 			null,
 			2,
 		);
-		return {
-			content: [{ type: "text", text: secrets.redact(text) }],
-			isError: true,
-		};
+		return { content: [{ type: "text", text }], isError: true };
 	};
 
 	const outside = (url: string) =>
@@ -676,7 +715,7 @@ export function createServer(
 			if (!session) {
 				return refuse(
 					new Error(
-						`No open session ${args.session_id}. session_open starts one.`,
+						"There is no open session with that id. session_open starts one.",
 					),
 				);
 			}
@@ -684,7 +723,7 @@ export function createServer(
 			if (session.closing && scoped)
 				return refuse(
 					new Error(
-						`Session ${session.id} is closing. session_close releases it again if that failed.`,
+						"This session is closing. session_close releases it again if that failed.",
 					),
 				);
 			const page = session.page;
@@ -739,7 +778,7 @@ export function createServer(
 			const handle = await target.elementHandle();
 			try {
 				const frame = await handle.ownerFrame();
-				if (!frame) throw new Error(`${ref} is no longer in the page.`);
+				if (!frame) throw new Error("That element is no longer in the page.");
 				if (!frameInScope(frame)) throw outside(frame.url());
 			} finally {
 				await handle.dispose();
@@ -1164,7 +1203,7 @@ export function createServer(
 					const handle = await target.elementHandle();
 					const frame = await handle.ownerFrame();
 					await handle.dispose();
-					if (!frame) throw new Error(`${args.ref} is no longer in the page.`);
+					if (!frame) throw new Error("That element is no longer in the page.");
 					if (allowed.length && !frameInScope(frame))
 						throw outside(frame.url());
 					const value = secrets.valueFor(args.name, frame.url());

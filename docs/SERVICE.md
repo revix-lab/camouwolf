@@ -267,15 +267,26 @@ relaunch), then checks the hold again. `held` means a live session, an open
 under way, or a release that has just failed again. A call cancelled before
 it starts, even in the same write as the open, opens nothing.
 
-A connection can always name the sessions it holds. A reply already on the
-stream when the cancel arrives is dropped by the client, so the session
-stands but its agent never learned its id; no acknowledgement closes that
-window, since the acknowledgement can be lost too. So a `session_open` on an
-environment held by a session this same connection published is refused
-with `held` and that session's `session_id`: the agent uses it, or
-`session_close`s it. Another bridge's `held` carries no id, since one bridge
-cannot name another's session, and a bridge disconnecting still releases
-everything it holds.
+A connection can always name the environment sessions it holds. A reply
+already on the stream when the cancel arrives is dropped by the client, so
+the session stands but its agent never learned its id; no acknowledgement
+closes that window, since the acknowledgement can be lost too. So a
+`session_open` on an environment held by a session this same connection
+published is refused with `held` and that session's `session_id`: the agent
+uses it, or `session_close`s it. Another bridge's `held` carries no id,
+since one bridge cannot name another's session, and a bridge disconnecting
+still releases everything it holds. A temporary session has no hold, so
+nothing names it after a lost reply: a retry launches a second browser, and
+the first lasts until the bridge disconnects.
+
+**Ids are not redacted.** Every result's text is redacted for the configured
+secrets: page content, values read from the page, and error messages. An id
+the service minted is not: a session id, an environment id, a ref, under
+the result keys `MINTED` in `server.ts` lists, comes back exactly as minted,
+since a short secret such as a PIN can occur inside a random id. So no
+message names a minted id in its text; one that needs it carries it in a
+field (`held`'s `session_id`). A ref inside a snapshot's text is page
+content and is redacted with it.
 
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium
