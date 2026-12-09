@@ -85,38 +85,41 @@ export async function bridge(argv: string[]): Promise<void> {
 		() => request.destroy(new Error("the service did not answer")),
 		ANSWER_MS,
 	);
-	// Success is the service's 200, then stdin's end: an end before the 200
-	// is a failure like any other.
-	let accepted = false;
+	// Once the service has answered, its answer decides how this ends: a
+	// refusal closes the socket, which can fail the request's upload of stdin
+	// before the refusal has been read. Success is the 200, then stdin's end.
+	let answered = false;
 	let inputEnded = false;
 	const lost = () =>
 		fail(
 			"the service closed this connection, as when it stops; run camouwolf mcp again.",
 		);
-	request.on("error", (error) =>
-		accepted && inputEnded
-			? process.exit(0)
-			: fail(`lost the service: ${error.message}.`),
-	);
+	request.on("error", (error) => {
+		if (!answered) fail(`lost the service: ${error.message}.`);
+	});
 	request.on("response", (response) => {
 		clearTimeout(answer);
-		accepted = response.statusCode === 200;
+		answered = true;
 		if (response.statusCode !== 200) {
+			process.stdin.unpipe(request);
 			let text = "";
 			response.setEncoding("utf8");
 			response.on("data", (chunk: string) => {
 				if (text.length < ERROR_LIMIT) text += chunk;
 			});
-			response.on("end", () => {
+			const refused = () => {
 				let message = `the service refused (HTTP ${response.statusCode}).`;
 				try {
 					message = JSON.parse(text).error.message;
 				} catch {}
 				fail(message, response.statusCode === 400 ? 2 : 1);
-			});
+			};
+			response.on("end", refused);
+			response.on("error", refused);
 			return;
 		}
 		response.on("aborted", lost);
+		response.on("error", lost);
 		response.pipe(protocol);
 		// Exits once the last message is written out.
 		protocol.on("finish", () => (inputEnded ? process.exit(0) : lost()));

@@ -520,12 +520,14 @@ export async function startService(
 							: (error as Error).message,
 					);
 				}
+				// Authenticated, with valid arguments: from here the wait is the
+				// service's own, the launcher's first load.
+				unbound();
 				await mcp.ready();
 				// Decided with no await before serve(), which lists the connection:
 				// a drain either refused it here or closes it.
 				if (draining)
 					throw new HttpError(503, "stopping", "The service is stopping.");
-				unbound();
 				mcp.serve(request, response, options);
 				return "streaming" as const;
 			},

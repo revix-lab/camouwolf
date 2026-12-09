@@ -599,7 +599,8 @@ export function createServer(
 					: "") +
 				(environments
 					? " `environment` opens the session on a saved environment instead, by its id from " +
-						"environment_list, with its own identity, proxy and profile. One that is not stopped " +
+						"environment_list, with its own identity, proxy and profile, so it takes no `os`, " +
+						"`passthrough`, `profile` or `humanize`. One that is not stopped " +
 						"is refused unless `take_over` is true, which drives its running browser in a new " +
 						"tab and leaves it running afterwards; one this session launches stops when the " +
 						"session ends. A launch refused for a changed host fact names the keys to pass in " +
