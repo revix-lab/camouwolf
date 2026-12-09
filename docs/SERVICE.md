@@ -157,11 +157,15 @@ be that deadline: it times a request until its body ends, even once the
 response has begun, and a bridge's body ends only when the agent leaves. So
 the server has no `requestTimeout`, and an explicit `headersTimeout` (with
 `requestTimeout` at 0, Node's own is 0 too, so headers could trickle forever;
-measured). Each request then has its own deadline, the same 10 s, until its
-body has arrived, read by its route or discarded after the answer; a body
-still arriving then is answered 408 `timeout` and the socket closed. The
-`/mcp` route lifts it once the token, the service's state and the bridge's
-arguments have been checked. Every refusal of the pipeline is sent with
+measured). Each request then has its own deadline, the same 10 s, which
+covers the client's bytes only: a request with no body is complete with its
+headers, and one whose body has arrived is complete however long its answer
+takes, so a slow disk read is never a 408. A body still arriving at the
+deadline is answered 408 `timeout`, the socket closed, and the request is
+over: its body read fails and the pipeline dispatches nothing, so a body
+arriving after its 408, as when the 408 waits behind an earlier answer on
+the connection, never reaches the manager. The `/mcp` route lifts it once
+the token, the service's state and the bridge's arguments have been checked. Every refusal of the pipeline is sent with
 `Connection: close`, so a body still arriving cannot hold the socket after
 it. A stop closes every connection whatever it is doing.
 The bridge reads the token from `service.json` (0600) and sends it in
@@ -219,12 +223,25 @@ launched it.
 **A session's pages.** A session owns the page it opened and every tab one
 of its pages opens, and nothing else: never the context's other tabs, which
 are the person's, or another agent's on the same environment. `tabs`, the
-allowed-domains watcher and every tool act on those pages only. Every
-listener a session installs, on a page or its context, is recorded with it
-and removed when it is released, however that comes: `session_close`, the
-bridge leaving, the shutdown, or the browser ending. A taken-over session's
-tabs stay open in the person's context when it ends, with nothing of the
-session left on them.
+allowed-domains watcher and every tool act on those pages only. A tab's
+listeners are one group, removed when the tab closes or the session ends. A
+taken-over session's tabs stay open in the person's context when it ends,
+with nothing of the session left on them.
+
+**What a session holds.** Every resource a session acquires is registered on
+it as it is acquired, from `session_open`'s first step: a profile copy, a
+browser, an environment's launch, the listeners on its context and on each
+tab. It is given back only by the session's one release, which:
+1. waits, up to 2.5 s, for the session's tool calls under way (a take-over
+   whose call still runs releases nothing and fails, so its watcher stays on
+   the person's tab);
+2. releases every resource, last acquired first, each forgotten only once
+   released, until none is left, one acquired meanwhile included;
+3. waits again for the calls, which closing an owned browser ends;
+and answers only once all that has settled. A failed setup's rollback is
+the same release, so a launch whose permission setup failed and whose stop
+then failed stays registered, is logged, and is stopped by the retry. An
+open checks again just before it launches whether the server is closing.
 
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium
@@ -276,10 +293,12 @@ context the agent took over is the person's, and is granted nothing.
   as it does when the person stops it from the page: its sessions then end,
   including another agent's take-over of it.
 - Closing a server instance's sessions refuses new `session_open` calls,
-  releases the open sessions, then waits for those still opening, each of
-  which releases itself as it opens: an open still launching when the bridge
-  goes or the service stops is closed too, not left running unowned. A
-  profile copy still being made is stopped and removed.
+  releases every holding, opened or still opening, then waits for the opens
+  under way, each of which then finds itself closing and releases what it
+  acquires: an open still launching when the bridge goes or the service
+  stops is closed too, not left running unowned. A profile copy still being
+  made is stopped and removed; one whose removal fails keeps its session for
+  a retry.
 - A connection has one cleanup, joined from every way it can end: the
   bridge leaving, the SDK closing its transport (a line over its 10 MB read
   buffer; a malformed line is only reported, and the session goes on), or

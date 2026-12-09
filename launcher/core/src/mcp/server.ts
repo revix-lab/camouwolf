@@ -239,22 +239,37 @@ interface OpenArgs {
 	confirm_drift?: string[] | undefined;
 }
 
-interface Session {
-	id: string;
+/** Something a session holds, given back only by the session's release. */
+interface Resource {
+	release(): Promise<void> | void;
+}
+
+/**
+ * What a session_open holds from its first step: every resource, registered
+ * as it is acquired, and the tool calls under way.
+ */
+interface Holding {
 	/** For the log: what it runs on. */
 	label: string;
-	/** Closes the browser, and removes a profile copy; for an environment, releases it. */
-	end(): Promise<void>;
+	/** Released last-first; each leaves only once released. */
+	resources: Resource[];
+	/** It owns its browser, whose close cancels its tool calls; a take-over does not. */
+	owned: boolean;
+	/** Tool calls under way, which the release waits for. */
+	actions: Set<Promise<unknown>>;
+	/** Its release began: only session_close takes it, to release it again if that failed. */
+	closing: boolean;
+	releasing?: Promise<void>;
+}
+
+/** A holding the agent was given an id for. */
+interface Session extends Holding {
+	id: string;
 	/** Its tabs, oldest first: the one it opened and those its tabs opened. */
 	pages: Page[];
 	/** The one the tools act on. */
 	page: Page;
 	visible: boolean;
-	/** Removes what it installed on pages and contexts, which its release runs. */
-	listeners: (() => void)[];
-	/** Its release began: only session_close takes it, to release it again if that failed. */
-	closing: boolean;
-	releasing?: Promise<void>;
 }
 
 /** Any Playwright object's events, as a session subscribes to them. */
@@ -310,6 +325,8 @@ export interface ServerOptions {
 	environments?: EnvironmentSessions;
 	/** Gets a session's release failures, by class. */
 	logger?: (line: string) => void;
+	/** How long a release waits for the session's tool calls under way. */
+	actionWaitMs?: number;
 }
 
 type Content =
@@ -328,6 +345,8 @@ export function createServer(
 		launchOptions = {},
 		environments,
 		logger = (line) => console.error(`camoucore-mcp: ${line}`),
+		// Well inside the service's wait for a shutdown's sessions.
+		actionWaitMs = 2500,
 	}: ServerOptions = {},
 ): {
 	server: McpServer;
@@ -342,6 +361,9 @@ export function createServer(
 	refuse(error: unknown): ToolResult;
 } {
 	const { PRODUCT } = launcher;
+	// Every holding with something to release, an id given or not yet; the
+	// tools see only the sessions.
+	const holdings = new Set<Holding>();
 	const sessions = new Map<string, Session>();
 	// session_open calls under way: closeAll waits for them, and closes what
 	// they open, so none leaves a browser no one closes.
@@ -403,63 +425,148 @@ export function createServer(
 		if (frame) throw outside(frame.url());
 	};
 
-	/** Subscribe `session` to `target`'s `event` until the session is released. */
-	function listen<T>(
-		session: Session,
-		target: T,
-		event: string,
-		handler: (...args: never[]) => unknown,
-	): void {
-		const emitter = target as unknown as Emitter;
-		emitter.on(event, handler);
-		session.listeners.push(() => emitter.off(event, handler));
+	const closingError = () =>
+		new Error("The server is closing, so it opens no session.");
+
+	/** A session_open's holding, from its first step, which closeAll sees. */
+	function hold(label: string): Holding {
+		const holding: Holding = {
+			label,
+			resources: [],
+			owned: true,
+			actions: new Set(),
+			closing: shuttingDown,
+		};
+		holdings.add(holding);
+		return holding;
 	}
 
 	/**
-	 * End a session: what it installed comes off first, then what it holds
-	 * ends. It leaves the registry only once that succeeded; a failure is
-	 * logged and kept for session_close or the next closeAll to retry.
+	 * Register what was just acquired, then refuse to go on if the holding is
+	 * closing: registered first, so the release that is closing it has it.
 	 */
-	function release(session: Session): Promise<void> {
-		session.closing = true;
-		if (session.releasing) return session.releasing;
-		for (const off of session.listeners.splice(0)) off();
-		// Recorded before end() runs: an event it fires joins this attempt.
+	function acquire(holding: Holding, resource: Resource): void {
+		holdings.add(holding);
+		holding.resources.push(resource);
+		if (holding.closing) throw closingError();
+	}
+
+	function forget(holding: Holding, resource: Resource): void {
+		const at = holding.resources.indexOf(resource);
+		if (at >= 0) holding.resources.splice(at, 1);
+	}
+
+	/** `target`'s `event` as a resource: releasing it unsubscribes. */
+	function listen<T>(
+		target: T,
+		event: string,
+		handler: (...args: never[]) => unknown,
+	): Resource {
+		const emitter = target as unknown as Emitter;
+		emitter.on(event, handler);
+		return { release: () => void emitter.off(event, handler) };
+	}
+
+	/** Whether every tool call under way settled within actionWaitMs. */
+	async function settled(holding: Holding): Promise<boolean> {
+		if (!holding.actions.size) return true;
+		let timer: NodeJS.Timeout | undefined;
+		const result = await Promise.race([
+			Promise.allSettled([...holding.actions]).then(() => true),
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), actionWaitMs);
+			}),
+		]);
+		clearTimeout(timer);
+		return result;
+	}
+
+	/**
+	 * The one way anything a session holds is given back. It waits for the
+	 * session's tool calls; a take-over whose call still runs releases nothing,
+	 * since its watcher must stay on the person's tab. Then every resource,
+	 * last-first, each forgotten only once released, until none is left: one
+	 * acquired meanwhile is released too. It is done, and forgotten, only once
+	 * all that settled; a failure is logged and kept for session_close or the
+	 * next closeAll to retry.
+	 */
+	function release(holding: Holding): Promise<void> {
+		holding.closing = true;
+		if (holding.releasing) return holding.releasing;
+		const busy = () =>
+			new Error("A tool call on this session is still running.");
+		// Recorded before anything runs: an event it fires joins this attempt.
 		const attempt = Promise.resolve().then(async () => {
-			await session.end();
-			sessions.delete(session.id);
+			if (!(await settled(holding)) && !holding.owned) throw busy();
+			for (
+				let resource = holding.resources.at(-1);
+				resource;
+				resource = holding.resources.at(-1)
+			) {
+				await resource.release();
+				forget(holding, resource);
+			}
+			// An owned browser's close ended its calls.
+			if (!(await settled(holding))) throw busy();
+			holdings.delete(holding);
+			if ("id" in holding) sessions.delete((holding as Session).id);
 		});
-		session.releasing = attempt;
-		attempt.catch((error) => {
-			session.releasing = undefined;
-			logger(
-				`${session.label}: session ${session.id} could not be released: ${error instanceof Error ? error.name : typeof error}`,
-			);
-		});
+		holding.releasing = attempt;
+		attempt.then(
+			() => {
+				holding.releasing = undefined;
+			},
+			(error) => {
+				holding.releasing = undefined;
+				const id = "id" in holding ? ` session ${(holding as Session).id}` : "";
+				logger(
+					`${holding.label}:${id} could not be released: ${error instanceof Error ? error.name : typeof error}`,
+				);
+			},
+		);
 		return attempt;
 	}
 
-	/** A session opened: listed, or released at once if the server is closing. */
-	async function admit(session: Session): Promise<ToolResult | undefined> {
+	/** Give the holding an id and its first tab; one closing meanwhile is refused. */
+	function admit(holding: Holding, page: Page, visible: boolean): Session {
+		const session = Object.assign(holding, {
+			id: randomUUID(),
+			pages: [],
+			page,
+			visible,
+		}) as Session;
 		sessions.set(session.id, session);
-		if (!shuttingDown) return undefined;
-		await release(session).catch(() => undefined);
-		return refuse(new Error("The server is closing, so it opens no session."));
+		watch(session, page);
+		if (session.closing) throw closingError();
+		return session;
 	}
 
 	/**
 	 * A tab of the session's: the one it opened, or one its tabs opened, never
-	 * another of the context's. The tool boundary applies to committed
-	 * documents, including subframes.
+	 * another of the context's. Its listeners are one resource, released when
+	 * the tab closes or the session does. The tool boundary applies to
+	 * committed documents, including subframes.
 	 */
 	function watch(session: Session, page: Page): void {
-		listen(session, page, "popup", (opened: Page) => watch(session, opened));
+		if (session.closing) return;
+		const subscribed: Resource[] = [];
+		const group: Resource = {
+			release: () => {
+				for (const listener of subscribed.splice(0)) listener.release();
+			},
+		};
+		session.resources.push(group);
+		const on = (event: string, handler: (...args: never[]) => unknown) =>
+			subscribed.push(listen(page, event, handler));
+		on("popup", (opened: Page) => watch(session, opened));
 		session.pages.push(page);
-		listen(session, page, "close", () => {
+		on("close", () => {
 			session.pages = session.pages.filter((open) => open !== page);
 			if (session.page === page && session.pages.length) {
 				session.page = session.pages[session.pages.length - 1];
 			}
+			group.release();
+			forget(session, group);
 		});
 		const state: { blocked?: string; disallowedCommits: number } = {
 			disallowedCommits: 0,
@@ -477,7 +584,7 @@ export function createServer(
 			if (frame === page.mainFrame()) state.blocked = url;
 			void frame.goto("about:blank").catch(() => {});
 		};
-		listen(session, page, "framenavigated", checkFrame);
+		on("framenavigated", checkFrame);
 		for (const frame of page.frames()) checkFrame(frame);
 	}
 
@@ -506,24 +613,34 @@ export function createServer(
 					),
 				);
 			const page = session.page;
-			try {
-				if (!scoped || !allowed.length) return await work(session, args);
-				await keepInside(page);
-				const before = scope.get(page)?.disallowedCommits;
-				const result = await work(session, args);
-				await keepInside(page);
-				if (scope.get(page)?.disallowedCommits !== before) throw crossedScope();
-				return result;
-			} catch (error) {
-				if (scoped && allowed.length) {
-					try {
-						await keepInside(page);
-					} catch (blocked) {
-						return refuse(blocked);
+			const call = (async () => {
+				try {
+					if (!scoped || !allowed.length) return await work(session, args);
+					await keepInside(page);
+					const before = scope.get(page)?.disallowedCommits;
+					const result = await work(session, args);
+					await keepInside(page);
+					if (scope.get(page)?.disallowedCommits !== before)
+						throw crossedScope();
+					return result;
+				} catch (error) {
+					if (scoped && allowed.length) {
+						try {
+							await keepInside(page);
+						} catch (blocked) {
+							return refuse(blocked);
+						}
 					}
+					return refuse(error);
 				}
-				return refuse(error);
+			})();
+			// Tracked in the step that found it open, so a release that began
+			// since waits for it; session_close is not, or it would wait on itself.
+			if (scoped) {
+				session.actions.add(call);
+				void call.finally(() => session.actions.delete(call));
 			}
+			return call;
 		};
 	}
 
@@ -650,28 +767,7 @@ export function createServer(
 				humanize = true,
 				passthrough = false,
 			} = args;
-			let copy: string | undefined;
-			let launched: Browser | BrowserContext | undefined;
-			/**
-			 * Never throws: it runs from the browser's own events, where a throw
-			 * would take the server down. A copy left behind holds the person's
-			 * cookies, so it is named.
-			 */
-			const removeCopy = async () => {
-				const dir = copy;
-				if (!dir) return;
-				copy = undefined;
-				await fs.promises
-					.rm(dir, {
-						recursive: true,
-						force: true,
-						maxRetries: 5,
-						retryDelay: 200,
-					})
-					.catch((error: Error) =>
-						logger(`could not remove the profile copy ${dir}: ${error.name}`),
-					);
-			};
+			const holding = hold("a temporary browser");
 			try {
 				if (passthrough && !launcher.PASSTHROUGH) {
 					throw new Error(
@@ -684,11 +780,25 @@ export function createServer(
 						"passthrough launches with this machine's own OS, so it takes no `os`.",
 					);
 				}
+				let copy: string | undefined;
 				if (args.profile) {
 					if (!profile) throw new Error("No profile is configured.");
-					copy = await copyProfile(profile, () => shuttingDown);
+					copy = await copyProfile(profile, () => holding.closing);
+					const dir = copy;
+					// It holds the person's cookies: a failed removal keeps the
+					// session, for a retry.
+					acquire(holding, {
+						release: () =>
+							fs.promises.rm(dir, {
+								recursive: true,
+								force: true,
+								maxRetries: 5,
+								retryDelay: 200,
+							}),
+					});
 				}
-				launched = await launcher.NewBrowser(browserType, {
+				if (holding.closing) throw closingError();
+				const launched = await launcher.NewBrowser(browserType, {
 					...launchOptions,
 					headless: !visible,
 					humanize,
@@ -696,6 +806,8 @@ export function createServer(
 					...(passthrough ? { passthrough: true } : {}),
 					...(copy ? { persistent_context: true, user_data_dir: copy } : {}),
 				});
+				// Released before the copy, which the browser writes to until closed.
+				acquire(holding, { release: () => launched.close() });
 				// A persistent launch is its profile's context, and opens with a tab.
 				const context: BrowserContext | undefined = copy
 					? (launched as BrowserContext)
@@ -705,40 +817,19 @@ export function createServer(
 					? (context.pages()[0] ?? (await context.newPage()))
 					: await (browser as Browser).newPage();
 				await grantPermissions(page, AGENT_GRANTS);
-				const session: Session = {
-					id: randomUUID(),
-					label: "a temporary browser",
-					// The copy goes once close() returns, when the browser has
-					// stopped writing to it.
-					end: async () => {
-						try {
-							await (context ?? (browser as Browser)).close();
-						} finally {
-							await removeCopy();
-						}
-					},
-					pages: [],
-					page,
-					visible,
-					listeners: [],
-					closing: false,
-				};
-				watch(session, page);
+				const session = admit(holding, page, visible);
 				// A browser that ends by itself ends its session the same way.
-				listen(
+				acquire(
 					session,
-					context ?? browser,
-					context ? "close" : "disconnected",
-					() => void release(session).catch(() => undefined),
+					listen(
+						context ?? browser,
+						context ? "close" : "disconnected",
+						() => void release(session).catch(() => undefined),
+					),
 				);
-				return (await admit(session)) ?? answer({ session_id: session.id });
+				return answer({ session_id: session.id });
 			} catch (error) {
-				await launched
-					?.close()
-					.catch((closeError: Error) =>
-						logger(`could not close a failed session: ${closeError.name}`),
-					);
-				await removeCopy();
+				await release(holding).catch(() => undefined);
 				return refuse(error);
 			}
 		}
@@ -762,46 +853,41 @@ export function createServer(
 				),
 			);
 		const service = environments as EnvironmentSessions;
-		let held: EnvironmentSession | undefined;
+		const holding = hold(`environment ${args.environment}`);
 		try {
-			held = await service.open(args.environment as string, {
+			const held = await service.open(args.environment as string, {
 				visible: args.visible ?? false,
 				takeOver: args.take_over ?? false,
 				confirmDrift: args.confirm_drift,
 			});
 			const { context, launched } = held;
+			// A take-over's context is the person's: its close does not end
+			// the session's calls, which its release waits for instead.
+			holding.owned = launched;
+			// Registered before anything else can fail, so a failed setup's
+			// stop is the same retryable release.
+			acquire(holding, { release: () => held.release() });
 			const page = launched
 				? (context.pages()[0] ?? (await context.newPage()))
 				: await context.newPage();
 			if (launched) await grantPermissions(page, AGENT_GRANTS);
-			const session: Session = {
-				id: randomUUID(),
-				label: `environment ${args.environment}`,
-				end: held.release,
-				pages: [],
-				page,
-				visible: held.visible,
-				listeners: [],
-				closing: false,
-			};
-			watch(session, page);
+			const session = admit(holding, page, held.visible);
 			// Stopped by the person: the session ends, and its release finds
 			// nothing left of its launch to stop.
-			listen(
+			acquire(
 				session,
-				context,
-				"close",
-				() => void release(session).catch(() => undefined),
+				listen(
+					context,
+					"close",
+					() => void release(session).catch(() => undefined),
+				),
 			);
-			return (
-				(await admit(session)) ??
-				answer({
-					session_id: session.id,
-					...(launched ? {} : { taken_over: true }),
-				})
-			);
+			return answer({
+				session_id: session.id,
+				...(launched ? {} : { taken_over: true }),
+			});
 		} catch (error) {
-			await held?.release().catch(() => undefined);
+			await release(holding).catch(() => undefined);
 			return refuse(service.explain(error));
 		}
 	}
@@ -1306,10 +1392,11 @@ export function createServer(
 		server,
 		closeAll: async () => {
 			shuttingDown = true;
-			// The open ones first; each still opening releases itself as it opens.
-			await Promise.allSettled([...sessions.values()].map(release));
+			// Every holding now, opened or still opening; each open still under
+			// way then finds itself closing, and releases what it acquires.
+			await Promise.allSettled([...holdings].map(release));
 			while (opening.size) await Promise.allSettled([...opening]);
-			return sessions.size === 0;
+			return holdings.size === 0;
 		},
 		answer,
 		refuse,
