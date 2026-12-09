@@ -1,11 +1,141 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Camouwolf</title>
-<script src="app.js" defer></script>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="js/app.js"></script>
 </head>
 <body>
-<p id="status">Connecting to the Camouwolf service…</p>
+<div class="messages">
+<p id="connecting" class="hint">正在连接 Camouwolf 服务…</p>
+<div id="lost" class="note bad" role="alert" hidden></div>
+<div id="error" class="note bad" role="alert" hidden></div>
+<div id="notices" class="stack" aria-live="polite"></div>
+</div>
+
+<div id="list-view" hidden>
+<header class="titlebar">
+<h1>Camouwolf</h1>
+<span id="count" class="hint"></span>
+<span class="spacer"></span>
+<button id="new" type="button" class="btn primary">新建环境</button>
+</header>
+<main class="body stack">
+<div class="field"><label for="search">搜索</label><input id="search" type="search" placeholder="名称或备注" autocomplete="off"></div>
+<div class="section table">
+<table>
+<thead><tr><th>名称</th><th>代理</th><th>出口</th><th>系统</th><th>上次使用</th><th>状态</th><th></th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</div>
+<section id="unreadable" class="section" hidden>
+<h2>无法读取的环境</h2>
+<ul id="unreadable-rows"></ul>
+</section>
+<p class="hint">新建环境时按出口抽一套身份并保存，之后每次都用同一套；Cookie 和登录状态保存在这个环境自己的目录里。启动前都会重新检测出口：国家或时区和身份对不上时不启动。</p>
+</main>
+</div>
+
+<div id="form-view" hidden>
+<form id="form">
+<header class="titlebar">
+<button id="back" type="button" class="btn">← 环境列表</button>
+<h1 id="form-title"></h1>
+<span class="spacer"></span>
+<span id="saving" class="hint" hidden>正在处理…</span>
+<button id="cancel" type="button" class="btn">取消</button>
+<button id="save" type="submit" class="btn primary"></button>
+</header>
+<main class="body cols">
+<div class="stack">
+<section class="section">
+<h2>基本</h2>
+<div class="row">
+<div class="field"><label for="name">名称</label><input id="name" required autocomplete="off"></div>
+<div class="field"><label for="memo">备注</label><input id="memo" autocomplete="off"></div>
+</div>
+</section>
+
+<section class="section">
+<h2>代理</h2>
+<p id="proxy-locked" class="note" hidden>环境没有停止，代理暂时不能修改。</p>
+<fieldset id="proxy-fields" class="stack">
+<div class="seg" role="radiogroup" aria-label="代理类型">
+<label><input type="radio" name="scheme" value="direct" checked><span>直连</span></label>
+<label><input type="radio" name="scheme" value="http"><span>HTTP</span></label>
+<label><input type="radio" name="scheme" value="https"><span>HTTPS</span></label>
+<label><input type="radio" name="scheme" value="socks5"><span>SOCKS5</span></label>
+</div>
+<div class="row">
+<div class="field"><label for="paste">粘贴代理地址</label><input id="paste" placeholder="socks5://用户名:密码@主机:端口" spellcheck="false" autocomplete="off"></div>
+<button id="system-proxy" type="button" class="btn">填入系统代理</button>
+</div>
+<p id="paste-error" class="hint bad" hidden>看不懂这个代理地址。</p>
+<div id="system-proxies" class="row"></div>
+<div id="endpoint" class="stack">
+<div class="row">
+<div class="field"><label for="host">主机</label><input id="host" spellcheck="false" autocomplete="off"></div>
+<div class="field narrow"><label for="port">端口</label><input id="port" inputmode="numeric" autocomplete="off"></div>
+<div class="field"><label for="username">用户名</label><input id="username" spellcheck="false" autocomplete="off"></div>
+<div class="field"><label for="password">密码</label><input id="password" type="password" autocomplete="new-password"></div>
+</div>
+<p id="password-hint" class="hint">已保存的密码不会显示。留空时，只有类型、主机、端口和用户名都没改才沿用它。</p>
+</div>
+<p class="hint">账号密码由浏览器自己应答，只应答这个代理，网站发起的认证拿不到。粘贴 socks5h:// 按 socks5 处理。</p>
+</fieldset>
+</section>
+
+<section class="section">
+<h2>位置与语言</h2>
+<p class="hint">身份（设备、语言、时区、地理位置）在新建时按代理出口抽取一次，之后固定，不能重新抽取；WebRTC 地址每次等于当前出口。要换国家或时区，请新建环境。</p>
+<div id="identity-options" class="stack">
+<div class="row">
+<div class="field"><label for="os">系统（可选）</label><select id="os"><option value="">不限定</option><option value="macos">macOS</option><option value="windows">Windows</option><option value="linux">Linux</option></select></div>
+<div class="field"><label for="locale">语言（可选）</label><input id="locale" placeholder="按出口决定，如 fr-FR" autocomplete="off"></div>
+<div class="field narrow"><label for="width">窗口宽（可选）</label><input id="width" type="number" min="1" step="1" autocomplete="off"></div>
+<div class="field narrow"><label for="height">窗口高（可选）</label><input id="height" type="number" min="1" step="1" autocomplete="off"></div>
+</div>
+<p class="hint">窗口尺寸大于这台 Mac 的屏幕时，按屏幕大小保存。</p>
+</div>
+</section>
+</div>
+
+<aside class="stack">
+<div id="saved" class="stack">
+<section class="section">
+<h2>身份（已固定）</h2>
+<dl id="identity" class="kv"></dl>
+<p class="hint">身份不能重新抽取：已登录的网站会看到同一个账号换了一台设备。要新身份请新建环境。</p>
+</section>
+<section class="section">
+<h2>出口检测</h2>
+<button id="check" type="button" class="btn">检测代理</button>
+<p class="hint">检测的是已保存的代理。</p>
+<dl id="exit" class="kv"></dl>
+</section>
+<section class="section">
+<h2>数据</h2>
+<p class="hint">Cookie、登录状态和网站权限保存在服务数据目录下的 <span id="data-path" class="mono"></span>。</p>
+</section>
+</div>
+<button id="save-start" type="button" class="btn primary big"></button>
+</aside>
+</main>
+</form>
+</div>
+
+<dialog id="confirm">
+<form method="dialog" class="stack">
+<h2 id="confirm-title"></h2>
+<p id="confirm-text"></p>
+<ul id="confirm-items"></ul>
+<div class="row actions">
+<button class="btn" value="">取消</button>
+<button id="confirm-ok" class="btn primary" value="ok"></button>
+</div>
+</form>
+</dialog>
 </body>
 </html>

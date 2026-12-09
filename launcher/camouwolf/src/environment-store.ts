@@ -100,6 +100,11 @@ export class EnvironmentStore {
 		return { environments, unreadable };
 	}
 
+	/** Whether the store holds `id`, readable or not. */
+	has(id: string): Promise<boolean> {
+		return exists(this.dir(id));
+	}
+
 	async read(id: string): Promise<Environment> {
 		const dir = this.dir(id);
 		await ownersAlone(this.environments, "directory");

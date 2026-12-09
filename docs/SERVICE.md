@@ -160,7 +160,7 @@ matter, the follow-up is to pass the code through a 0600 file.
 | A large body | A body over 1 MB is refused (413), by its length or as it arrives. |
 | A malformed body | Each route's body is checked against its shape at the entry; a proxy has `server` and optionally `username`, `password` and `bypass`, all strings, and nothing else. The proxy is parsed by the manager, which saves and shows only those fields. |
 | An event reader that stops reading | Once 64 KB of events wait for it, its stream is closed. |
-| Secrets in answers | No response or event has a password (`list` shows the proxy without it). An `EnvironmentError` keeps its message, which has none; any other error is a fixed 500. |
+| Secrets in answers | No response or event has a password (`list` shows the proxy without it). An `EnvironmentError` keeps its message, which has none, and its code's status; any other error is a fixed 500. |
 
 ## API
 
@@ -189,7 +189,26 @@ An error is `{error: {code, message}}`:
 | 400 | `invalid`: the body, or a proxy that is not one; `duplicate`: a repeated `Host` or `Origin`. |
 | 401 | `token`, `code` |
 | 403 | `host`, `origin`, `site` |
-| 404, 405 | `route`, `method` |
+| 404 | `route`; `missing`: no environment has that id. Stopping an unknown id does nothing. |
+| 405 | `method` |
 | 409 | `state`, `in-use`, `moved` |
 | 413 | `too-large` |
 | 500 | `failed`, with the manager's message; `internal`, fixed. |
+
+## The page
+
+`camouwolf ui` opens the management page, in Chinese: the environment list,
+and one form that creates or edits an environment. It is plain TypeScript with
+no framework. `launcher/camouwolf/src/ui/` is compiled by `tsconfig.ui.json`
+into `data/ui/js/` (built, not committed), beside `index.html` and `app.css`.
+`logic.ts` holds what the page sends and reads and has no DOM; `app.ts` draws.
+
+- **No inline script or style**, which the Content-Security-Policy refuses,
+  and everything from the service is set as text.
+- **States** follow `GET /api/events`; a `warning`, such as two environments
+  sharing an exit IP, is shown until dismissed. When the stream ends, the page
+  says to run `camouwolf ui` again.
+- **The exit column** is the identity's exit until a launch, check or event
+  since the page was loaded reports a newer one: the list keeps no other.
+- **Editing** sends only what changed. The password is never shown; left
+  blank, it is not sent, and the service decides whether the saved one stays.

@@ -15,9 +15,9 @@
     "./*.js": "./dist/core/src/*.js"
   },
   "scripts": {
-    "build": "rimraf dist && tsc",
+    "build": "rimraf dist camouwolf/data/ui/js && tsc && tsc -p tsconfig.ui.json",
     "test": "pnpm build && vitest run --config ../vitest.config.ts --project core --project camouwolf --project mcp",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json --noEmit",
     "test:browser": "pnpm build && vitest run --config ../vitest.config.ts --project mcp-browser"
   },
   "author": "JWriter20",

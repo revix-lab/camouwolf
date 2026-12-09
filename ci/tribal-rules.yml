@@ -253,10 +253,14 @@ rules:
       The browser, credential key and exit lookup must agree on the endpoint and
       account. Parsing in multiple places led to silently unauthenticated
       requests and errors that contained credentials. `null` is unset, so the
-      defaults file fills it; a saved environment's direct must not be.
+      defaults file fills it; a saved environment's direct must not be. The
+      management page's form logic only splits an address into the form's
+      fields and joins them again; what it sends is parsed by the core.
     forbidden:
       paths: ["launcher/*/src/**/*.ts"]
-      except: [launcher/core/src/ip.ts]
+      except:
+        - launcher/core/src/ip.ts
+        - launcher/camouwolf/src/ui/logic.ts
       pattern: '\b(?:ProxyHelper|parseServer|proxyCredentialsKey|proxyScheme|splitProxyCredentials)\b|\bproxy(?:\?\.|\.)(?:server|username|password)\b'
 
   - id: an-identity-stays-put
