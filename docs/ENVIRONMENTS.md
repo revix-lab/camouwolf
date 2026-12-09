@@ -98,7 +98,8 @@ browser is gone; the native tests prove none outlives a stop.
   `warning` on the `environment` event, because a site can link them.
 
 **Events.** The manager emits `environment` events, `{type: "environment", id,
-state, exit?, warning?}`.
+state, exit?, warning?, change?}`; `change` is `created`, `updated` (name,
+memo or proxy) or `deleted`.
 
 **Secrets.** No event, error or log line carries the proxy endpoint, username
 or password. Behind a proxy, a failure from below is reported with a fixed

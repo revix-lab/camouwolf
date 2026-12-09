@@ -179,7 +179,7 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 | `POST /api/environments/:id/launch` | `launch` | `{state, exit}`, or `{needsConfirm: keys}`. Body `{confirmDrift?}`. |
 | `POST /api/environments/:id/stop` | `stop` | 204 |
 | `GET /api/system-proxy` | `scutil --proxy` | `{proxies: [{scheme, host, port}]}`: the web and secure web proxies (both `http`) and SOCKS (`socks5`) that are on. Their passwords stay in the Keychain. |
-| `GET /api/events` | manager events | A `text/event-stream`, each event as `data: {type, id, state, exit?, warning?}`, plus a heartbeat comment every 15 s. Read it with `fetch()`, not `EventSource`, which cannot send the token header. |
+| `GET /api/events` | manager events | A `text/event-stream`, each event as `data: {type, id, state, exit?, warning?, change?}`, plus a heartbeat comment every 15 s. Read it with `fetch()`, not `EventSource`, which cannot send the token header. |
 | `POST /api/service/stop` | shutdown | Once every environment has stopped or failed to and the service's files are removed or not: `{ok, failed: ids, filesLeft: names}`. The service then shuts down. |
 
 An error is `{error: {code, message}}`:
@@ -206,8 +206,12 @@ into `data/ui/js/` (built, not committed), beside `index.html` and `app.css`.
 - **No inline script or style**, which the Content-Security-Policy refuses,
   and everything from the service is set as text.
 - **States** follow `GET /api/events`; a `warning`, such as two environments
-  sharing an exit IP, is shown until dismissed. When the stream ends, the page
-  says to run `camouwolf ui` again.
+  sharing an exit IP, is shown until dismissed. An event with `change` makes
+  the page read the list again. When the stream ends, the page says to run
+  `camouwolf ui` again.
+- **A hidden tab** closes its stream, which would hold one of the browser's few
+  connections to the service, and reopens it and reads the list when shown.
+  A warning sent meanwhile is not seen there.
 - **The exit column** is the identity's exit until a launch, check or event
   since the page was loaded reports a newer one: the list keeps no other.
 - **Editing** sends only what changed. The password is never shown; left

@@ -31,6 +31,8 @@ export interface EnvironmentEvent {
 	state: State;
 	exit?: Exit;
 	warning?: string;
+	/** The list itself changed: it is read again. */
+	change?: "created" | "updated" | "deleted";
 }
 
 export interface ProxyForm {
@@ -51,41 +53,48 @@ export interface EnvironmentForm {
 	height: string;
 }
 
-const PROXY =
-	/^(?:([a-z][a-z0-9+.-]*):\/\/)?(?:(.*)@)?(\[[^\]]*\]|[^\s:/@[\]]+)(?::(\d+))?\/?$/i;
+const decoded = (value: string) => {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		// A password given raw may hold a `%` that encodes nothing.
+		return value;
+	}
+};
 
 /**
- * A pasted or saved proxy address as the form's fields, or null when it is not
- * one. The scheme is `undefined` when the text names none.
+ * `scheme://[account@]host[:port]` as the form's fields, read by the URL
+ * parser so the host is the address's own authority, or null.
  */
 export function splitProxy(text: string) {
-	const match = PROXY.exec(text.trim());
-	if (!match) return null;
-	const [, given, account = "", host, port = ""] = match;
-	let scheme = given?.toLowerCase();
-	if (scheme === "socks5h") scheme = "socks5";
-	if (
-		scheme !== undefined &&
-		scheme !== "http" &&
-		scheme !== "https" &&
-		scheme !== "socks5"
-	)
+	const address = text.trim();
+	// The URL parser would also take `http:host` and `http:///host`.
+	if (!/^(https?|socks5h?):\/\/[^/\\]/i.test(address)) return null;
+	let url: URL;
+	try {
+		url = new URL(address);
+	} catch {
 		return null;
-	const colon = account.indexOf(":");
-	const decoded = (value: string) => {
-		try {
-			return decodeURIComponent(value);
-		} catch {
-			// A password given raw may hold a `%` that encodes nothing.
-			return value;
-		}
-	};
+	}
+	// `href` keeps an empty `?` or `#`, which `search` and `hash` do not show.
+	if ((url.pathname && url.pathname !== "/") || /[?#]/.test(url.href))
+		return null;
+	const host = url.hostname.startsWith("[")
+		? url.hostname
+		: decoded(url.hostname);
+	if (!host || (!host.startsWith("[") && /[\s/\\?#@:%]/.test(host)))
+		return null;
+	const scheme = url.protocol.slice(0, -1);
 	return {
-		scheme: scheme as ProxyForm["scheme"] | undefined,
+		scheme: (scheme === "socks5h" ? "socks5" : scheme) as Exclude<
+			ProxyForm["scheme"],
+			"direct"
+		>,
 		host,
-		port,
-		username: decoded(colon < 0 ? account : account.slice(0, colon)),
-		password: colon < 0 ? "" : decoded(account.slice(colon + 1)),
+		// The URL parser drops an http(s) address's default port.
+		port: url.port || ({ http: "80", https: "443" }[scheme] ?? ""),
+		username: decoded(url.username),
+		password: decoded(url.password),
 	};
 }
 
@@ -97,7 +106,10 @@ export function proxyForm(saved: Environment["proxy"]): ProxyForm {
 	const empty = { host: "", port: "", username: "", password: "" };
 	if (!saved) return { scheme: "direct", ...empty };
 	const { server, username = "" } = saved;
-	const parts = splitProxy(server);
+	// The core reads a server without a scheme as http.
+	const parts = splitProxy(
+		server.includes("://") ? server : `http://${server}`,
+	);
 	return {
 		scheme: parts?.scheme ?? "http",
 		host: parts?.host ?? server,
@@ -236,6 +248,16 @@ export function createApi(fetcher: typeof fetch, token: string): Api {
 	};
 }
 
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether the service has routes for `id`: an unreadable entry's may be any name. */
+export const isId = (id: string): boolean => ID.test(id);
+
+export const environmentPath = (
+	id: string,
+	action?: "check" | "launch" | "stop",
+) => `/api/environments/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
+
 /**
  * The token for this tab: from the one-time code in the fragment, which is
  * dropped from the address bar and the history, or from before a reload.
@@ -248,21 +270,27 @@ export async function takeToken({
 }: {
 	location: { hash: string; pathname: string };
 	history: Pick<History, "replaceState">;
-	storage: Pick<Storage, "getItem" | "setItem">;
+	/** Read late: where storage is denied, reading `sessionStorage` throws. */
+	storage: () => Pick<Storage, "getItem" | "setItem">;
 	fetcher: typeof fetch;
 }): Promise<string | null> {
 	const code = new URLSearchParams(location.hash.slice(1)).get("code");
 	history.replaceState(null, "", location.pathname);
-	if (code) {
-		const response = await fetcher("/api/session", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ code }),
-		});
-		if (response.ok)
-			storage.setItem(TOKEN_KEY, (await response.json()).token as string);
+	try {
+		const store = storage();
+		if (code) {
+			const response = await fetcher("/api/session", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ code }),
+			});
+			if (response.ok)
+				store.setItem(TOKEN_KEY, (await response.json()).token as string);
+		}
+		return store.getItem(TOKEN_KEY);
+	} catch {
+		return null;
 	}
-	return storage.getItem(TOKEN_KEY);
 }
 
 /**
@@ -278,7 +306,7 @@ export async function launch(
 	for (;;) {
 		const answer = await api<
 			{ state: State; exit: Exit } | { needsConfirm: string[] }
-		>("POST", `/api/environments/${id}/launch`, body);
+		>("POST", environmentPath(id, "launch"), body);
 		if (!("needsConfirm" in answer)) return answer;
 		if (!(await confirm(answer.needsConfirm))) return null;
 		body = { confirmDrift: answer.needsConfirm };

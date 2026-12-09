@@ -10,7 +10,9 @@ import {
 	type EnvironmentForm,
 	type Exit,
 	editBody,
+	environmentPath,
 	errorText,
+	isId,
 	launch,
 	type ProxyForm,
 	proxyForm,
@@ -73,6 +75,8 @@ let opened: Environment | null = null;
 /** One list of events for each list request in flight. */
 const loading = new Set<EnvironmentEvent[]>();
 let loads = 0;
+/** Counts the forms opened and closed: an answer for an earlier one is dropped. */
+let form = 0;
 
 const time = (value: string | null) =>
 	value ? new Date(value).toLocaleString("zh-CN") : "从未";
@@ -178,8 +182,9 @@ function apply(event: EnvironmentEvent): boolean {
 
 function onEvent(event: EnvironmentEvent) {
 	for (const events of loading) events.push(event);
-	// One not listed here was made elsewhere.
-	if (!apply(event) && !loading.size) load().catch(showError);
+	const known = apply(event);
+	// A list already on its way may be older than the change.
+	if (event.change || (!known && !loading.size)) load().catch(showError);
 	if (event.warning) {
 		let warning = event.warning;
 		for (const { id } of environments)
@@ -208,7 +213,7 @@ function start(id: string) {
 // A key of its own: a launch still in flight must not swallow its stop.
 const stop = (id: string) =>
 	act(`stop ${id}`, async () => {
-		await api("POST", `/api/environments/${id}/stop`);
+		await api("POST", environmentPath(id, "stop"));
 		await load();
 	});
 
@@ -221,7 +226,7 @@ const remove = (id: string) =>
 			"移到废纸篓",
 		);
 		if (!confirmed) return;
-		await api("DELETE", `/api/environments/${id}`);
+		await api("DELETE", environmentPath(id));
 		await load();
 	});
 
@@ -301,7 +306,9 @@ function render() {
 				"li",
 				{},
 				element("span", {}, element("code", {}, id), ` ${error}`),
-				button("删除", () => remove(id), { disabled: busy.has(id) }),
+				...(isId(id)
+					? [button("删除", () => remove(id), { disabled: busy.has(id) })]
+					: []),
 			),
 		),
 	);
@@ -345,6 +352,7 @@ function fillProxy(proxy: ProxyForm) {
 	for (const key of ["host", "port", "username", "password"] as const)
 		input(key).value = proxy[key];
 	$("endpoint").hidden = proxy.scheme === "direct";
+	$("paste-error").hidden = true;
 }
 
 function formValues(): EnvironmentForm {
@@ -369,6 +377,7 @@ function details(list: string, entries: [string, string][]) {
 }
 
 function openForm(environment: Environment | null) {
+	form++;
 	opened = environment && structuredClone(environment);
 	$<HTMLFormElement>("form").reset();
 	$("error").hidden = true;
@@ -380,7 +389,6 @@ function openForm(environment: Environment | null) {
 	$("identity-options").hidden = !!environment;
 	$("saved").hidden = !environment;
 	$("password-hint").hidden = !environment;
-	$("paste-error").hidden = true;
 	$("system-proxies").replaceChildren();
 	$("exit").replaceChildren();
 	input("name").value = environment?.name ?? "";
@@ -400,28 +408,33 @@ function openForm(environment: Environment | null) {
 }
 
 function closeForm() {
+	form++;
 	opened = null;
 	$("form-view").hidden = true;
 	$("list-view").hidden = false;
 	// A password typed and not saved does not stay in the page.
 	$<HTMLFormElement>("form").reset();
+}
+
+function leaveForm() {
+	closeForm();
 	load().catch(showError);
 }
 
 function save(andStart: boolean) {
 	if (!$<HTMLFormElement>("form").reportValidity()) return;
+	// The fields do not hold what was pasted, and may still say direct.
+	if (!$("paste-error").hidden)
+		return showError(new Error("粘贴的代理地址没有填入，请先填好代理字段。"));
 	const editing = opened;
 	return act("save", async () => {
 		const values = formValues();
+		const patch = editing && editBody(editing, values);
 		const saved = editing
-			? await api<Environment>(
-					"PATCH",
-					`/api/environments/${editing.id}`,
-					editBody(editing, values),
-				)
+			? await api<Environment>("PATCH", environmentPath(editing.id), patch)
 			: await api<Environment>("POST", "/api/environments", createBody(values));
 		// A new proxy's exit is not the one last seen.
-		if (editing) exits.delete(saved.id);
+		if (patch?.proxy !== undefined) exits.delete(saved.id);
 		closeForm();
 		await load();
 		if (andStart) void start(saved.id);
@@ -435,7 +448,7 @@ function checkExit() {
 		$("exit").replaceChildren();
 		const exit = await api<Exit & { verdict: keyof typeof VERDICTS }>(
 			"POST",
-			`/api/environments/${id}/check`,
+			environmentPath(id, "check"),
 		);
 		exits.set(id, exit);
 		if (opened?.id !== id) return;
@@ -448,24 +461,25 @@ function checkExit() {
 	});
 }
 
-/** Pasted into the one field, an address fills the parts, and leaves it. */
+/**
+ * Pasted into the one field, an address fills the parts. The field is emptied
+ * either way: it is not a password field, and the text may hold one.
+ */
 function paste(text: string) {
-	const parts = splitProxy(text);
-	$("paste-error").hidden = !!parts || !text.trim();
-	if (!parts) return;
-	const current = proxyInputs().scheme;
-	fillProxy({
-		...parts,
-		scheme: parts.scheme ?? (current === "direct" ? "http" : current),
-	});
 	input("paste").value = "";
+	if (!text.trim()) return;
+	const parts = splitProxy(text);
+	if (parts) fillProxy(parts);
+	else $("paste-error").hidden = false;
 }
 
 function systemProxy() {
-	return act("system", async () => {
+	const asked = form;
+	return act(`system ${asked}`, async () => {
 		const { proxies } = await api<{
 			proxies: { scheme: "http" | "socks5"; host: string; port: number }[];
 		}>("GET", "/api/system-proxy");
+		if (form !== asked) return;
 		const fill = ({ scheme, host, port }: (typeof proxies)[number]) =>
 			fillProxy({
 				scheme,
@@ -489,19 +503,62 @@ function systemProxy() {
 	});
 }
 
+let stream: AbortController | null = null;
+let token = "";
+
+/** The event stream, then the list, so no change falls between them. */
+async function connect() {
+	if (stream) return;
+	const controller = new AbortController();
+	stream = controller;
+	const ended = () => {
+		if (!controller.signal.aborted) lost();
+	};
+	try {
+		const events = await request(
+			(path, init) => fetch(path, { ...init, signal: controller.signal }),
+			token,
+			"GET",
+			"/api/events",
+		);
+		if (!events.body) throw new ServiceLost();
+		readEvents(events.body, onEvent).then(ended, ended);
+	} catch (error) {
+		if (controller.signal.aborted) return;
+		throw error;
+	}
+	await load();
+}
+
+// A hidden tab holds no stream: each takes one of the few connections the
+// browser allows this origin, which every tab shares.
+function visibility() {
+	if (!document.hidden) return connect().catch(showError);
+	stream?.abort();
+	stream = null;
+}
+
 async function main() {
-	const token = await takeToken({
+	const taken = await takeToken({
 		location,
 		history,
-		storage: sessionStorage,
+		storage: () => sessionStorage,
 		fetcher: fetch,
 	});
-	if (!token) throw new ServiceLost();
+	if (!taken) throw new ServiceLost();
+	token = taken;
 	api = createApi((...args) => fetch(...args), token);
 
 	$("new").onclick = () => openForm(null);
-	$("back").onclick = closeForm;
-	$("cancel").onclick = closeForm;
+	$("back").onclick = leaveForm;
+	$("cancel").onclick = leaveForm;
+	$("paste-dismiss").onclick = () => {
+		$("paste-error").hidden = true;
+	};
+	// Fields filled by hand answer a paste that failed.
+	$("endpoint").oninput = () => {
+		$("paste-error").hidden = true;
+	};
 	$("save-start").onclick = () => save(true);
 	$("form").onsubmit = (event) => {
 		event.preventDefault();
@@ -513,19 +570,16 @@ async function main() {
 	input("paste").onchange = () => paste(input("paste").value);
 	input("paste").onpaste = (event) => {
 		event.preventDefault();
-		input("paste").value = event.clipboardData?.getData("text") ?? "";
-		paste(input("paste").value);
+		paste(event.clipboardData?.getData("text") ?? "");
 	};
 	for (const radio of document.getElementsByName("scheme"))
 		radio.onchange = () => {
 			$("endpoint").hidden = proxyInputs().scheme === "direct";
+			$("paste-error").hidden = true;
 		};
 
-	// Subscribed before the list is read, so no change falls between them.
-	const events = await request(fetch, token, "GET", "/api/events");
-	if (!events.body) throw new ServiceLost();
-	readEvents(events.body, onEvent).then(lost, lost);
-	await load();
+	document.addEventListener("visibilitychange", visibility);
+	await (document.hidden ? load() : connect());
 	$("list-view").hidden = false;
 }
 
@@ -535,7 +589,6 @@ main().then(
 	},
 	(error) => {
 		$("connecting").hidden = true;
-		// Before the page is up, any failure is the service's not being there.
-		showError(error instanceof TypeError ? new ServiceLost() : error);
+		showError(error);
 	},
 );

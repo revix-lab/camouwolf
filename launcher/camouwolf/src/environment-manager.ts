@@ -44,6 +44,8 @@ export interface EnvironmentEvent {
 	state: EnvironmentState;
 	exit?: IdentityLaunch["exit"];
 	warning?: string;
+	/** Set when what `list()` shows changed, not only the state. */
+	change?: "created" | "updated" | "deleted";
 }
 
 /** An environment as it may be shown: its proxy without the password. */
@@ -201,7 +203,7 @@ export class EnvironmentManager extends EventEmitter {
 				proxy,
 				identity,
 			});
-			if (warning) this.announce(environment.id, "stopped", undefined, warning);
+			this.announce(environment.id, "stopped", undefined, warning, "created");
 			return this.summary(environment);
 		});
 	}
@@ -239,6 +241,7 @@ export class EnvironmentManager extends EventEmitter {
 					environment.proxy = proxy;
 				}
 				await this.store.write(environment);
+				this.announce(id, this.state(id), undefined, undefined, "updated");
 				return this.summary(environment);
 			});
 		});
@@ -355,7 +358,9 @@ export class EnvironmentManager extends EventEmitter {
 				} catch {
 					// An unreadable environment is deleted under its id alone.
 				}
-				return this.store.moveToTrash(id, name);
+				const moved = await this.store.moveToTrash(id, name);
+				this.announce(id, "stopped", undefined, undefined, "deleted");
+				return moved;
 			});
 		});
 	}
@@ -627,10 +632,12 @@ export class EnvironmentManager extends EventEmitter {
 		state: EnvironmentState,
 		exit?: IdentityLaunch["exit"],
 		warning?: string,
+		change?: EnvironmentEvent["change"],
 	): void {
 		const event: EnvironmentEvent = { type: "environment", id, state };
 		if (exit) event.exit = exit;
 		if (warning) event.warning = warning;
+		if (change) event.change = change;
 		this.logger(`environment ${id}: ${state}${warning ? `; ${warning}` : ""}`);
 		this.emit("environment", event);
 	}
