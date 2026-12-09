@@ -566,6 +566,7 @@ describe("camoucore-mcp tools", () => {
 				...(context && {
 					environments: {
 						hold: () => ({ release: () => undefined }),
+						free: async () => undefined,
 						open: async () => ({
 							context: context as unknown as BrowserContext,
 							visible: false,

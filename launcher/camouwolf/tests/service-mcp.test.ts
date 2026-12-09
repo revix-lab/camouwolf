@@ -357,6 +357,145 @@ it("holds the environment before its permission grant has finished", async () =>
 	}
 });
 
+it("releases a cancelled takeover before either bridge opens the environment again", async () => {
+	const { context, id, manager } = await mockEnvironment("running");
+	await fixture.launch();
+	const { client: owner } = await connect([
+		"--allowed-domains",
+		"https://fixture.invalid",
+	]);
+	const { client: peer } = await connect();
+
+	const entering = Promise.withResolvers<void>();
+	const allow = Promise.withResolvers<void>();
+	const created =
+		Promise.withResolvers<Awaited<ReturnType<typeof context.newPage>>>();
+	const newPage = context.newPage.bind(context);
+	vi.spyOn(context, "newPage").mockImplementationOnce(async () => {
+		entering.resolve();
+		await allow.promise;
+		const tab = await newPage();
+		created.resolve(tab);
+		return tab;
+	});
+
+	const open = { environment: id, take_over: true };
+	const abort = new AbortController();
+	const opening = owner.callTool(
+		{ name: "session_open", arguments: open },
+		undefined,
+		{
+			signal: abort.signal,
+			timeout: 5000,
+		},
+	);
+	void opening.catch(() => undefined);
+	const contextListeners = context.listenerCount("close");
+	try {
+		await deadline(entering.promise, "the takeover tab creation");
+		abort.abort(new Error("the agent cancelled this open"));
+		await expect(opening).rejects.toThrow("the agent cancelled this open");
+		await owner.listTools();
+		allow.resolve();
+		const tab = await deadline(created.promise, "the cancelled takeover tab");
+		await nextTurn();
+		expect
+			.soft(
+				["close", "popup", "framenavigated"].map((event) =>
+					tab.listenerCount(event),
+				),
+			)
+			.toEqual([0, 0, 0]);
+		expect.soft(context.listenerCount("close")).toBe(contextListeners);
+		expect(manager.stop).not.toHaveBeenCalled();
+
+		const retried = await call(owner, "session_open", open);
+		expect.soft(retried.isError, retried.text).toBe(false);
+		if (!retried.isError) {
+			expect(
+				(
+					await call(owner, "session_close", {
+						session_id: retried.json.session_id,
+					})
+				).json,
+			).toEqual({ closed: true });
+		}
+		const takeover = await call(peer, "session_open", open);
+		expect(takeover.isError, takeover.text).toBe(false);
+	} finally {
+		allow.resolve();
+		await opening.catch(() => undefined);
+	}
+});
+
+it.each([
+	"stopped by the peer",
+	"still failing",
+	"relaunched by the person",
+] as const)("retries the failed setup rollback when the environment is %s", async (mode) => {
+	const { id, manager, context } = await mockEnvironment();
+	const original = context as unknown as BrowserContext;
+	vi.spyOn(context, "newCDPSession").mockRejectedValueOnce(
+		new Error("fixture permission setup failed"),
+	);
+	const stopFailed = new TypeError("fixture rollback failed");
+	manager.stop.mockRejectedValueOnce(stopFailed);
+	await fixture.launch();
+	const { client: owner } = await connect();
+	const { client: peer } = await connect();
+	const failed = await call(owner, "session_open", { environment: id });
+	expect(failed.isError, failed.text).toBe(true);
+	expect(manager.stop).toHaveBeenCalledExactlyOnceWith(id, {
+		context: original,
+	});
+
+	if (mode === "still failing") {
+		manager.stop.mockRejectedValueOnce(stopFailed);
+		const refused = await call(peer, "session_open", { environment: id });
+		expect(refused).toMatchObject(heldEnvironment(id));
+		expect(manager.stop).toHaveBeenCalledTimes(2);
+		expect(manager.stop).toHaveBeenNthCalledWith(2, id, { context: original });
+		expect(manager.launch).toHaveBeenCalledTimes(1);
+		return;
+	}
+
+	const stopped = await call(peer, "environment_stop", { id });
+	expect(stopped.json).toEqual({ stopped: id });
+	expect(manager.state(id)).toBe("stopped");
+
+	if (mode === "relaunched by the person") {
+		const relaunched = await call(peer, "environment_launch", { id });
+		expect(relaunched.isError, relaunched.text).toBe(false);
+		const replacement = await launcher.NewBrowser(chromium, {
+			persistent_context: true,
+			user_data_dir: fixture.sandbox,
+		});
+		const closeReplacement = vi.spyOn(replacement, "close");
+		const replacementContext = replacement as unknown as BrowserContext;
+		manager.running.mockReturnValue({
+			context: replacementContext,
+			headless: true,
+		});
+		manager.stop.mockImplementationOnce(async (_, options) => {
+			if (!options?.context || options.context === replacementContext)
+				await replacement.close();
+		});
+		const takeover = await call(peer, "session_open", {
+			environment: id,
+			take_over: true,
+		});
+		expect.soft(takeover.isError, takeover.text).toBe(false);
+		expect(manager.stop).toHaveBeenNthCalledWith(3, id, { context: original });
+		expect(closeReplacement).not.toHaveBeenCalled();
+		return;
+	}
+
+	const opened = await call(peer, "session_open", { environment: id });
+	expect.soft(opened.isError, opened.text).toBe(false);
+	expect(manager.stop).toHaveBeenNthCalledWith(3, id, { context: original });
+	expect(manager.launch).toHaveBeenCalledTimes(2);
+});
+
 it("releases a busy takeover after its last action settles following disconnect", async () => {
 	const { context, id, manager } = await mockEnvironment("running");
 	const service = await fixture.launch();
