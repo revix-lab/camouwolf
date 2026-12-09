@@ -6,10 +6,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Camouwolf } from "camouwolf";
 import { addonsDeps } from "camouwolf/camouwolf/addons.js";
 import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
-import { MACOS_RECORD } from "../../launcher/camouwolf/tests/macOS-record.mjs";
 import { runService } from "camouwolf/camouwolf/service-cli.js";
 import { utilsDeps } from "camouwolf/camouwolf/utils.js";
 import { Geolocation, Locale } from "camouwolf/locales.js";
+import { MACOS_RECORD } from "../../launcher/camouwolf/tests/macOS-record.mjs";
 
 const [root, trash, logFile] = process.argv.slice(2);
 const launchOptions = JSON.parse(
