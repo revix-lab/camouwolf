@@ -336,6 +336,13 @@ type Content =
 	| { type: "image"; data: string; mimeType: string };
 export type ToolResult = { content: Content[]; isError?: boolean };
 
+/**
+ * How each tab leaves the one session it belongs to. Process-wide: the
+ * service runs a server per bridge, and two bridges' sessions see the same
+ * tabs of a shared environment.
+ */
+const tabs = new WeakMap<Page, () => void>();
+
 export function createServer(
 	launcher: Launcher,
 	browserType: BrowserType,
@@ -390,8 +397,6 @@ export function createServer(
 		Page,
 		{ blocked?: string; disallowedCommits: number }
 	>();
-	/** How each tab leaves the one session it belongs to. */
-	const tabs = new WeakMap<Page, () => void>();
 
 	// Every result passes through redaction, so a secret the page shows back
 	// (a field's value in the snapshot, an echo in an error) reaches the model
