@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Secrets, totp } from "../../src/mcp/secrets.js";
 import {
+	AGENT_GRANTS,
 	createServer,
 	type Launcher,
 	type ServerOptions,
@@ -750,31 +751,26 @@ describe("camoucore-mcp tools", () => {
 	});
 });
 
-it("grants exactly the documented permissions through the browser CDP session", async () => {
+it("sends the agent grant descriptors through the browser CDP session", async () => {
 	calls.length = 0;
 	const mcp = await connect();
 	try {
 		await open(mcp);
-		expect(
-			pageCalls("Browser.setPermission").map(({ params }) => params),
-		).toEqual(
-			[
-				"geolocation",
-				"notifications",
-				"background-sync",
-				"accelerometer",
-				"gyroscope",
-				"magnetometer",
-				"ambient-light-sensor",
-				"clipboard-write",
-				"payment-handler",
-				"storage-access",
-				"screen-wake-lock",
-			].map((name) => ({
-				permission: { name },
+		const grants = pageCalls("Browser.setPermission").map(
+			({ params }) => params,
+		);
+		expect(grants).toEqual(
+			AGENT_GRANTS.map((permission) => ({
+				permission,
 				setting: "granted",
 				browserContextId: "fixture-context",
 			})),
+		);
+		expect(grants.map(({ permission }) => permission.name)).not.toContain(
+			"camera",
+		);
+		expect(grants.map(({ permission }) => permission.name)).not.toContain(
+			"microphone",
 		);
 		expect(pageCalls("detachBrowserCDP")).toHaveLength(0);
 	} finally {

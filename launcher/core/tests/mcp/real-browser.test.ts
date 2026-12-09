@@ -17,27 +17,15 @@ const executable = process.env.CAMOUWOLF_EXECUTABLE_PATH;
 if (!executable)
 	throw new Error("Set CAMOUWOLF_EXECUTABLE_PATH for the browser smoke test");
 
-const GRANTS = [
+const GRANTED = [
 	"geolocation",
-	"notifications",
-	"background-sync",
-	"accelerometer",
-	"gyroscope",
-	"magnetometer",
-	"ambient-light-sensor",
-	"clipboard-write",
-	"payment-handler",
-	"storage-access",
-	"screen-wake-lock",
-];
-const EXCLUDED = [
-	"camera",
-	"microphone",
 	"local-fonts",
 	"clipboard-read",
-	"midi",
-	"local-network-access",
+	"notifications",
+	"local-network",
+	"loopback-network",
 ];
+const PROMPT = ["camera", "microphone"];
 
 const PASSWORD = "correct-horse-battery";
 
@@ -46,19 +34,11 @@ const PAGES: Record<string, string> = {
 	"/permissions": `<!doctype html><title>Permission probe</title><p id="result">Pending</p>
 <script>
 (async () => {
-	const names = ${JSON.stringify([...GRANTS, ...EXCLUDED])};
+	const names = ${JSON.stringify([...GRANTED, ...PROMPT])};
 	const states = await Promise.all(names.map(async (name) => {
 		try { return name + "=" + (await navigator.permissions.query({name})).state; }
 		catch { return name + "=unqueryable"; }
 	}));
-	const probe = (name, read) => Promise.race([
-		Promise.resolve().then(read).then(() => name + "=resolved", () => name + "=rejected"),
-		new Promise((resolve) => setTimeout(() => resolve(name + "=pending"), 350)),
-	]);
-	states.push(...await Promise.all([
-		probe("fonts-read", () => window.queryLocalFonts()),
-		probe("clipboard-readText", () => navigator.clipboard.readText()),
-	]));
 	document.getElementById("result").textContent = states.join(" ") + " probe-complete";
 })();
 </script>`,
@@ -469,7 +449,7 @@ describe("camouwolf mcp against the local browser", () => {
 	it.each([
 		"temporary",
 		"environment",
-	] as const)("grants only agent permissions in a %s session", async (mode) => {
+	] as const)("grants agent permissions while camera and microphone stay prompt in a %s session", async (mode) => {
 		const id = mode === "environment" ? await createEnvironment() : undefined;
 		const { session_id } = await tool(
 			"session_open",
@@ -477,23 +457,10 @@ describe("camouwolf mcp against the local browser", () => {
 		);
 		try {
 			const snapshot = await permissionSnapshot(session_id);
-			for (const name of GRANTS)
-				expect
-					.soft(snapshot)
-					.toContain(
-						`${name}=${name === "ambient-light-sensor" ? "unqueryable" : "granted"}`,
-					);
-			for (const name of EXCLUDED)
-				expect
-					.soft(snapshot)
-					.toContain(
-						name === "local-network-access" &&
-							snapshot.includes(`${name}=unqueryable`)
-							? `${name}=unqueryable`
-							: `${name}=prompt`,
-					);
-			expect(snapshot).toMatch(/fonts-read=(pending|rejected)/);
-			expect(snapshot).toMatch(/clipboard-readText=(pending|rejected)/);
+			for (const name of GRANTED)
+				expect.soft(snapshot).toContain(`${name}=granted`);
+			for (const name of PROMPT)
+				expect.soft(snapshot).toContain(`${name}=prompt`);
 		} finally {
 			await tool("session_close", { session_id });
 		}
