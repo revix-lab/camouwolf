@@ -14,6 +14,7 @@ process and its clients.
 | `camouwolf service start` | The same, without opening the page. |
 | `camouwolf service stop` | Asks the service to stop through its API and prints the outcome, non-zero when an environment did not stop. It waits until that service is gone and never signals a pid. |
 | `camouwolf service status` | One of three states, as below; when running, its port and pid and how many environments run. Never the token. |
+| `camouwolf mcp` | An agent's MCP server on stdio: a bridge to the service's `/mcp`, starting the service as `start` does. See [Agent access](#agent-access). |
 | `camouwolf service run` | The service itself, in this process; `ui` and `start` run it detached. It refuses to run while `DEBUG` or `NODE_DEBUG` is set. |
 
 Each takes `--root <dir>`, for a store other than the default, and `--log
@@ -124,6 +125,138 @@ store root (~/Library/Application Support/camouwolf/)
   no proxy (`NODE_USE_ENV_PROXY` is not followed), never following a redirect,
   and reading at most 64 KB of answer. A request is given up at its deadline
   however its answer trickles in, and each probe gets only the time left.
+
+## Agent access
+
+`camouwolf mcp` is a bridge, not a server. It takes the arguments it always
+took (`--secrets`, `--allowed-domains`, `--profile`, `--uploads`), plus `--root`
+and `--log` as the other commands do. It ensures the service runs, as `start`
+does, then carries MCP between its stdin and stdout and the service's `/mcp`.
+The service runs the MCP server, the same `createServer` from
+`launcher/core/src/mcp/server.ts`, one instance per bridge connection, so the
+tools are the browser tools plus the environment tools below.
+`launcher/camouwolf/src/service-mcp.ts` is that side, and `mcp-bridge.ts` the
+bridge.
+
+**Transport.** One bridge is one HTTP/1.1 exchange, `POST /mcp`, held open
+both ways: the request body is the bridge's stdin, the response body is its
+stdout, each newline-delimited JSON-RPC, the framing of the SDK's stdio
+transport, which the service runs on the request and the response. The MCP
+SDK's streamable HTTP transport was not taken: it has no connection whose
+end means the client is gone, so a bridge killed with SIGKILL would leave its
+sessions, and the browsers it launched, running until a timeout. Here the
+connection is the session, and its end is the end of everything it opened.
+
+**One pipeline.** `/mcp` takes the path every `/api/` request does: duplicate
+headers, `Host`, `Origin`, `Sec-Fetch-Site`, the token, then 503 while the
+service starts or stops. It reads no body up front: the body is the stream.
+Its response headers go out at once; Node's `requestTimeout` does not end a
+request whose response has begun, so an idle session lasts (checked with a
+3 s timeout checked every 500 ms).
+The bridge reads the token from `service.json` (0600) and sends it in
+`X-Camouwolf-Token`, as every client does; it is in no argument list, no
+child's environment and no log. The bridge follows the client rules above:
+`node:http` to 127.0.0.1 through no proxy, no redirect, and a deadline on
+the service's answer to the request, after which the exchange is the stream.
+
+**Arguments.** The bridge sends its arguments, with each path made absolute,
+as base64url JSON in `X-Camouwolf-Mcp`. The service checks them before it
+answers 200, as `camoucore-mcp` checks its own: the secrets file must be the
+owner's alone (0600) and JSON, and `--profile` and `--uploads`
+directories. A bad argument is a 400 the bridge prints, and it
+exits 2. The secrets file's values are read by the service and never cross
+the connection or reach a log; a file that is not JSON is refused without
+quoting it.
+
+**Environment tools.** `environment_list`, `environment_create`,
+`environment_update`, `environment_delete`, `environment_check`,
+`environment_launch` and `environment_stop` call the one `EnvironmentManager`,
+as the page does, with the same body shapes and refusals (`state`, `moved`,
+`in-use`, `invalid`, an unknown id). An environment is shown as the page
+shows it, its proxy without the password: an agent can set a password and
+never read one. `environment_launch` launches for the person, as the page's
+button does; a session on an environment is `session_open` with
+`environment`. Errors follow the API's rule: a manager refusal keeps its
+message and code (`state`, `moved`, `in-use`, `invalid`, `failed`), and
+anything else is a fixed message naming only its class. Every refusal an
+agent gets carries a `code` when its error has one.
+
+**Sessions on an environment.** `session_open { environment }` launches a
+stopped environment through the manager and drives its context: the agent
+launched it, so the session owns it. If the environment is not stopped, the
+session is refused with its state, and the agent can wait, or open again with
+`take_over: true` to drive the context that runs, which it then does not own.
+A changed host fact is refused with the keys to pass in `confirm_drift`, as
+the page's launch does.
+
+**Permissions.** A context an agent session launched, temporary or an
+environment, is granted these at once, each with CDP's
+`Browser.setPermission` (`core/src/permissions.ts`), so a page's request for
+them needs no person: `geolocation` (the identity's,
+spoofed), `notifications`, `background-sync`, `accelerometer`, `gyroscope`,
+`magnetometer`, `ambient-light-sensor`, `clipboard-write`, `payment-handler`,
+`storage-access` and `screen-wake-lock`. It is an allow-list, `AGENT_PERMISSIONS`
+in `server.ts`: what a later Playwright adds stays `prompt` until it is
+decided. The rest stay `prompt` because a grant would hand a page this Mac's
+own data with no one asked: `camera` and `microphone` its devices,
+`local-fonts` its installed fonts (no patch spoofs `queryLocalFonts`),
+`clipboard-read` whatever the person copied, `local-network-access` its
+network, `midi` and `midi-sysex` its attached devices by name
+([`agent-permissions-are-an-allow-list`](../ci/tribal-rules.yml)). Not
+Playwright's `grantPermissions`: it denies every permission it does not
+name, so a page would read `denied` for a camera it was never asked about,
+where `setPermission` leaves the rest `prompt`
+([`agent-grants-leave-the-rest-prompt`](../ci/tribal-rules.yml)). The CDP
+session that set them stays attached until the browser ends, since Chromium
+drops a session's overrides when it detaches. A grant is the context's for
+that run only, never written to the profile: measured on the build, the
+profile's Preferences hold no permission exception after an agent session,
+and the person launching the same environment later reads `prompt`. A
+context the agent took over is the person's, and is granted nothing.
+
+**Lifecycle and ownership.**
+
+- A bridge's connection ending, by the agent exiting, a kill or stdin
+  closing, closes every session it opened: temporary browsers close,
+  environments its sessions launched are stopped through the manager, and
+  taken-over contexts are left as they are.
+- `session_close` does the same for one session.
+- A session stops the launch it made, never whatever runs under that id
+  later: the manager's stop takes the context the session launched and, in
+  its queue, does nothing if the environment's context is another by then.
+  So a person who stopped and relaunched an environment an agent launched
+  keeps their launch when the agent leaves.
+- An environment the person launched and an agent took over keeps running
+  when the agent leaves. One the agent launched stops when its session ends,
+  as it does when the person stops it from the page: its sessions then end,
+  including another agent's take-over of it.
+- Closing a server instance's sessions first refuses new `session_open`
+  calls, then waits for those under way, then closes what they opened: an
+  open still launching when the bridge goes or the service stops is closed
+  too, not left running unowned.
+- The shutdown closes every MCP connection first, its sessions as above, and
+  ends its response, before `stopAll()`. It waits up to 10 s for the
+  sessions to close; a temporary browser still closing then is ended with
+  the service's process, as Playwright ends the browsers it launched. A
+  bridge whose connection ends from the service side, or whose service dies,
+  prints that the service closed the connection and exits 1; it never waits
+  for one to come back.
+- Temporary browsers, like environments, are launched with Playwright's
+  signal handlers off, so a signal reaches the service's one shutdown.
+- Every environment launch, an agent's included, is the manager's, so one
+  profile never has two contexts: a second session on a running environment
+  is a take-over of the one context, not a launch.
+
+**Concurrency.** Each connection has its own server instance and its own
+sessions; one bridge cannot name another's session. Operations on one
+environment still run one at a time in the manager's queue, whoever sent
+them.
+
+**Nothing raw leaves the service.** No tool returns, and no MCP code reaches
+for, a context's `browser()`, a websocket or CDP endpoint, a CDP session or a
+debugging port: the tools act on pages only. A raw Playwright object would let
+a caller open a context with its own proxy credentials past every check here
+([`mcp-hands-out-no-raw-browser`](../ci/tribal-rules.yml)).
 
 ## Requests
 

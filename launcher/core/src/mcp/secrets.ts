@@ -150,7 +150,15 @@ export class Secrets {
 				`${file} can be read by other users. \`chmod 600 ${file}\` makes it the owner's alone.`,
 			);
 		}
-		return new Secrets(JSON.parse(fs.readFileSync(file, "utf8")));
+		let parsed: Record<string, Record<string, Value>>;
+		try {
+			parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		} catch (error) {
+			// JSON.parse quotes the text around a fault, which is a secret's value.
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new Error(`${file} is not JSON.`);
+		}
+		return new Secrets(parsed);
 	}
 
 	get empty(): boolean {

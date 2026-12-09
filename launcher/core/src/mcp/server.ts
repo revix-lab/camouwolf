@@ -26,6 +26,7 @@ import type {
 import { z } from "zod";
 
 import { LAUNCHER_ROOT } from "../data.js";
+import { grantPermissions } from "../permissions.js";
 import { redactValue, Secrets, UrlPattern } from "./secrets.js";
 import { findInTree } from "./tree.js";
 
@@ -148,9 +149,68 @@ function uploadable(dir: string, name: string): string {
 	return file;
 }
 
+/**
+ * Granted to every context an agent session launches, so a page's request for
+ * them needs no person. An allow-list: a permission a later Playwright adds
+ * stays `prompt` until someone decides on it here. Left out because a grant
+ * would hand a page this Mac's own data unasked: camera and microphone (its
+ * devices), local-fonts (its installed fonts; no patch spoofs
+ * queryLocalFonts), clipboard-read (what the person copied),
+ * local-network-access (its network), midi and midi-sysex (its devices by
+ * name). docs/SERVICE.md, "Permissions".
+ */
+export const AGENT_PERMISSIONS = [
+	"geolocation",
+	"notifications",
+	"background-sync",
+	"accelerometer",
+	"gyroscope",
+	"magnetometer",
+	"ambient-light-sensor",
+	"clipboard-write",
+	"payment-handler",
+	"storage-access",
+	"screen-wake-lock",
+];
+
+/** A session's hold on a saved environment's running context. */
+export interface EnvironmentSession {
+	/** The tools act on its pages; it is never handed to the agent. */
+	context: BrowserContext;
+	/** This session launched it: it is granted AGENT_PERMISSIONS and stopped by release. */
+	launched: boolean;
+	/** It has a window a person can see, for hand_off. */
+	visible: boolean;
+	/** At the session's end: stop the launch it made, or leave a take-over as it was. */
+	release(): Promise<void>;
+}
+
+/** Sessions on saved environments, which a launcher's service provides. */
+export interface EnvironmentSessions {
+	/**
+	 * Launch a stopped environment for a session, or with `takeOver` hold the
+	 * one running; one not stopped is refused otherwise.
+	 */
+	open(
+		id: string,
+		options: { visible: boolean; takeOver: boolean; confirmDrift?: string[] },
+	): Promise<EnvironmentSession>;
+}
+
+interface OpenArgs {
+	os?: "windows" | "macos" | "linux" | undefined;
+	visible?: boolean | undefined;
+	humanize?: boolean | undefined;
+	passthrough?: boolean | undefined;
+	profile?: boolean | undefined;
+	environment?: string | undefined;
+	take_over?: boolean | undefined;
+	confirm_drift?: string[] | undefined;
+}
+
 interface Session {
 	id: string;
-	/** Closes the browser, and removes a profile copy. */
+	/** Closes the browser, and removes a profile copy; for an environment, releases it. */
 	close(): Promise<void>;
 	/** Every open tab, oldest first; `page` is the one the tools act on. */
 	pages: Page[];
@@ -199,12 +259,16 @@ export interface ServerOptions {
 	 * is no upload_file, since a page could otherwise be sent any file here.
 	 */
 	uploads?: string;
+	/** Added to every launch's options, as a service's own signal handling. */
+	launchOptions?: Record<string, unknown>;
+	/** With it, session_open takes `environment`. */
+	environments?: EnvironmentSessions;
 }
 
 type Content =
 	| { type: "text"; text: string }
 	| { type: "image"; data: string; mimeType: string };
-type ToolResult = { content: Content[]; isError?: boolean };
+export type ToolResult = { content: Content[]; isError?: boolean };
 
 export function createServer(
 	launcher: Launcher,
@@ -214,10 +278,23 @@ export function createServer(
 		allowedDomains = [],
 		profile,
 		uploads,
+		launchOptions = {},
+		environments,
 	}: ServerOptions = {},
-): { server: McpServer; closeAll(): Promise<void> } {
+): {
+	server: McpServer;
+	/** Refuse new sessions, wait for those opening, and close every one. */
+	closeAll(): Promise<void>;
+	/** A tool result as this server's own: redacted, an error with its code. */
+	answer(value: object): ToolResult;
+	refuse(error: unknown): ToolResult;
+} {
 	const { PRODUCT } = launcher;
 	const sessions = new Map<string, Session>();
+	// session_open calls under way: closeAll waits for them, and closes what
+	// they open, so none leaves a browser no one closes.
+	const opening = new Set<Promise<unknown>>();
+	let shuttingDown = false;
 	const allowed = allowedDomains.map((pattern) => new UrlPattern(pattern));
 	const isAllowed = (url: string) =>
 		!allowed.length ||
@@ -248,9 +325,13 @@ export function createServer(
 		],
 	});
 	const refuse = (error: unknown): ToolResult => {
-		const failure = error as Error;
+		const failure = error as Error & { code?: unknown };
 		const text = JSON.stringify(
-			{ error: failure.name, message: failure.message },
+			{
+				error: failure.name,
+				...(typeof failure.code === "string" ? { code: failure.code } : {}),
+				message: failure.message,
+			},
 			null,
 			2,
 		);
@@ -270,8 +351,13 @@ export function createServer(
 		if (frame) throw outside(frame.url());
 	};
 
-	/** The tool boundary applies to committed documents, including subframes. */
-	function watch(session: Session, page: Page): void {
+	/**
+	 * The tool boundary applies to committed documents, including subframes.
+	 * `popups`: follow the tabs this one opens, for a session on a context it
+	 * shares with the person, whose own tabs are not the session's.
+	 */
+	function watch(session: Session, page: Page, popups = false): void {
+		if (popups) page.on("popup", (opened) => watch(session, opened, true));
 		session.pages.push(page);
 		page.on("close", () => {
 			session.pages = session.pages.filter((open) => open !== page);
@@ -404,6 +490,14 @@ export function createServer(
 					? " `profile` runs on a copy of the person's own browser profile, signed in where " +
 						"they are; nothing the session changes is saved back. Use passthrough with it, " +
 						"since the sites know that profile with this machine's fingerprint."
+					: "") +
+				(environments
+					? " `environment` opens the session on a saved environment instead, by its id from " +
+						"environment_list, with its own identity, proxy and profile. One that is not stopped " +
+						"is refused unless `take_over` is true, which drives its running browser in a new " +
+						"tab and leaves it running afterwards; one this session launches stops when the " +
+						"session ends. A launch refused for a changed host fact names the keys to pass in " +
+						"`confirm_drift`."
 					: ""),
 			inputSchema: {
 				os: z.literal("macos").optional(),
@@ -411,16 +505,38 @@ export function createServer(
 				humanize: z.boolean().optional(),
 				passthrough: z.boolean().optional(),
 				...(profile ? { profile: z.boolean().optional() } : {}),
+				...(environments
+					? {
+							environment: z.string().optional(),
+							take_over: z.boolean().optional(),
+							confirm_drift: z.array(z.string()).optional(),
+						}
+					: {}),
 			},
 			annotations: { title: "Open a browser session", openWorldHint: true },
 		},
-		async (args: {
-			os?: "windows" | "macos" | "linux" | undefined;
-			visible?: boolean | undefined;
-			humanize?: boolean | undefined;
-			passthrough?: boolean | undefined;
-			profile?: boolean | undefined;
-		}) => {
+		(args: OpenArgs) => {
+			if (shuttingDown)
+				return refuse(
+					new Error("The server is closing, so it opens no session."),
+				);
+			const opened = (
+				args.environment === undefined ? openTemporary : openOnEnvironment
+			)(args);
+			opening.add(opened);
+			void opened.finally(() => opening.delete(opened));
+			return opened;
+		},
+	);
+
+	async function openTemporary(args: OpenArgs): Promise<ToolResult> {
+		if (args.take_over !== undefined || args.confirm_drift !== undefined)
+			return refuse(
+				new Error(
+					"take_over and confirm_drift are for a session on an environment.",
+				),
+			);
+		{
 			const {
 				os: identityOs,
 				visible = false,
@@ -469,6 +585,7 @@ export function createServer(
 					copy = copyProfile(profile);
 				}
 				launched = await launcher.NewBrowser(browserType, {
+					...launchOptions,
 					headless: !visible,
 					humanize,
 					...(identityOs === undefined ? {} : { os: identityOs }),
@@ -483,6 +600,7 @@ export function createServer(
 				const page = context
 					? (context.pages()[0] ?? (await context.newPage()))
 					: await (browser as Browser).newPage();
+				await grantPermissions(page, AGENT_PERMISSIONS);
 				const session: Session = {
 					id: randomUUID(),
 					// The copy goes once close() returns, when the browser has
@@ -521,8 +639,57 @@ export function createServer(
 				await removeCopy();
 				return refuse(error);
 			}
-		},
-	);
+		}
+	}
+
+	/**
+	 * A session on a saved environment: launched for it, and granted as any
+	 * agent launch, or a take-over of the running one in a new tab, granted
+	 * nothing, whose other tabs are the person's and not the session's.
+	 */
+	async function openOnEnvironment(args: OpenArgs): Promise<ToolResult> {
+		if (args.os !== undefined || args.passthrough || args.profile)
+			return refuse(
+				new Error(
+					"An environment has its own identity and profile, so it takes no os, passthrough or profile.",
+				),
+			);
+		let held: EnvironmentSession | undefined;
+		try {
+			held = await (environments as EnvironmentSessions).open(
+				args.environment as string,
+				{
+					visible: args.visible ?? false,
+					takeOver: args.take_over ?? false,
+					confirmDrift: args.confirm_drift,
+				},
+			);
+			const { context, launched } = held;
+			const page = launched
+				? (context.pages()[0] ?? (await context.newPage()))
+				: await context.newPage();
+			if (launched) await grantPermissions(page, AGENT_PERMISSIONS);
+			const release = held.release;
+			const session: Session = {
+				id: randomUUID(),
+				close: release,
+				pages: [],
+				page,
+				visible: held.visible,
+			};
+			watch(session, page, !launched);
+			if (launched) context.on("page", (opened) => watch(session, opened));
+			sessions.set(session.id, session);
+			context.on("close", () => sessions.delete(session.id));
+			return answer({
+				session_id: session.id,
+				...(launched ? {} : { taken_over: true }),
+			});
+		} catch (error) {
+			await held?.release().catch(() => undefined);
+			return refuse(error);
+		}
+	}
 
 	// A web page only: file:, about:, data: and javascript: URLs would hand the
 	// agent the machine's files and the browser's own internals.
@@ -1024,9 +1191,13 @@ export function createServer(
 	return {
 		server,
 		closeAll: async () => {
+			shuttingDown = true;
+			while (opening.size) await Promise.allSettled([...opening]);
 			await Promise.allSettled(
 				[...sessions.values()].map((session) => session.close()),
 			);
 		},
+		answer,
+		refuse,
 	};
 }

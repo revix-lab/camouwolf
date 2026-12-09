@@ -18,6 +18,8 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { serverOptions } from "../../core/src/mcp/cli.js";
+import type { ServerOptions } from "../../core/src/mcp/server.js";
 import {
 	EnvironmentError,
 	type EnvironmentEvent,
@@ -33,6 +35,7 @@ import {
 	type ServiceState,
 	TOKEN_HEADER,
 } from "./service-client.js";
+import { mcpConnections } from "./service-mcp.js";
 import { Camouwolf } from "./sync_api.js";
 import { browserExecutable } from "./utils.js";
 
@@ -73,6 +76,8 @@ export type ServiceManager = Pick<
 	| "stop"
 	| "stopAll"
 	| "runningCount"
+	| "state"
+	| "contextOf"
 	| "on"
 	| "off"
 >;
@@ -121,11 +126,12 @@ const ANSWER_WAIT_MS = 2000;
 const CODE_LENGTH = 43;
 // macOS opens and flocks in one call with it; Node does not name it.
 const O_EXLOCK = 0x20;
-const ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+export const ID =
+	"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
 
 // Playwright's own handlers would exit on a signal before the service's
 // shutdown removes its files: the service handles every signal itself.
-const OWN_SIGNALS = {
+export const OWN_SIGNALS = {
 	handleSIGINT: false,
 	handleSIGTERM: false,
 	handleSIGHUP: false,
@@ -163,7 +169,7 @@ const proxyBody = z.union([
 		})
 		.strict(),
 ]);
-const createBody = z
+export const createBody = z
 	.object({
 		name: z.string(),
 		memo: z.string().optional(),
@@ -173,14 +179,14 @@ const createBody = z
 		window: z.tuple([z.number().int(), z.number().int()]).optional(),
 	})
 	.strict();
-const updateBody = z
+export const updateBody = z
 	.object({
 		name: z.string().optional(),
 		memo: z.string().optional(),
 		proxy: proxyBody.optional(),
 	})
 	.strict();
-const launchBody = z
+export const launchBody = z
 	.object({ confirmDrift: z.array(z.string()).optional() })
 	.strict();
 const sessionBody = z.object({ code: z.string() }).strict();
@@ -204,13 +210,28 @@ interface Route {
 	public?: true;
 	/** Taken once the shutdown has begun: only stop, which then joins it. */
 	whileStopping?: true;
+	/** Its body is a stream the route reads itself, not read up front: /mcp. */
+	stream?: true;
 	body?: z.ZodTypeAny;
 	run(request: {
 		id: string;
 		body: any;
+		request: IncomingMessage;
 		response: ServerResponse;
 	}): Promise<Reply> | Reply;
 }
+
+/** The bridge's arguments in X-Camouwolf-Mcp, every path absolute. */
+const MCP_HEADER = "x-camouwolf-mcp";
+const absolute = z.string().refine(path.isAbsolute, "an absolute path");
+const mcpArguments = z
+	.object({
+		secrets: absolute.optional(),
+		allowedDomains: z.array(z.string()).optional(),
+		profile: absolute.optional(),
+		uploads: absolute.optional(),
+	})
+	.strict();
 
 /**
  * Start the service on a random port, or return null when another one holds
@@ -249,6 +270,7 @@ export async function startService(
 		});
 	const staticDir = options.staticDir ?? path.join(LOCAL_DATA, "ui");
 	const headless = options.headless ?? false;
+	const mcp = mcpConnections({ manager, headless, logger });
 	const systemProxy = options.systemProxy ?? readSystemProxy;
 	const token = randomBytes(32).toString("base64url");
 	const startedAt = new Date().toISOString();
@@ -287,6 +309,8 @@ export async function startService(
 		draining ??= (async (): Promise<StopOutcome> => {
 			logger("service: stopping");
 			server.close();
+			// Agent sessions first: those an agent launched stop as they end.
+			await mcp.closeAll();
 			const outcome: StopOutcome = { ok: true, failed: [], filesLeft: [] };
 			try {
 				await manager.stopAll();
@@ -454,6 +478,37 @@ export async function startService(
 		},
 		{
 			method: "POST",
+			path: /^\/mcp$/,
+			stream: true,
+			run: async ({ request, response }) => {
+				let options: ServerOptions;
+				try {
+					const header = request.headers[MCP_HEADER];
+					options = serverOptions(
+						mcpArguments.parse(
+							JSON.parse(
+								Buffer.from(
+									typeof header === "string" ? header : "",
+									"base64url",
+								).toString("utf8") || "{}",
+							),
+						),
+					);
+				} catch (error) {
+					throw new HttpError(
+						400,
+						"invalid",
+						error instanceof z.ZodError || error instanceof SyntaxError
+							? "The MCP bridge's arguments are not valid."
+							: (error as Error).message,
+					);
+				}
+				await mcp.serve(request, response, options);
+				return "streaming" as const;
+			},
+		},
+		{
+			method: "POST",
 			path: /^\/api\/service\/stop$/,
 			whileStopping: true,
 			run: async ({ response }) => {
@@ -493,7 +548,7 @@ export async function startService(
 		if (site === "cross-site" || site === "same-site")
 			throw new HttpError(403, "site", "Requests must come from this page.");
 		const url = new URL(request.url ?? "/", `http://${host}`);
-		if (!url.pathname.startsWith("/api/"))
+		if (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp")
 			return serveStatic(staticDir, request, response, url.pathname);
 		const matching = routes.filter((route) => route.path.test(url.pathname));
 		const route = matching.find((route) => route.method === request.method);
@@ -513,9 +568,11 @@ export async function startService(
 			throw new HttpError(503, "starting", "The service is starting.");
 		if (draining && !route.whileStopping)
 			throw new HttpError(503, "stopping", "The service is stopping.");
-		const body = parseBody(await readBody(request), route.body ?? empty);
+		const body = route.stream
+			? undefined
+			: parseBody(await readBody(request), route.body ?? empty);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
-		const reply = await route.run({ id, body, response });
+		const reply = await route.run({ id, body, request, response });
 		if (reply !== "streaming") send(response, reply.status, reply.body);
 	};
 

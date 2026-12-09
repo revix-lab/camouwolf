@@ -291,16 +291,33 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/**
-	 * Close the browser, then reap its process group. A stop whose group did
-	 * not end stays stopping and can be run again.
+	 * A running environment's context, for the service's agent sessions to
+	 * drive its pages: never handed to a tool, and never closed by its holder,
+	 * which stops it through stop().
 	 */
-	stop(id: string): Promise<void> {
+	contextOf(id: string): BrowserContext | undefined {
+		const lifecycle = this.lifecycles.get(id);
+		return lifecycle?.state === "running"
+			? lifecycle.browser?.context
+			: undefined;
+	}
+
+	/**
+	 * Close the browser, then reap its process group. A stop whose group did
+	 * not end stays stopping and can be run again. With `context`, only that
+	 * launch is stopped: decided in the queue, so a stop for a launch that
+	 * has since been replaced by another does nothing.
+	 */
+	stop(
+		id: string,
+		{ context }: { context?: BrowserContext } = {},
+	): Promise<void> {
 		return this.accept(async () => {
 			const lifecycle = this.lifecycles.get(id);
 			if (!lifecycle) return;
 			return this.queue(id, lifecycle, async () => {
 				const browser = lifecycle.browser;
-				if (!browser) return;
+				if (!browser || (context && browser.context !== context)) return;
 				this.set(id, lifecycle, "stopping");
 				if (!browser.closed) {
 					let timer: NodeJS.Timeout | undefined;
