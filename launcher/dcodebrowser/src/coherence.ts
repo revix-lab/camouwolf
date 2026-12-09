@@ -46,13 +46,41 @@ export const PLAUSIBLE_DEVICE_MEMORY: readonly number[] = [
  */
 export const MAX_PLAUSIBLE_CORES = 256;
 
-/**
- * Core counts Apple Silicon ships; Chrome reports every core, as there is no
- * SMT. 9, 13 and 15 are not Apple parts, which is why this is a list.
- */
-export const APPLE_SILICON_CORES: ReadonlySet<number> = new Set(
-	LAUNCHER_CONSTANTS.appleSiliconCores,
+/** An Apple Silicon chip Macs ship, with its configurations' cores and memory. */
+export interface AppleSiliconChip {
+	name: string;
+	cores: readonly number[];
+	memoryGb: readonly number[];
+}
+
+// Keyed lowercased: fpgen hands a predicate the recorded value lowercased.
+const APPLE_SILICON_CHIPS: ReadonlyMap<string, AppleSiliconChip> = new Map(
+	Object.entries(LAUNCHER_CONSTANTS.appleSiliconChips).map(([name, chip]) => [
+		name.toLowerCase(),
+		{ name, ...chip },
+	]),
 );
+
+/** The Apple Silicon chip a WebGL renderer names, or null for any other GPU. */
+export function appleSiliconChip(
+	gpuRenderer: unknown,
+): AppleSiliconChip | null {
+	const name = /\bApple M\d+(?: Pro| Max| Ultra)?(?=,|\)|$)/i.exec(
+		hasValue(gpuRenderer) ? String(gpuRenderer) : "",
+	)?.[0];
+	return (name && APPLE_SILICON_CHIPS.get(name.toLowerCase())) || null;
+}
+
+/**
+ * navigator.deviceMemory on a machine with `gb` of RAM, as Chrome 158 derives
+ * it (approximated_device_memory.cc): the nearest power of two, a tie going
+ * down, within the desktop's [2, 32].
+ */
+export function chromeDeviceMemory(gb: number): number {
+	const lower = 2 ** Math.floor(Math.log2(gb));
+	const nearest = gb - lower <= lower * 2 - gb ? lower : lower * 2;
+	return Math.min(32, Math.max(2, nearest));
+}
 
 /**
  * Logical core counts of Intel Macs whose WebGL runs on the integrated GPU, and
@@ -318,9 +346,11 @@ export function machineMisfit(
 	if (targetOs !== "mac" || !name || !Number.isInteger(cores)) return null;
 	const count = Number(cores);
 	if (name.includes("Apple M")) {
-		if (APPLE_SILICON_CORES.has(count)) return null;
-		const ships = [...APPLE_SILICON_CORES].sort((a, b) => a - b).join(", ");
-		return `"${name}" with hardwareConcurrency ${count}; Apple Silicon ships [${ships}]`;
+		// Chrome reports every core, as Apple Silicon has no SMT.
+		const chip = appleSiliconChip(name);
+		if (!chip) return `"${name}" is no Apple Silicon chip a Mac ships`;
+		if (chip.cores.includes(count)) return null;
+		return `"${name}" with hardwareConcurrency ${count}; the ${chip.name} ships [${chip.cores.join(", ")}]`;
 	}
 	const allowed = name.includes("Intel")
 		? INTEL_MAC_IGP_CORES
@@ -402,13 +432,28 @@ function repairTouchPoints(config: Config, _targetOs: string): void {
 
 function checkDeviceMemory(config: Config, _targetOs: string): string | null {
 	const memory = config["navigator.deviceMemory"];
-	if (!isNone(memory) && !numberIn(memory, PLAUSIBLE_DEVICE_MEMORY)) {
+	if (isNone(memory)) return null;
+	if (!numberIn(memory, PLAUSIBLE_DEVICE_MEMORY)) {
 		return `navigator.deviceMemory ${String(memory)} is not one of the buckets Chrome reports`;
+	}
+	const chip = appleSiliconChip(renderer(config));
+	const buckets = chip?.memoryGb.map(chromeDeviceMemory) ?? [];
+	if (chip && !buckets.includes(Number(memory))) {
+		return `navigator.deviceMemory ${String(memory)} beside an ${chip.name}, whose Macs report [${[...new Set(buckets)].join(", ")}]`;
 	}
 	return null;
 }
 
 function repairDeviceMemory(config: Config, _targetOs: string): void {
+	// Most of fpgen's records predate Chrome raising the cap from 8; a Mac
+	// whose record reports no memory its chip ships claims its smallest.
+	const chip = appleSiliconChip(renderer(config));
+	if (chip) {
+		config["navigator.deviceMemory"] = chromeDeviceMemory(
+			Math.min(...chip.memoryGb),
+		);
+		return;
+	}
 	const memory = Number(config["navigator.deviceMemory"]);
 	const below = PLAUSIBLE_DEVICE_MEMORY.filter((bucket) => bucket <= memory);
 	// int(bucket) if bucket >= 1 else bucket: an integral bucket is an int, and

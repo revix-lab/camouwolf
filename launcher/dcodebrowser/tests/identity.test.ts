@@ -447,21 +447,45 @@ it.each([
 });
 
 it("reports only the changed host key and accepts its replacement digest", async () => {
+	vi.spyOn(deps, "generateFingerprint").mockReturnValue({
+		...record,
+		allFonts: ["Arial", "Menlo"],
+	});
+	const readFonts = vi
+		.spyOn(fontDeps, "readFamilies")
+		.mockReturnValue('["Arial", "Menlo"]');
 	const identity = await create();
-	const key = "navigator.hardwareConcurrency";
-	vi.spyOn(deps, "hostCpu").mockReturnValue({ cpuCount: 8 });
+	const key = "fonts";
+	readFonts.mockReturnValue('["Arial"]');
 	const { error } = await warnings.recordWarnings(() => launch(identity));
 	expect(error).toBeInstanceOf(IdentityDrift);
 	if (!(error instanceof IdentityDrift)) throw error;
 	expect(error.keys).toEqual([key]);
 	expect(error.message).toContain(key);
-	expect(error.message).not.toMatch(/\b(?:8|16)\b/);
+	expect(error.message).not.toMatch(/Arial|Menlo/);
 	expect(error.digest[key]).toMatch(/^[a-f0-9]{64}$/);
 	expect(error.digest[key]).not.toBe(identity.configDigest[key]);
 	const options = await quietly(() =>
 		launch({ ...identity, configDigest: error.digest }),
 	);
-	expect(launchConfig(options)[key]).toBe(8);
+	expect(launchConfig(options)[key]).toEqual(["Arial"]);
+});
+
+it("claims the drawn Mac's own cores and memory, whatever the host's", async () => {
+	// fpgen's records mostly predate Chrome lifting deviceMemory's cap of 8.
+	const pro =
+		"ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)";
+	vi.spyOn(deps, "generateFingerprint").mockReturnValue({
+		...record,
+		gpu: { ...record.gpu, renderer: pro },
+		webgl: { ...record.webgl, renderer: pro },
+		webgl2: { ...record.webgl2, renderer: pro },
+		navigator: { ...record.navigator, hardwareConcurrency: 12 },
+	});
+	vi.spyOn(deps, "hostCpu").mockReturnValue({ cpuCount: 16 });
+	const config = launchConfig(await launch(await create()));
+	expect(config["navigator.hardwareConcurrency"]).toBe(12);
+	expect(config["navigator.deviceMemory"]).toBe(16);
 });
 
 it.each<[string, LaunchOptions]>([

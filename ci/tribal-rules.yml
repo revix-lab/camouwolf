@@ -427,3 +427,19 @@ rules:
         - "scripts/**/*"
         - "tests/**/*.ts"
       pattern: '^[^\w\n]*Copyright\b.*\bThe DCodeBrowser Authors|^(?!.*\bThe Camouwolf Authors\b).*\n[^\w\n]*Modifications copyright\b.*\bThe DCodeBrowser Authors'
+
+  - id: cores-and-memory-are-the-chips
+    decision: >-
+      A Mac identity reports the core count of its drawn record, one its chip
+      ships and no more than the host has, and memory its chip's Macs report
+      (launcher-constants.json appleSiliconChips). The host's core count is
+      used only when nothing recorded one.
+    why: >-
+      Reporting the host's cores beside a drawn GPU claimed Macs Apple never
+      made, such as an M1 with 18 cores, which a static table of chips exposes
+      without running anything. Reporting fewer cores than the host has shows
+      only to a page timing worker throughput, as with browsers that cap the
+      count on purpose.
+    required:
+      paths: [launcher/dcodebrowser/src/utils.ts]
+      pattern: 'else if \(!hasValue\(config\["navigator\.hardwareConcurrency"\]\)\) \{\s*fixHardwareConcurrency'

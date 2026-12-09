@@ -175,6 +175,42 @@ describe("coherence", () => {
 		expect(misfit(INTEL_MAC, "win", 7, 1512, 982)).toBeNull();
 	});
 
+	const chip = (name: string) =>
+		`ANGLE (Apple, ANGLE Metal Renderer: ${name}, Unspecified Version)`;
+
+	it("keeps an Apple GPU to the cores its own chip ships", () => {
+		const misfit = coherence.machineMisfit;
+		expect(misfit(chip("Apple M1"), "mac", 18, 1512, 982)).toBeTruthy();
+		expect(misfit(APPLE_M2, "mac", 12, 1512, 982)).toBeTruthy();
+		expect(misfit(chip("Apple M4 Pro"), "mac", 14, 1512, 982)).toBeNull();
+		expect(misfit(chip("Apple M4 Pro"), "mac", 18, 1512, 982)).toBeTruthy();
+		expect(misfit(chip("Apple M3 Pro"), "mac", 11, 1512, 982)).toBeNull();
+		expect(misfit(chip("Apple M9 Max"), "mac", 16, 1512, 982)).toBeTruthy();
+	});
+
+	it("repairs memory to a bucket Chrome reports on the chip's Macs", () => {
+		const mac = (name: string, memory: number) => ({
+			...windows(),
+			"webGl:renderer": chip(name),
+			"navigator.deviceMemory": memory,
+		});
+		// An M4 Pro ships 24, 48 or 64 GB, which Chrome reports as 16 or 32.
+		const pro = mac("Apple M4 Pro", 8);
+		expect(rules(coherence.validate(pro, "mac"))).toContain("device-memory");
+		coherence.apply(pro, "mac");
+		expect(pro["navigator.deviceMemory"]).toBe(16);
+		const max = mac("Apple M3 Max", 32);
+		expect(rules(coherence.validate(max, "mac"))).not.toContain(
+			"device-memory",
+		);
+		const m1 = mac("Apple M1", 8);
+		expect(rules(coherence.validate(m1, "mac"))).not.toContain("device-memory");
+		expect(coherence.chromeDeviceMemory(18)).toBe(16);
+		expect(coherence.chromeDeviceMemory(24)).toBe(16);
+		expect(coherence.chromeDeviceMemory(48)).toBe(32);
+		expect(coherence.chromeDeviceMemory(192)).toBe(32);
+	});
+
 	it("makes touch agree with the machine", () => {
 		const config = {
 			...windows(),

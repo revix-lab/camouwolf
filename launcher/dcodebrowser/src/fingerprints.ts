@@ -150,12 +150,17 @@ export interface HostCpu {
 	cpuCount?: number | null;
 }
 
+/** The host's logical CPUs, or null where they are unknown. */
+export function hostCoreCount(host: HostCpu = {}): number | null {
+	return ("cpuCount" in host ? host.cpuCount : availableParallelism()) || null;
+}
+
 /** Report the host parallelism, bounded by recorded desktop core counts. */
 export function fixHardwareConcurrency(
 	config: Config,
 	host: HostCpu = {},
 ): void {
-	const count = "cpuCount" in host ? host.cpuCount : availableParallelism();
+	const count = hostCoreCount(host);
 	if (!count) return;
 	config["navigator.hardwareConcurrency"] =
 		[...PLAUSIBLE_CORE_COUNTS].reverse().find((cores) => cores <= count) ??

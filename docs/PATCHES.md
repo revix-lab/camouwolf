@@ -92,6 +92,9 @@ processes reconstruct the same identity with no IPC and no mojo plumbing.
 - `deviceMemory` is claimed in `ApproximatedDeviceMemory`, the one value that
   `navigator.deviceMemory` and both `Device-Memory` / `Sec-CH-Device-Memory`
   request headers (browser and renderer side) read, so they cannot disagree.
+- The launcher fills both from the drawn Mac's chip: the record's core count,
+  one that chip ships and no more than the host has, and memory its Macs report
+  (`appleSiliconChips` in `launcher-constants.json`, bucketed as Chrome does).
 
 ### 0003 — user agent + client hints
 
@@ -795,7 +798,7 @@ window and one display), `navigator.hardwareConcurrency` (one process's
 cores), and the browser's behaviour keys (`network:ipv4Only`,
 `allowAddonNewtab`, `instantAnimations`, `showcursor`), which the launchers
 copy into the context's identity because its renderers read that in place of
-the launch's. SOCKS5 credentials are not copied. The launchers draw the rest afresh: GPU, fonts, voices and client
+the launch's. SOCKS5 credentials are not copied. The launchers draw the rest afresh: GPU (a chip that ships the launch's cores), memory, fonts, voices and client
 hints. An unproxied context leaves from the browser's address,
 so it keeps the launch's timezone, position, WebRTC address and languages; a
 proxied one is placed at the proxy's exit, looked up through the proxy.

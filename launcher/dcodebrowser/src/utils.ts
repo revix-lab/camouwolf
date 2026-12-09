@@ -60,6 +60,7 @@ import {
 	generateFingerprint,
 	type HostCpu,
 	handleWindowSize,
+	hostCoreCount,
 	OS_KEYS,
 	OS_NAMES,
 	packVoices,
@@ -1412,6 +1413,10 @@ function noRecordedMachine(err: unknown): boolean {
  * host's OS then claims it where fpgen recorded it beside the other
  * constraints, so the canvas is the claimed machine's and needs no farbling
  * (drawIdentity).
+ *
+ * The machine reports its recorded cores, no more than the host has, as a page
+ * can time the host's parallelism. A context reports its browser's `cores`
+ * (one process), so it draws a chip that ships them.
  */
 export async function drawFingerprint(
 	os: ListOrString | null | undefined,
@@ -1421,6 +1426,7 @@ export async function drawFingerprint(
 	language?: string,
 	cpu?: Record<string, string> | null,
 	hostCanvas?: HostCanvas | null,
+	cores?: number | null,
 ): Promise<Config> {
 	if (hostCanvas && !webglConfig?.length) {
 		const fingerprint = await drawFingerprint(
@@ -1430,6 +1436,8 @@ export async function drawFingerprint(
 			null,
 			language,
 			cpu,
+			null,
+			cores,
 		);
 		const host =
 			fingerprintOs(fingerprint) === utilsDeps.osName()
@@ -1447,7 +1455,16 @@ export async function drawFingerprint(
 		// fpgen may have the host's GPU but no machine with it that also fits
 		// the screen, window or CPU; the first draw then stands, farbled.
 		try {
-			return await drawFingerprint(hostOs, screen, window, host, language, cpu);
+			return await drawFingerprint(
+				hostOs,
+				screen,
+				window,
+				host,
+				language,
+				cpu,
+				null,
+				cores,
+			);
 		} catch (err) {
 			if (noRecordedMachine(err)) return fingerprint;
 			throw err;
@@ -1512,11 +1529,19 @@ export async function drawFingerprint(
 			);
 	}
 
+	const host = hostCoreCount(utilsDeps.hostCpu());
+	const fitsCores = (count: unknown) =>
+		Number.isInteger(count) &&
+		(hasValue(cores) ? count === cores : !host || Number(count) <= host);
 	// MacIntel and the UA platform string appear in both kinds of Mac records.
+	// The chip is drawn among those that ship a fitting core count: fpgen's
+	// sampler fails on some narrow conditions on the core count itself.
 	const appleSilicon = (value: unknown) =>
 		usableGpu(value, "mac") &&
 		isPlainObject(value) &&
-		coherence.gpuCpu(value.renderer, "mac")[1].includes("apple");
+		coherence.gpuCpu(value.renderer, "mac")[1].includes("apple") &&
+		(coherence.appleSiliconChip(value.renderer)?.cores.some(fitsCores) ??
+			false);
 	const conditions: Record<string, unknown> = {
 		gpu: (value: unknown) => appleSilicon(value) && gpu(value),
 	};
@@ -1550,6 +1575,7 @@ export async function drawFingerprint(
 		// macOS ships local voices; a record without one (taken before they
 		// loaded) would claim a Mac whose speechSynthesis lists none.
 		if (!packVoices(fingerprint.voices)) continue;
+		if (!hasValue(cores) && !fitsCores(navigator.hardwareConcurrency)) continue;
 		const drawnScreen = hasValue(fingerprint.screen) ? fingerprint.screen : {};
 		if (
 			coherence.machineMisfit(
@@ -1774,7 +1800,7 @@ export interface DrawIdentityOptions {
 	/** The browser's own config: given, this is a context's identity. */
 	launch?: Config;
 	cpu?: Record<string, string> | null;
-	/** A preset's values: they stand as a caller's would, except the core count. */
+	/** A preset's values: they stand as a caller's would. */
 	recorded?: Config | null;
 	/** Farble the canvas; null decides by whether the canvas is the host's. */
 	canvas_noise?: boolean | null;
@@ -1926,6 +1952,7 @@ export async function drawIdentity(
 				languages?.[0],
 				cpu,
 				hostCanvas,
+				launch?.["navigator.hardwareConcurrency"],
 			);
 		try {
 			fingerprint = await draw(screen ?? displayBound);
@@ -1970,9 +1997,7 @@ export async function drawIdentity(
 			Object.entries(recorded).filter(([k]) => !callerKeys.has(k)),
 		);
 		Object.assign(config, kept);
-		for (const key of Object.keys(kept)) {
-			if (key !== "navigator.hardwareConcurrency") callerKeys.add(key);
-		}
+		for (const key of Object.keys(kept)) callerKeys.add(key);
 		userSetScreenWindow ||= isDomainSet(kept, "screen.", "window.");
 	}
 	// Patch 0012 shows the host's voices only when the key is absent, so it is
@@ -1995,13 +2020,13 @@ export async function drawIdentity(
 	if (cpuClaim) setDefault(config, "userAgentData.architecture", cpuClaim[0]);
 	clienthints.fillClientHints(config, targetOs, fullVersion);
 
-	// The core count a page can measure is the host's, unless the browser is
-	// pinned to the drawn one.
+	// The drawn machine's cores, no more than the host's (drawFingerprint); the
+	// host's stand in where nothing recorded a count.
 	if (launch) {
-		// Measurable parallelism is the process's, pinned or not.
+		// Measurable parallelism is the process's.
 		config["navigator.hardwareConcurrency"] =
 			launch["navigator.hardwareConcurrency"];
-	} else if (!callerKeys.has("navigator.hardwareConcurrency")) {
+	} else if (!hasValue(config["navigator.hardwareConcurrency"])) {
 		fixHardwareConcurrency(config, utilsDeps.hostCpu());
 	}
 	if (cpuClaim) {

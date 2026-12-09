@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ParsedProxy } from "../../core/src/ip.js";
 import * as ip from "../../core/src/ip.js";
 import { browserPidOf } from "../src/browser-process.js";
+import { appleSiliconChip } from "../src/coherence.js";
 import {
 	IncoherentIdentity,
 	InvalidIP,
@@ -564,19 +565,20 @@ describe("NewContext", () => {
 	it("draws a machine of its own on the browser's screen", async () => {
 		const browser = await berlin();
 		const launch = utils.launchConfig(utils.launchOptionsOf(browser));
-		// Each context's draws carry its own memory, so an identity copied from
-		// the launch or another context shows. Comparing two draws would not:
-		// pinned to the browser's screen, cores and GPU, fpgen may have one
+		// Each context's draws carry a voice of its own, so an identity copied
+		// from the launch or another context shows. Comparing two draws would
+		// not: pinned to the browser's screen, cores and GPU, fpgen may have one
 		// machine to draw.
 		const generate = utils.utilsDeps.generateFingerprint;
-		const memory: number[] = [];
+		const voices: string[] = [];
 		utils.utilsDeps.generateFingerprint = ((options: any) => {
 			const fingerprint = structuredClone(generate(options));
-			fingerprint.navigator.deviceMemory = memory.at(-1);
+			const name = voices.at(-1);
+			fingerprint.voices = [{ name, lang: "en-US", localService: true }];
 			return fingerprint;
 		}) as any;
-		for (const each of [4, 8]) {
-			memory.push(each);
+		for (const each of ["Alex", "Samantha"]) {
+			voices.push(each);
 			await NewContext(browser as any);
 		}
 
@@ -586,7 +588,9 @@ describe("NewContext", () => {
 			"ctx1",
 		]);
 		const identities = [identityOf(first), identityOf(second)];
-		expect(identities.map((i) => i["navigator.deviceMemory"])).toEqual(memory);
+		expect(identities.map((i) => i.voices)).toEqual(
+			voices.map((name) => [`${name}|en-US|${name}|1|0`]),
+		);
 		for (const identity of identities) {
 			// One browser process has one window, screen and core count.
 			for (const [key, value] of Object.entries(launch)) {
@@ -901,10 +905,15 @@ describe("launchOptions", () => {
 		});
 		expect([identity["webGl:vendor"], identity["webGl:renderer"]]).toEqual(gpu);
 		expect(identity).not.toHaveProperty("canvas:farblingToken");
+		// Another Mac whose chip ships the browser's cores.
 		const other = utils.utilsDeps
 			.chromeGpus("macos")
 			.find(
-				([v, r]) => (v !== gpu[0] || r !== gpu[1]) && r.includes("Apple M"),
+				([v, r]) =>
+					(v !== gpu[0] || r !== gpu[1]) &&
+					appleSiliconChip(r)?.cores.includes(
+						config["navigator.hardwareConcurrency"],
+					),
 			) as [string, string];
 		const claimed = (
 			await utils.contextIdentity(result as any, {
@@ -935,13 +944,18 @@ describe("launchOptions", () => {
 	});
 
 	it("draws an unfarbled browser's context when no machine has its GPU beside its screen", async () => {
+		// Each core count a 10-core host allows ships in several chips.
+		utils.utilsDeps.hostCpu = () => ({ cpuCount: 10 });
 		const launch = await quietly(() => utils.launchOptions(base()));
 		const config = configOf(launch);
 		const other = utils.utilsDeps
 			.chromeGpus("macos")
 			.find(
 				([v, r]) =>
-					v !== config["webGl:vendor"] || r !== config["webGl:renderer"],
+					(v !== config["webGl:vendor"] || r !== config["webGl:renderer"]) &&
+					appleSiliconChip(r)?.cores.includes(
+						config["navigator.hardwareConcurrency"],
+					),
 			) as [string, string];
 		const draw = utils.utilsDeps.generateFingerprint;
 		utils.utilsDeps.generateFingerprint = (options: any) => {
@@ -1085,21 +1099,55 @@ describe("geoip without a proxy", () => {
 });
 
 describe("drawFingerprint", () => {
-	it("draws a Mac that Apple made", async () => {
+	/** fpgen's draws, in turn: a Mac with `chip` and `cores`. */
+	async function drawsOf(...macs: [string, number][]): Promise<void> {
 		const real = await utils.drawFingerprint("macos", null, null, null);
-		const apple =
-			"ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)";
-		const record = (cores: number) => ({
-			...real,
-			gpu: { ...real.gpu, renderer: apple },
-			webgl: { ...real.webgl, renderer: apple },
-			webgl2: { ...real.webgl2, renderer: apple },
-			navigator: { ...real.navigator, hardwareConcurrency: cores },
+		const draws = macs.map(([chip, cores]) => {
+			const renderer = `ANGLE (Apple, ANGLE Metal Renderer: ${chip}, Unspecified Version)`;
+			return {
+				...real,
+				gpu: { ...real.gpu, renderer },
+				webgl: { ...real.webgl, renderer },
+				webgl2: { ...real.webgl2, renderer },
+				navigator: { ...real.navigator, hardwareConcurrency: cores },
+			};
 		});
-		const draws = [record(5), record(10)];
 		utils.utilsDeps.generateFingerprint = (() => draws.shift()) as any;
+	}
+	const drawnMac = (fingerprint: Record<string, any>) => [
+		appleSiliconChip(fingerprint.gpu.renderer)?.name,
+		fingerprint.navigator.hardwareConcurrency,
+	];
+
+	it("draws a Mac that Apple made", async () => {
+		await drawsOf(["Apple M2", 5], ["Apple M2", 10], ["Apple M2", 8]);
 		const drawn = await utils.drawFingerprint("macos", null, null, null);
-		expect(drawn.navigator.hardwareConcurrency).toBe(10);
+		expect(drawnMac(drawn)).toEqual(["Apple M2", 8]);
+	});
+
+	it("draws a Mac with no more cores than the host", async () => {
+		// A page can time the host's parallelism.
+		utils.utilsDeps.hostCpu = () => ({ cpuCount: 12 });
+		await drawsOf(["Apple M4 Max", 16], ["Apple M4 Pro", 14], ["Apple M4", 10]);
+		const drawn = await utils.drawFingerprint("macos", null, null, null);
+		expect(drawnMac(drawn)).toEqual(["Apple M4", 10]);
+	});
+
+	it("draws a context a chip that ships its browser's cores", async () => {
+		// The context reports the browser's 8, which an M4 Pro never ships and
+		// an M4 does, whatever core count its record has.
+		await drawsOf(["Apple M4 Pro", 12], ["Apple M4", 10]);
+		const drawn = await utils.drawFingerprint(
+			"macos",
+			null,
+			null,
+			null,
+			undefined,
+			null,
+			null,
+			8,
+		);
+		expect(drawnMac(drawn)).toEqual(["Apple M4", 10]);
 	});
 
 	it("draws a GPU with its own WebGL readout", async () => {

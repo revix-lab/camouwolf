@@ -1,7 +1,24 @@
 {
   "plausibleCoreCounts": [4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32],
   "taskbarHeight": {"win": 40, "mac": 25, "lin": 27},
-  "appleSiliconCores": [8, 10, 11, 12, 14, 16, 20, 24, 28, 32],
+  "appleSiliconChips": {
+    "Apple M1": {"cores": [8], "memoryGb": [8, 16]},
+    "Apple M1 Pro": {"cores": [8, 10], "memoryGb": [16, 32]},
+    "Apple M1 Max": {"cores": [10], "memoryGb": [32, 64]},
+    "Apple M1 Ultra": {"cores": [20], "memoryGb": [64, 128]},
+    "Apple M2": {"cores": [8], "memoryGb": [8, 16, 24]},
+    "Apple M2 Pro": {"cores": [10, 12], "memoryGb": [16, 32]},
+    "Apple M2 Max": {"cores": [12], "memoryGb": [32, 64, 96]},
+    "Apple M2 Ultra": {"cores": [24], "memoryGb": [64, 128, 192]},
+    "Apple M3": {"cores": [8], "memoryGb": [8, 16, 24]},
+    "Apple M3 Pro": {"cores": [11, 12], "memoryGb": [18, 36]},
+    "Apple M3 Max": {"cores": [14, 16], "memoryGb": [36, 48, 64, 96, 128]},
+    "Apple M3 Ultra": {"cores": [28, 32], "memoryGb": [96, 256, 512]},
+    "Apple M4": {"cores": [8, 10], "memoryGb": [16, 24, 32]},
+    "Apple M4 Pro": {"cores": [12, 14], "memoryGb": [24, 48, 64]},
+    "Apple M4 Max": {"cores": [14, 16], "memoryGb": [36, 48, 64, 128]},
+    "Apple M5": {"cores": [10], "memoryGb": [16, 24, 32]}
+  },
   "intelMacIgpCores": [2, 4, 6, 8, 12, 16],
   "intelMacDgpuExtraCores": [10, 14, 18, 20, 24, 28, 32, 36, 48, 56],
   "appleSiliconPanels": {

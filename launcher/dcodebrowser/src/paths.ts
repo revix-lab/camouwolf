@@ -27,7 +27,9 @@ export function loadDataFile<T = any>(file: string): T {
 /** Values both launchers use, kept in one file (python/camouwolf/src/launcher-constants.json). */
 export interface LauncherConstants {
 	plausibleCoreCounts: number[];
-	appleSiliconCores: number[];
+	/** Each Apple Silicon chip in Macs, by its WebGL renderer name: the CPU
+	 * core counts and unified memory sizes (GB) of Apple's configurations. */
+	appleSiliconChips: Record<string, { cores: number[]; memoryGb: number[] }>;
 	intelMacIgpCores: number[];
 	intelMacDgpuExtraCores: number[];
 	appleSiliconPanels: Record<string, [number, number][]>;
