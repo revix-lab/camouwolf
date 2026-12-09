@@ -698,6 +698,64 @@ it("uses the explicit GeoIP database for IPv4 and IPv6 at creation and replay", 
 	expectLookups("replay");
 });
 
+it("masks a farbling token in saved identity debug output", async () => {
+	const identity = await create();
+	const token = "0123456789abcdeffedcba9876543210";
+	const print = vi.spyOn(deps, "print").mockImplementation(() => {});
+	const options = await quietly(() =>
+		launch(identity, {
+			debug: true,
+			config: { "canvas:farblingToken": token },
+		}),
+	);
+
+	const output = print.mock.calls.flat().join("\n");
+	expect(launchConfig(options)["canvas:farblingToken"]).toBe(token);
+	expect(output).toContain("[DEBUG] Config:");
+	expect
+		.soft(output.includes(token), "debug output exposes the token")
+		.toBe(false);
+	expect(
+		output.includes("'canvas:farblingToken': '***'"),
+		"debug output masks the token",
+	).toBe(true);
+});
+
+it("copies and masks config containing a farbling token", () => {
+	const token = "0123456789abcdeffedcba9876543210";
+	const config = { "canvas:farblingToken": token };
+	const masked = utils.maskedConfig(config);
+
+	expect.soft(masked).not.toBe(config);
+	expect(masked).toEqual({ "canvas:farblingToken": "***" });
+	expect(config["canvas:farblingToken"]).toBe(token);
+});
+
+it.each([
+	["short", "bad"],
+	["non-hex", "g".repeat(32)],
+	["uppercase", "A".repeat(32)],
+])("rejects a farbling token with %s input before launching a saved identity", async (_kind, token) => {
+	const identity = await create();
+	const { launch: launchStub, type } = stubBrowserType();
+	const { error } = await warnings.recordWarnings(() =>
+		NewBrowser(type, {
+			...base,
+			env: { BREAKPAD_DUMP_LOCATION: tmpdir() },
+			identity,
+			config: { "canvas:farblingToken": token },
+		}),
+	);
+
+	expect.soft(launchStub.mock.calls.length, "browser launch calls").toBe(0);
+	expect(error).toBeInstanceOf(InvalidPropertyType);
+	expect(error).toHaveProperty(
+		"message",
+		"Invalid canvas:farblingToken: it is 32 lowercase hex digits.",
+	);
+	expect((error as Error).message).not.toContain(token);
+});
+
 it("rejects invalid types in browser config alongside a saved identity", async () => {
 	const identity = await create();
 	const { error } = await warnings.recordWarnings(() =>

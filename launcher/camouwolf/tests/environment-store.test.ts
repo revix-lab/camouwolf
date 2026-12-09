@@ -46,6 +46,23 @@ it("reads legacy canvas records with the switch off", async () => {
 	});
 });
 
+it("lists a record with null canvasNoise as unreadable", async () => {
+	const environment = await create();
+	await writeFile(
+		fixture.file(environment.id),
+		JSON.stringify({ ...environment, canvasNoise: null }),
+	);
+
+	const { environments, unreadable } = await fixture.store.list();
+	expect.soft(unreadable).toEqual([
+		{
+			id: environment.id,
+			error: "The record's canvasNoise is missing or invalid",
+		},
+	]);
+	expect(environments.map(({ id }) => id)).toEqual([]);
+});
+
 it.each([
 	{ label: "missing", canvasNoise: true },
 	{ label: "malformed", canvasNoise: false, canvasToken: "not-a-token" },
