@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { Secrets, totp, UrlPattern } from "../../src/mcp/secrets.js";
 
@@ -147,18 +147,68 @@ describe("Secrets", () => {
 		).toThrow("a TOTP seed is base32");
 	});
 
+	it("loads the entire secrets document when reads return short chunks", async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-"));
+		const file = path.join(directory, "secrets.json");
+		fs.writeFileSync(
+			file,
+			JSON.stringify({
+				"example.com": { first: "first-fixture", last: "last-fixture" },
+			}),
+			{ mode: 0o600 },
+		);
+		const handle = await fs.promises.open(file, "r");
+		const read = handle.read.bind(handle);
+		const limited = vi
+			.spyOn(handle, "read")
+			.mockImplementation(((
+				buffer: Buffer,
+				offset: number,
+				length: number,
+				position: number,
+			) =>
+				read(
+					buffer,
+					offset,
+					Math.min(length, 7),
+					position,
+				)) as typeof handle.read);
+		const open = vi.spyOn(fs.promises, "open").mockResolvedValueOnce(handle);
+		try {
+			const secrets = await Secrets.load(file);
+			expect(secrets.names()).toEqual({ "example.com": ["first", "last"] });
+			expect(limited.mock.calls.length).toBeGreaterThan(2);
+		} finally {
+			open.mockRestore();
+			limited.mockRestore();
+			await handle.close();
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it.runIf(process.platform !== "win32")(
 		"loads only a file its owner alone can read",
-		() => {
-			const file = path.join(
-				fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-")),
-				"secrets.json",
+		async () => {
+			const directory = fs.mkdtempSync(
+				path.join(os.tmpdir(), "camoucore-mcp-"),
 			);
-			fs.writeFileSync(file, JSON.stringify({ "example.com": { a: "abcd" } }));
-			fs.chmodSync(file, 0o644);
-			expect(() => Secrets.load(file)).toThrow("can be read by other users");
-			fs.chmodSync(file, 0o600);
-			expect(Secrets.load(file).names()).toEqual({ "example.com": ["a"] });
+			const file = path.join(directory, "secrets.json");
+			try {
+				fs.writeFileSync(
+					file,
+					JSON.stringify({ "example.com": { a: "abcd" } }),
+				);
+				fs.chmodSync(file, 0o644);
+				await expect(Secrets.load(file)).rejects.toThrow(
+					"can be read by other users",
+				);
+				fs.chmodSync(file, 0o600);
+				expect((await Secrets.load(file)).names()).toEqual({
+					"example.com": ["a"],
+				});
+			} finally {
+				fs.rmSync(directory, { recursive: true, force: true });
+			}
 		},
 	);
 });

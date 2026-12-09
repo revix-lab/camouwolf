@@ -348,3 +348,51 @@ rules:
     required:
       paths: [launcher/camouwolf/src/utils.ts]
       pattern: '^export async function launchOptions\(\n\toptions: LaunchOptions = \{\},\n\): Promise<Record<string, any>> \{\n(?:\t//.*\n)*\tif \(options\.identity\) \{\n\t\tthrow new ValueError\('
+
+  - id: agent-sessions-deny-only-camera-and-microphone
+    decision: >-
+      A context an agent session launches is granted every permission in
+      Playwright's Chromium map except camera and microphone, which stay
+      prompt: AGENT_DENIED is exactly those two.
+    why: >-
+      The person's decision, taken knowing the cost: local-fonts lets a page
+      read this Mac's installed fonts, clipboard-read the person's clipboard,
+      local-network-access its LAN and localhost services, midi its devices
+      by name, all without asking.
+    required:
+      paths: [launcher/core/src/mcp/server.ts]
+      pattern: 'export const AGENT_DENIED = \["camera", "microphone"\];'
+
+  - id: agent-grants-leave-the-rest-prompt
+    decision: >-
+      Permissions are granted one by one with CDP's Browser.setPermission
+      (core/src/permissions.ts), never with Playwright's grantPermissions.
+    why: >-
+      Playwright's grantPermissions denies every permission it does not name,
+      so a page reads `denied` for a camera it was never asked about: a state
+      no real browser shows. Measured on the build: camera and microphone read
+      denied after grantPermissions and prompt after setPermission.
+    forbidden:
+      paths: ["launcher/*/src/**/*.ts"]
+      pattern: '\.grantPermissions\('
+
+  - id: mcp-hands-out-no-raw-browser
+    decision: >-
+      The MCP code (the server, its CLI, the core helpers it uses, the
+      service's MCP side and the bridge) reaches for no context's browser(),
+      websocket or CDP endpoint, CDP session or debugging port, so no tool can
+      return one. The one exception is core/src/permissions.ts, which grants
+      an agent's permissions over a CDP session it never returns.
+    why: >-
+      The tools act on pages only. A raw Playwright browser would let a caller
+      open its own context, with its own proxy and httpCredentials, past every
+      check the service makes; an endpoint or port would let any local
+      process drive the browser.
+    forbidden:
+      paths:
+        - "launcher/core/src/*.ts"
+        - "launcher/core/src/mcp/*.ts"
+        - "launcher/camouwolf/src/service-mcp.ts"
+        - "launcher/camouwolf/src/mcp-bridge.ts"
+      except: ["launcher/core/src/permissions.ts"]
+      pattern: '(?i)\.browser\(\)|wsEndpoint|CDPSession|connectOverCDP|remote-debugging|launchServer'

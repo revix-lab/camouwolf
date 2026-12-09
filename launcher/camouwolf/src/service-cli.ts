@@ -54,17 +54,12 @@ export type ServiceStatus =
 	| { state: "absent" };
 
 /**
- * Run the service in this process until a stop request, SIGTERM, SIGINT or
- * SIGHUP, logging to `logFile`, and return its exit code: 0 when another
- * service holds the lock or the service was cancelled. `client`: started by
- * spawnService, over whose IPC channel it can be cancelled until published.
+ * Why `what` must not run with this environment's debug output, if it must
+ * not. Both variables are read as their modules load, so neither can be
+ * cleared once running; the detached service is started without them.
  */
-export async function runService(
-	options: ServiceOptions & { logFile: string; client?: boolean },
-): Promise<number> {
-	// Both are read as their modules load, before this runs, so neither can be
-	// cleared here; the detached service is started without them.
-	for (const [name, what] of [
+export function debugRefusal(what: string): string | undefined {
+	for (const [name, why] of [
 		[
 			"DEBUG",
 			"Playwright's debug tracing would log the browser's proxy switch",
@@ -75,7 +70,21 @@ export async function runService(
 		],
 	])
 		if (process.env[name]?.trim())
-			throw new Error(`Unset ${name} to run the service: ${what}.`);
+			return `Unset ${name} to run ${what}: ${why}.`;
+	return undefined;
+}
+
+/**
+ * Run the service in this process until a stop request, SIGTERM, SIGINT or
+ * SIGHUP, logging to `logFile`, and return its exit code: 0 when another
+ * service holds the lock or the service was cancelled. `client`: started by
+ * spawnService, over whose IPC channel it can be cancelled until published.
+ */
+export async function runService(
+	options: ServiceOptions & { logFile: string; client?: boolean },
+): Promise<number> {
+	const debugging = debugRefusal("the service");
+	if (debugging) throw new Error(debugging);
 	fsSync.mkdirSync(path.dirname(options.logFile), {
 		recursive: true,
 		mode: 0o700,

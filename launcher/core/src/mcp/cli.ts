@@ -1,8 +1,8 @@
 /**
  * The MCP server as a command: serve(argv, options) runs the stdio server
- * for one launcher. Each launcher's bin runs it as `<launcher> mcp`
- * (src/<launcher>/cli.ts); main.ts runs it for any launcher module named on
- * the command line.
+ * for one launcher. main.ts runs it for any launcher module named on the
+ * command line; camouwolf's own `camouwolf mcp` is a bridge to its service,
+ * which takes the same arguments (mcpArguments, serverOptions).
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -11,8 +11,8 @@ import { parseArgs } from "node:util";
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { Secrets } from "./secrets.js";
-import { createServer, loadLauncher } from "./server.js";
+import { Secrets, UrlPattern } from "./secrets.js";
+import { createServer, loadLauncher, type ServerOptions } from "./server.js";
 
 export interface ServeOptions {
 	/**
@@ -24,6 +24,87 @@ export interface ServeOptions {
 	program?: string;
 }
 
+/** The arguments every MCP command takes, as parseArgs options. */
+export const MCP_OPTIONS = {
+	secrets: { type: "string" },
+	"allowed-domains": { type: "string" },
+	profile: { type: "string" },
+	uploads: { type: "string" },
+} as const;
+
+export const MCP_FLAGS =
+	"[--secrets <file>] [--allowed-domains <pattern,...>] [--profile <dir>] [--uploads <dir>]";
+
+export const MCP_FLAGS_HELP =
+	"  --allowed-domains   pages tools may open, read and act on. This is not a network firewall. Pages can still load resources from elsewhere.\n" +
+	"  --profile   your own browser profile, which session_open { profile: true } runs a copy of\n" +
+	"  --uploads   the one directory upload_file may attach files from";
+
+/** The arguments, with every path absolute: what a server is configured from. */
+export interface McpArguments {
+	secrets?: string;
+	allowedDomains?: string[];
+	profile?: string;
+	uploads?: string;
+}
+
+/** parseArgs values for MCP_OPTIONS as McpArguments, paths resolved against the cwd. */
+export function mcpArguments(values: {
+	secrets?: string;
+	"allowed-domains"?: string;
+	profile?: string;
+	uploads?: string;
+}): McpArguments {
+	const absolute = (file?: string) => (file ? path.resolve(file) : undefined);
+	return {
+		secrets: absolute(values.secrets),
+		allowedDomains: values["allowed-domains"]
+			?.split(",")
+			.map((pattern) => pattern.trim())
+			.filter(Boolean),
+		profile: absolute(values.profile),
+		uploads: absolute(values.uploads),
+	};
+}
+
+/**
+ * The server options the arguments name, checked before anything launches:
+ * the secrets file read, the directories there. Throws a message for the
+ * person, which never quotes a secret.
+ */
+export async function serverOptions(
+	args: McpArguments,
+): Promise<ServerOptions> {
+	for (const [flag, dir] of [
+		["--profile", args.profile],
+		["--uploads", args.uploads],
+	] as const)
+		if (dir && !(await fs.promises.stat(dir).catch(() => null))?.isDirectory())
+			throw new Error(`${flag} ${dir} is not a directory.`);
+	// Parsed here, so a bad pattern is refused before a server is made.
+	for (const pattern of args.allowedDomains ?? []) new UrlPattern(pattern);
+	return {
+		secrets: args.secrets ? await Secrets.load(args.secrets) : undefined,
+		allowedDomains: args.allowedDomains,
+		profile: args.profile,
+		uploads: args.uploads,
+	};
+}
+
+/**
+ * Take stdout for the protocol: everything else written to it goes to stderr.
+ * Call it before a launcher is imported, since importing one can print.
+ */
+export function takeStdout(): Writable {
+	const protocolWrite = process.stdout.write.bind(process.stdout);
+	process.stdout.write = process.stderr.write.bind(
+		process.stderr,
+	) as typeof process.stdout.write;
+	return new Writable({
+		write: (chunk, encoding, done) => void protocolWrite(chunk, encoding, done),
+	});
+}
+
 /**
  * Serve a launcher's browser over MCP on stdio until the client goes away.
  * Bad arguments print the usage and exit 2. Call it before the launcher is
@@ -33,39 +114,20 @@ export async function serve(
 	argv: string[],
 	options: ServeOptions = {},
 ): Promise<void> {
-	// stdout is the protocol, and launchers print to it, so everything but the
-	// transport goes to stderr. This comes before the launcher is imported, since
-	// importing it can print too.
-	const protocolWrite = process.stdout.write.bind(process.stdout);
-	process.stdout.write = process.stderr.write.bind(
-		process.stderr,
-	) as typeof process.stdout.write;
-	const protocolStream = new Writable({
-		write: (chunk, encoding, done) => void protocolWrite(chunk, encoding, done),
-	});
-
+	const protocolStream = takeStdout();
 	const program = options.program ?? "camoucore-mcp";
-	const flags =
-		"[--secrets <file>] [--allowed-domains <pattern,...>] [--profile <dir>] [--uploads <dir>]";
 	const USAGE =
 		(options.launcher
-			? `usage: ${program} ${flags}\n`
-			: `usage: ${program} <launcher> ${flags}\n` +
+			? `usage: ${program} ${MCP_FLAGS}\n`
+			: `usage: ${program} <launcher> ${MCP_FLAGS}\n` +
 				"  <launcher>  the launcher module to drive: camouwolf or a local module implementing its launcher interface\n") +
-		"  --allowed-domains   pages tools may open, read and act on. This is not a network firewall. Pages can still load resources from elsewhere.\n" +
-		"  --profile   your own browser profile, which session_open { profile: true } runs a copy of\n" +
-		"  --uploads   the one directory upload_file may attach files from";
+		MCP_FLAGS_HELP;
 	let parsed: ReturnType<typeof parse>;
 	function parse() {
 		return parseArgs({
 			args: argv,
 			allowPositionals: true,
-			options: {
-				secrets: { type: "string" },
-				"allowed-domains": { type: "string" },
-				profile: { type: "string" },
-				uploads: { type: "string" },
-			},
+			options: MCP_OPTIONS,
 		});
 	}
 	try {
@@ -82,42 +144,17 @@ export async function serve(
 		console.error(USAGE);
 		process.exit(2);
 	}
-	// Read before anything launches, so a bad file stops the server at start.
-	const secrets = parsed.values.secrets
-		? Secrets.load(parsed.values.secrets)
-		: undefined;
-	const profile = parsed.values.profile
-		? path.resolve(parsed.values.profile)
-		: undefined;
-	if (
-		profile &&
-		!fs.statSync(profile, { throwIfNoEntry: false })?.isDirectory()
-	) {
-		console.error(`--profile ${profile} is not a directory.`);
+	// Checked before anything launches, so a bad argument stops the server at start.
+	let configured: ServerOptions;
+	try {
+		configured = await serverOptions(mcpArguments(parsed.values));
+	} catch (error) {
+		console.error((error as Error).message);
 		process.exit(2);
 	}
-	const uploads = parsed.values.uploads
-		? path.resolve(parsed.values.uploads)
-		: undefined;
-	if (
-		uploads &&
-		!fs.statSync(uploads, { throwIfNoEntry: false })?.isDirectory()
-	) {
-		console.error(`--uploads ${uploads} is not a directory.`);
-		process.exit(2);
-	}
-	const allowedDomains = parsed.values["allowed-domains"]
-		?.split(",")
-		.map((pattern) => pattern.trim())
-		.filter(Boolean);
 
 	const { launcher, browserType } = await loadLauncher(specifier);
-	const { server, closeAll } = createServer(launcher, browserType, {
-		secrets,
-		allowedDomains,
-		profile,
-		uploads,
-	});
+	const { server, closeAll } = createServer(launcher, browserType, configured);
 
 	/** A client going away must not leave its browsers running. */
 	let shuttingDown = false;

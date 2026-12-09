@@ -2,14 +2,17 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ServiceState } from "camouwolf/camouwolf/service.js";
 import { serviceStatus } from "camouwolf/camouwolf/service-cli.js";
-import { expect } from "vitest";
 import type { BrowserRun } from "../browser.js";
 import { browserPids } from "./browser-pids.js";
 
-export async function startDaemon(run: BrowserRun, page?: string) {
+export async function startDaemon(
+	run: Pick<BrowserRun, "directory" | "options">,
+	page?: string,
+) {
 	const root = join(run.directory, "config");
 	const trash = join(run.directory, "trash");
 	const logFile = join(run.directory, "service.log");
@@ -44,22 +47,29 @@ export async function startDaemon(run: BrowserRun, page?: string) {
 		if (child.exitCode === null && child.signalCode === null)
 			child.kill("SIGKILL");
 		await exited;
-		await expect.poll(newPids, { timeout: 5000 }).toEqual([]);
+		const deadline = performance.now() + 5000;
+		while (newPids().length) {
+			if (performance.now() >= deadline)
+				throw new Error("The service left browser processes running");
+			await sleep(50);
+		}
 	}
 	try {
-		const observed: { state?: ServiceState } = {};
-		await Promise.race([
-			expect
-				.poll(
-					async () => {
-						const status = await serviceStatus(root);
-						observed.state =
-							status.state === "running" ? status.service : undefined;
-						return observed.state?.pid;
-					},
-					{ timeout: 15_000 },
-				)
-				.toBe(child.pid),
+		const state = await Promise.race([
+			(async (): Promise<ServiceState> => {
+				const deadline = performance.now() + 15_000;
+				while (
+					performance.now() < deadline &&
+					child.exitCode === null &&
+					child.signalCode === null
+				) {
+					const status = await serviceStatus(root, 500);
+					if (status.state === "running" && status.service.pid === child.pid)
+						return status.service;
+					await sleep(30);
+				}
+				throw new Error("Expected the service to answer its health endpoint");
+			})(),
 			exited.then(async ([code, signal]) => {
 				const log = await readFile(logFile, "utf8").catch(() => "");
 				throw new Error(
@@ -67,9 +77,7 @@ export async function startDaemon(run: BrowserRun, page?: string) {
 				);
 			}),
 		]);
-		if (!observed.state)
-			throw new Error("Expected the service to answer its health endpoint");
-		return { root, state: observed.state, child, exited, newPids, close };
+		return { root, logFile, state, child, exited, newPids, close };
 	} catch (error) {
 		await close();
 		throw error;

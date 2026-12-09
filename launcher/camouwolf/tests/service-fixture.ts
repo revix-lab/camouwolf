@@ -15,6 +15,9 @@ import {
 export function fakeManager() {
 	return Object.assign(new EventEmitter(), {
 		runningCount: vi.fn<ServiceManager["runningCount"]>().mockReturnValue(0),
+		running: vi.fn<ServiceManager["running"]>(),
+		state: vi.fn<ServiceManager["state"]>().mockReturnValue("stopped"),
+		has: vi.fn<ServiceManager["has"]>().mockResolvedValue(false),
 		list: vi.fn<ServiceManager["list"]>().mockResolvedValue({
 			environments: [],
 			unreadable: [],
@@ -47,7 +50,7 @@ export async function serviceFixture() {
 		root,
 		trash,
 		staticDir,
-		manager: manager as unknown as ServiceManager,
+		manager,
 		headless: true,
 		logger,
 		systemProxy: async () => [],

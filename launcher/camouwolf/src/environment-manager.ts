@@ -77,6 +77,7 @@ export class EnvironmentError extends Error {
 			| "state"
 			| "moved"
 			| "in-use"
+			| "held"
 			| "invalid"
 			| "failed",
 		/** For stopAll: the environments that did not stop. */
@@ -103,6 +104,8 @@ export interface EnvironmentManagerOptions {
 
 interface Browser {
 	context: BrowserContext;
+	/** Launched with no window. */
+	headless: boolean;
 	/** Leads the process group of the browser and its helpers. */
 	pid: number;
 	/** Unset only for a launch that failed to report it, which is being reaped. */
@@ -291,16 +294,41 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/**
-	 * Close the browser, then reap its process group. A stop whose group did
-	 * not end stays stopping and can be run again.
+	 * A running environment's context and whether it has a window, for the
+	 * service's agent sessions to drive its pages: never handed to a tool, and
+	 * never closed by its holder, which stops it through stop().
 	 */
-	stop(id: string): Promise<void> {
+	running(
+		id: string,
+	): { context: BrowserContext; headless: boolean } | undefined {
+		const lifecycle = this.lifecycles.get(id);
+		const browser = lifecycle?.browser;
+		return lifecycle?.state === "running" && browser
+			? { context: browser.context, headless: browser.headless }
+			: undefined;
+	}
+
+	/** Whether the store has `id`, read without the queue or any notice. */
+	has(id: string): Promise<boolean> {
+		return this.store.has(id);
+	}
+
+	/**
+	 * Close the browser, then reap its process group. A stop whose group did
+	 * not end stays stopping and can be run again. With `context`, only that
+	 * launch is stopped: decided in the queue, so a stop for a launch that
+	 * has since been replaced by another does nothing.
+	 */
+	stop(
+		id: string,
+		{ context }: { context?: BrowserContext } = {},
+	): Promise<void> {
 		return this.accept(async () => {
 			const lifecycle = this.lifecycles.get(id);
 			if (!lifecycle) return;
 			return this.queue(id, lifecycle, async () => {
 				const browser = lifecycle.browser;
-				if (!browser) return;
+				if (!browser || (context && browser.context !== context)) return;
 				this.set(id, lifecycle, "stopping");
 				if (!browser.closed) {
 					let timer: NodeJS.Timeout | undefined;
@@ -367,7 +395,10 @@ export class EnvironmentManager extends EventEmitter {
 
 	private async requirePresent(id: string): Promise<void> {
 		if (!(await this.store.has(id)))
-			throw new EnvironmentError(`There is no environment ${id}.`, "missing");
+			throw new EnvironmentError(
+				"There is no environment with that id.",
+				"missing",
+			);
 	}
 
 	private async read(id: string): Promise<Environment> {
@@ -483,6 +514,8 @@ export class EnvironmentManager extends EventEmitter {
 		}
 		const browser: Browser = {
 			context,
+			// The launcher's own default.
+			headless: headless ?? true,
 			pid,
 			exit: outcome?.exit,
 			closed: !outcome,
@@ -610,7 +643,7 @@ export class EnvironmentManager extends EventEmitter {
 		if (lifecycle.state === "stopped") return;
 		this.release(id, lifecycle);
 		throw new EnvironmentError(
-			`Environment ${id} is ${lifecycle.state}: it must be stopped to ${action}.`,
+			`The environment is ${lifecycle.state}: it must be stopped to ${action}.`,
 			"state",
 		);
 	}
@@ -638,18 +671,28 @@ export class EnvironmentManager extends EventEmitter {
 		if (exit) event.exit = exit;
 		if (warning) event.warning = warning;
 		if (change) event.change = change;
-		this.logger(`environment ${id}: ${state}${warning ? `; ${warning}` : ""}`);
+		this.logger(
+			`environment ${id}: ${change ?? state}${warning ? `; ${warning}` : ""}`,
+		);
 		this.emit("environment", event);
 	}
 
+	/** The declared fields only: a stored record's other properties stay in its file. */
 	private summary(environment: Environment): EnvironmentSummary {
-		const { identity, proxy, ...rest } = environment;
+		const { version, id, name, memo, createdAt, lastUsedAt, proxy, identity } =
+			environment;
+		const { ip, country, timezone, checkedAt } = identity.exit;
 		return {
-			...rest,
+			version,
+			id,
+			name,
+			memo,
+			createdAt,
+			lastUsedAt,
 			proxy: shownProxy(proxy),
 			os: identity.os,
-			exit: identity.exit,
-			state: this.state(environment.id),
+			exit: { ip, country, timezone, checkedAt },
+			state: this.state(id),
 		};
 	}
 }

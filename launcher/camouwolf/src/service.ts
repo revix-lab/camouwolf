@@ -18,6 +18,8 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { serverOptions } from "../../core/src/mcp/cli.js";
+import type { ServerOptions } from "../../core/src/mcp/server.js";
 import {
 	EnvironmentError,
 	type EnvironmentEvent,
@@ -33,6 +35,7 @@ import {
 	type ServiceState,
 	TOKEN_HEADER,
 } from "./service-client.js";
+import { mcpConnections } from "./service-mcp.js";
 import { Camouwolf } from "./sync_api.js";
 import { browserExecutable } from "./utils.js";
 
@@ -73,6 +76,9 @@ export type ServiceManager = Pick<
 	| "stop"
 	| "stopAll"
 	| "runningCount"
+	| "state"
+	| "running"
+	| "has"
 	| "on"
 	| "off"
 >;
@@ -96,6 +102,11 @@ export interface ServiceOptions {
 	/** How long a one-time code is good for. */
 	codeTtlMs?: number;
 	/**
+	 * How long a client has to send a request's headers, then its body; only
+	 * an authenticated MCP bridge's body, its stdin, is unbounded.
+	 */
+	clientDeadlineMs?: number;
+	/**
 	 * Aborted before the service is published, it gives up and leaves neither
 	 * service.json nor the lock; once published, it is ignored.
 	 */
@@ -112,6 +123,7 @@ export interface Service {
 }
 
 const BODY_LIMIT = 1024 * 1024;
+const TIMED_OUT = "The request did not arrive in time.";
 const HEARTBEAT_MS = 15_000;
 // A reader that stops reading is dropped once this much waits for it.
 const STREAM_LIMIT = 64 * 1024;
@@ -121,11 +133,12 @@ const ANSWER_WAIT_MS = 2000;
 const CODE_LENGTH = 43;
 // macOS opens and flocks in one call with it; Node does not name it.
 const O_EXLOCK = 0x20;
-const ID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
+export const ID =
+	"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
 
 // Playwright's own handlers would exit on a signal before the service's
 // shutdown removes its files: the service handles every signal itself.
-const OWN_SIGNALS = {
+export const OWN_SIGNALS = {
 	handleSIGINT: false,
 	handleSIGTERM: false,
 	handleSIGHUP: false,
@@ -147,6 +160,7 @@ const STATUS: Record<EnvironmentError["code"], number> = {
 	missing: 404,
 	state: 409,
 	"in-use": 409,
+	held: 409,
 	moved: 409,
 	failed: 500,
 };
@@ -163,7 +177,7 @@ const proxyBody = z.union([
 		})
 		.strict(),
 ]);
-const createBody = z
+export const createBody = z
 	.object({
 		name: z.string(),
 		memo: z.string().optional(),
@@ -173,19 +187,19 @@ const createBody = z
 		window: z.tuple([z.number().int(), z.number().int()]).optional(),
 	})
 	.strict();
-const updateBody = z
+export const updateBody = z
 	.object({
 		name: z.string().optional(),
 		memo: z.string().optional(),
 		proxy: proxyBody.optional(),
 	})
 	.strict();
-const launchBody = z
+export const launchBody = z
 	.object({ confirmDrift: z.array(z.string()).optional() })
 	.strict();
 const sessionBody = z.object({ code: z.string() }).strict();
 
-class HttpError extends Error {
+export class HttpError extends Error {
 	constructor(
 		readonly status: number,
 		readonly code: string,
@@ -204,13 +218,34 @@ interface Route {
 	public?: true;
 	/** Taken once the shutdown has begun: only stop, which then joins it. */
 	whileStopping?: true;
+	/** Its body is a stream the route reads itself, not read up front: /mcp. */
+	stream?: true;
 	body?: z.ZodTypeAny;
 	run(request: {
 		id: string;
 		body: any;
+		request: IncomingMessage;
 		response: ServerResponse;
+		/** Lift the request's deadline: for a stream that lasts as long as its client. */
+		unbound(): void;
+		/** Aborted once the deadline passed: the request is over. */
+		expired: AbortSignal;
 	}): Promise<Reply> | Reply;
 }
+
+/** The bridge's arguments in X-Camouwolf-Mcp, every path absolute. */
+const MCP_HEADER = "x-camouwolf-mcp";
+/** The header's largest encoded size, which the bridge checks before sending. */
+export const MCP_HEADER_LIMIT = 8 * 1024;
+const absolute = z.string().refine(path.isAbsolute, "an absolute path");
+const mcpArguments = z
+	.object({
+		secrets: absolute.optional(),
+		allowedDomains: z.array(z.string()).optional(),
+		profile: absolute.optional(),
+		uploads: absolute.optional(),
+	})
+	.strict();
 
 /**
  * Start the service on a random port, or return null when another one holds
@@ -249,6 +284,7 @@ export async function startService(
 		});
 	const staticDir = options.staticDir ?? path.join(LOCAL_DATA, "ui");
 	const headless = options.headless ?? false;
+	const mcp = mcpConnections({ manager, headless, logger });
 	const systemProxy = options.systemProxy ?? readSystemProxy;
 	const token = randomBytes(32).toString("base64url");
 	const startedAt = new Date().toISOString();
@@ -287,6 +323,8 @@ export async function startService(
 		draining ??= (async (): Promise<StopOutcome> => {
 			logger("service: stopping");
 			server.close();
+			// Agent sessions first: those an agent launched stop as they end.
+			await mcp.closeAll();
 			const outcome: StopOutcome = { ok: true, failed: [], filesLeft: [] };
 			try {
 				await manager.stopAll();
@@ -454,6 +492,55 @@ export async function startService(
 		},
 		{
 			method: "POST",
+			path: /^\/mcp$/,
+			stream: true,
+			run: async ({ request, response, unbound, expired }) => {
+				const header = request.headers[MCP_HEADER];
+				if (typeof header !== "string" || !header)
+					throw new HttpError(
+						400,
+						"invalid",
+						"The MCP bridge's arguments are missing.",
+					);
+				if (header.length > MCP_HEADER_LIMIT)
+					throw new HttpError(
+						400,
+						"invalid",
+						`The MCP bridge's arguments are ${header.length} bytes, over ${MCP_HEADER_LIMIT}.`,
+					);
+				let options: ServerOptions;
+				try {
+					// Canonical only: Node's decoder skips what it cannot read.
+					const decoded = Buffer.from(header, "base64url");
+					if (decoded.toString("base64url") !== header)
+						throw new SyntaxError("not base64url");
+					options = await serverOptions(
+						mcpArguments.parse(JSON.parse(decoded.toString("utf8"))),
+					);
+				} catch (error) {
+					throw new HttpError(
+						400,
+						"invalid",
+						error instanceof z.ZodError || error instanceof SyntaxError
+							? "The MCP bridge's arguments are not valid."
+							: (error as Error).message,
+					);
+				}
+				if (expired.aborted) throw new HttpError(408, "timeout", TIMED_OUT);
+				// Authenticated, with valid arguments: from here the wait is the
+				// service's own, the launcher's first load.
+				unbound();
+				await mcp.ready();
+				// Decided with no await before serve(), which lists the connection:
+				// a drain either refused it here or closes it.
+				if (draining)
+					throw new HttpError(503, "stopping", "The service is stopping.");
+				mcp.serve(request, response, options);
+				return "streaming" as const;
+			},
+		},
+		{
+			method: "POST",
 			path: /^\/api\/service\/stop$/,
 			whileStopping: true,
 			run: async ({ response }) => {
@@ -468,6 +555,8 @@ export async function startService(
 	const handle = async (
 		request: IncomingMessage,
 		response: ServerResponse,
+		unbound: () => void,
+		expired: AbortSignal,
 	): Promise<void> => {
 		response.setHeader(
 			"Content-Security-Policy",
@@ -493,7 +582,7 @@ export async function startService(
 		if (site === "cross-site" || site === "same-site")
 			throw new HttpError(403, "site", "Requests must come from this page.");
 		const url = new URL(request.url ?? "/", `http://${host}`);
-		if (!url.pathname.startsWith("/api/"))
+		if (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp")
 			return serveStatic(staticDir, request, response, url.pathname);
 		const matching = routes.filter((route) => route.path.test(url.pathname));
 		const route = matching.find((route) => route.method === request.method);
@@ -513,23 +602,64 @@ export async function startService(
 			throw new HttpError(503, "starting", "The service is starting.");
 		if (draining && !route.whileStopping)
 			throw new HttpError(503, "stopping", "The service is stopping.");
-		const body = parseBody(await readBody(request), route.body ?? empty);
+		const body = route.stream
+			? undefined
+			: parseBody(await readBody(request, expired), route.body ?? empty);
+		if (expired.aborted) throw new HttpError(408, "timeout", TIMED_OUT);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
-		const reply = await route.run({ id, body, response });
+		const reply = await route.run({
+			id,
+			body,
+			request,
+			response,
+			unbound,
+			expired,
+		});
 		if (reply !== "streaming") send(response, reply.status, reply.body);
 	};
 
 	// The pipeline's Host check answers a missing Host too, as any wrong one.
+	// Node's requestTimeout would time an MCP bridge's body, its stdin, for as
+	// long as the agent is connected, so each request has its own deadline
+	// instead, which only the /mcp route lifts once the bridge is authenticated.
+	const deadlineMs = options.clientDeadlineMs ?? 10_000;
 	const server = createServer(
-		{ requireHostHeader: false },
+		{
+			requireHostHeader: false,
+			requestTimeout: 0,
+			headersTimeout: deadlineMs,
+			connectionsCheckingInterval: Math.min(1000, Math.ceil(deadlineMs / 4)),
+		},
 		(request, response) => {
-			handle(request, response).catch((error) => {
+			// It covers the client's bytes only: a request with no body is
+			// complete with its headers, and one whose body has arrived is
+			// complete however long the answer takes. Expired, a request is
+			// over: its body read fails, and nothing dispatches it.
+			const expiry = new AbortController();
+			const deadline = setTimeout(() => {
+				if (request.complete) return;
+				expiry.abort();
+				if (response.headersSent) return void request.socket.destroy();
+				response.setHeader("Connection", "close");
+				send(response, 408, failure("timeout", TIMED_OUT));
+			}, deadlineMs).unref();
+			const unbound = () => clearTimeout(deadline);
+			const length = request.headers["content-length"];
+			if (
+				request.headers["transfer-encoding"] === undefined &&
+				(length === undefined || Number(length) === 0)
+			)
+				unbound();
+			request.once("end", unbound);
+			handle(request, response, unbound, expiry.signal).catch((error) => {
 				if (response.headersSent) {
 					response.destroy();
 					return;
 				}
 				if (error instanceof HttpError) {
-					if (error.status === 413) response.setHeader("Connection", "close");
+					// The socket closes with the answer, so a body still arriving
+					// cannot hold it.
+					response.setHeader("Connection", "close");
 					send(response, error.status, failure(error.code, error.message));
 				} else if (error instanceof EnvironmentError) {
 					send(
@@ -652,8 +782,14 @@ function tokenMatches(given: unknown, expected: Buffer): boolean {
 	return bytes.length === expected.length && timingSafeEqual(bytes, expected);
 }
 
-function readBody(request: IncomingMessage): Promise<Buffer> {
+function readBody(
+	request: IncomingMessage,
+	expired: AbortSignal,
+): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
+		const timedOut = () => reject(new HttpError(408, "timeout", TIMED_OUT));
+		if (expired.aborted) return timedOut();
+		expired.addEventListener("abort", timedOut, { once: true });
 		const tooLarge = new HttpError(
 			413,
 			"too-large",
@@ -673,6 +809,12 @@ function readBody(request: IncomingMessage): Promise<Buffer> {
 		request.on("data", onData);
 		request.once("end", () => resolve(Buffer.concat(chunks)));
 		request.once("error", reject);
+		// After end, as always, this does nothing.
+		request.once("close", () =>
+			reject(
+				new HttpError(400, "aborted", "The request ended before its body did."),
+			),
+		);
 	});
 }
 

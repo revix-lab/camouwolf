@@ -7,6 +7,9 @@
 import { createHmac } from "node:crypto";
 import fs from "node:fs";
 
+/** Far more than any person's secrets file. */
+const SECRETS_LIMIT = 64 * 1024;
+
 /**
  * A URL pattern: `[scheme://]host[:port][/path]`. The scheme is `https`,
  * `http` or `http*` (both), and `https` when left out. `*.example.com` is
@@ -143,14 +146,52 @@ export class Secrets {
 			.sort(([a], [b]) => b.length - a.length);
 	}
 
-	/** Reads a JSON secrets file that only its owner can read. */
-	static load(file: string): Secrets {
-		if (fs.statSync(file).mode & 0o077) {
-			throw new Error(
-				`${file} can be read by other users. \`chmod 600 ${file}\` makes it the owner's alone.`,
-			);
+	/**
+	 * Reads a JSON secrets file that only its owner can read. Opened without
+	 * blocking and checked on what was opened, so a FIFO or a device named in
+	 * its place cannot hang the service that reads it.
+	 */
+	static async load(file: string): Promise<Secrets> {
+		const handle = await fs.promises.open(
+			file,
+			fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+		);
+		let text: string;
+		try {
+			const stat = await handle.stat();
+			if (!stat.isFile()) throw new Error(`${file} is not a regular file.`);
+			if (stat.mode & 0o077)
+				throw new Error(
+					`${file} can be read by other users. \`chmod 600 ${file}\` makes it the owner's alone.`,
+				);
+			// A read may return less than asked before the end: until 0, or past the cap.
+			const buffer = Buffer.alloc(SECRETS_LIMIT + 1);
+			let size = 0;
+			for (;;) {
+				const { bytesRead } = await handle.read(
+					buffer,
+					size,
+					buffer.length - size,
+					size,
+				);
+				if (bytesRead === 0) break;
+				size += bytesRead;
+				if (size > SECRETS_LIMIT)
+					throw new Error(`${file} is larger than ${SECRETS_LIMIT / 1024} KB.`);
+			}
+			text = buffer.subarray(0, size).toString("utf8");
+		} finally {
+			await handle.close();
 		}
-		return new Secrets(JSON.parse(fs.readFileSync(file, "utf8")));
+		let parsed: Record<string, Record<string, Value>>;
+		try {
+			parsed = JSON.parse(text);
+		} catch (error) {
+			// JSON.parse quotes the text around a fault, which is a secret's value.
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new Error(`${file} is not JSON.`);
+		}
+		return new Secrets(parsed);
 	}
 
 	get empty(): boolean {
