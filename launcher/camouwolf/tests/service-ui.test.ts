@@ -43,6 +43,32 @@ it.each([
 	expect(splitProxy(text)).toEqual(expected);
 });
 
+it("accepts only a proxy authority with an explicit supported scheme", () => {
+	for (const input of [
+		"proxy.invalid:8080",
+		"http:proxy.invalid",
+		"http:///proxy.invalid",
+		"http://real.invalid/x@other.invalid:80",
+		"http://real.invalid/x/..",
+		"http://proxy.invalid?",
+		"https://proxy.invalid#fragment",
+	]) {
+		expect.soft(splitProxy(input), input).toBeNull();
+	}
+	expect.soft(splitProxy("http://proxy.invalid/")).toMatchObject({
+		host: "proxy.invalid",
+		port: "80",
+	});
+	expect
+		.soft(splitProxy("https://proxy.invalid"))
+		.toMatchObject({ port: "443" });
+	expect(proxyForm({ server: "proxy.invalid:8080" })).toMatchObject({
+		scheme: "http",
+		host: "proxy.invalid",
+		port: "8080",
+	});
+});
+
 const opened: Environment = {
 	id: "fixture-id",
 	name: "Saved environment",
@@ -147,7 +173,12 @@ it.each([
 		if (outcome === "fetch rejection") throw new Error("Connection failed");
 		return Response.json({ token: "fixture-token" });
 	});
-	const args = { location, history: { replaceState }, storage, fetcher };
+	const args = {
+		location,
+		history: { replaceState },
+		storage: () => storage,
+		fetcher,
+	};
 	const exchange = takeToken(args);
 	expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, "", "/");
 	expect(location.hash).toBe("");
@@ -162,11 +193,7 @@ it.each([
 		await expect(takeToken(args)).resolves.toBe("fixture-token");
 		expect(fetcher).toHaveBeenCalledTimes(1);
 	} else {
-		await expect(exchange).rejects.toThrow(
-			outcome === "fetch rejection"
-				? "Connection failed"
-				: "Storage unavailable",
-		);
+		await expect(exchange).resolves.toBeNull();
 		expect(saved.size).toBe(0);
 	}
 });

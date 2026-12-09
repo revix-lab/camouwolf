@@ -216,3 +216,5 @@ into `data/ui/js/` (built, not committed), beside `index.html` and `app.css`.
   since the page was loaded reports a newer one: the list keeps no other.
 - **Editing** sends only what changed. The password is never shown; left
   blank, it is not sent, and the service decides whether the saved one stays.
+- **Proxy paste** requires a supported scheme followed by `://` and the
+  proxy address. A single trailing slash is allowed.

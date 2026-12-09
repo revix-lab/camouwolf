@@ -68,17 +68,14 @@ const decoded = (value: string) => {
  */
 export function splitProxy(text: string) {
 	const address = text.trim();
-	// The URL parser would also take `http:host` and `http:///host`.
-	if (!/^(https?|socks5h?):\/\/[^/\\]/i.test(address)) return null;
+	// URL normalizes paths such as `/x/..` to `/`.
+	if (!/^(https?|socks5h?):\/\/[^/\\?#]+\/?$/i.test(address)) return null;
 	let url: URL;
 	try {
 		url = new URL(address);
 	} catch {
 		return null;
 	}
-	// `href` keeps an empty `?` or `#`, which `search` and `hash` do not show.
-	if ((url.pathname && url.pathname !== "/") || /[?#]/.test(url.href))
-		return null;
 	const host = url.hostname.startsWith("[")
 		? url.hostname
 		: decoded(url.hostname);
