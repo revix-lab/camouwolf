@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { chmod, writeFile } from "node:fs/promises";
 import * as http from "node:http";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import {
 	setImmediate as nextTurn,
 	setTimeout as sleep,
@@ -353,6 +354,156 @@ it("holds the environment before its permission grant has finished", async () =>
 		expect(tabs.json.tabs).toHaveLength(1);
 	} finally {
 		grant.resolve();
+		await opening.catch(() => undefined);
+	}
+});
+
+it.each([
+	"stopped",
+	"running",
+] as const)("does not open a %s environment when the open and cancel arrive together", async (state) => {
+	const { context, id, manager } = await mockEnvironment(state);
+	const newPage = vi.spyOn(context, "newPage");
+	const pages = context.pages();
+	await fixture.launch();
+	const { bridge, close } = wireBridge();
+	const lines = createInterface({ input: bridge.stdout });
+	const replies = new Set<number>();
+	lines.on("line", (line) => {
+		replies.add(JSON.parse(line).id);
+	});
+	const send = (...messages: object[]) =>
+		bridge.stdin.write(
+			messages
+				.map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+				.join(""),
+		);
+	try {
+		send(initialize);
+		await expect.poll(() => replies.has(1)).toBe(true);
+		send({ method: "notifications/initialized" });
+		send(
+			{
+				id: 2,
+				method: "tools/call",
+				params: {
+					name: "session_open",
+					arguments: {
+						environment: id,
+						...(state === "running" && { take_over: true }),
+					},
+				},
+			},
+			{ method: "notifications/cancelled", params: { requestId: 2 } },
+			{ id: 3, method: "tools/list", params: {} },
+		);
+		await expect.poll(() => replies.has(3)).toBe(true);
+		expect(replies.has(2)).toBe(false);
+		expect(manager.launch).not.toHaveBeenCalled();
+		expect(newPage).not.toHaveBeenCalled();
+		expect(context.pages()).toEqual(pages);
+	} finally {
+		lines.close();
+		await close();
+	}
+});
+
+it("recovers the owner session id after its queued open reply is cancelled", async () => {
+	const { id, context } = await mockEnvironment();
+	const granting = Promise.withResolvers<void>();
+	const grant = Promise.withResolvers<void>();
+	const makeSession = context.newCDPSession.bind(context);
+	vi.spyOn(context, "newCDPSession").mockImplementationOnce(async () => {
+		granting.resolve();
+		await grant.promise;
+		return makeSession();
+	});
+	const queued = Promise.withResolvers<{ sessionId: string; flush(): void }>();
+	let buffered = false;
+	await spyHttp((handler) => (request, response) => {
+		if (request.url === "/mcp") {
+			const write = response.write.bind(response);
+			response.write = ((...args: Parameters<typeof response.write>) => {
+				const { result } = JSON.parse(String(args[0]));
+				const text = result?.content?.[0]?.text;
+				const sessionId =
+					!result?.isError && text?.startsWith("{")
+						? JSON.parse(text).session_id
+						: undefined;
+				if (sessionId && !buffered) {
+					buffered = true;
+					queued.resolve({
+						sessionId,
+						flush: () => {
+							write(...args);
+						},
+					});
+					return true;
+				}
+				return write(...args);
+			}) as typeof response.write;
+		}
+		handler(request, response);
+	});
+	await fixture.launch();
+	const { client: owner } = await connect();
+	const { client: peer } = await connect();
+	const abort = new AbortController();
+	const open = { environment: id };
+	const opening = owner.callTool(
+		{ name: "session_open", arguments: open },
+		undefined,
+		{
+			signal: abort.signal,
+			timeout: 5000,
+		},
+	);
+	void opening.catch(() => undefined);
+	try {
+		await deadline(granting.promise, "the permission grant before publication");
+		const pending = await call(owner, "session_open", open);
+		expect(pending).toMatchObject(heldEnvironment(id));
+		expect(pending.json).not.toHaveProperty("session_id");
+
+		grant.resolve();
+		const reply = await deadline(
+			queued.promise,
+			"the buffered session_open reply",
+		);
+		abort.abort(new Error("the agent cancelled before receiving its reply"));
+		await expect(opening).rejects.toThrow(
+			"the agent cancelled before receiving its reply",
+		);
+		await owner.listTools();
+		const discarded = Promise.withResolvers<Error>();
+		owner.onerror = discarded.resolve;
+		reply.flush();
+		expect(
+			(await deadline(discarded.promise, "the SDK discarding the reply"))
+				.message,
+		).toContain("unknown message ID");
+
+		const other = await call(peer, "session_open", open);
+		expect(other).toMatchObject(heldEnvironment(id));
+		expect(other.json).not.toHaveProperty("session_id");
+		const own = await call(owner, "session_open", open);
+		expect(own).toMatchObject({
+			isError: true,
+			json: {
+				code: "held",
+				session_id: reply.sessionId,
+				message: `This connection already holds environment ${id} as session ${reply.sessionId}: use it, or session_close it.`,
+			},
+		});
+		expect(
+			(await call(owner, "session_close", { session_id: own.json.session_id }))
+				.json,
+		).toEqual({ closed: true });
+		const reopened = await call(peer, "session_open", open);
+		expect(reopened.isError, reopened.text).toBe(false);
+	} finally {
+		grant.resolve();
+		abort.abort();
 		await opening.catch(() => undefined);
 	}
 });
