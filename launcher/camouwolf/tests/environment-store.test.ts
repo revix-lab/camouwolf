@@ -31,9 +31,35 @@ async function create(name = "Example") {
 		memo: "",
 		proxy: false,
 		identity,
+		canvasNoise: false,
 	});
 	return environment;
 }
+
+it("reads legacy canvas records with the switch off", async () => {
+	const environment = await create();
+	const legacy = { ...environment };
+	Reflect.deleteProperty(legacy, "canvasNoise");
+	await writeFile(fixture.file(environment.id), JSON.stringify(legacy));
+	expect(await fixture.store.read(environment.id)).toMatchObject({
+		canvasNoise: false,
+	});
+});
+
+it.each([
+	{ label: "missing", canvasNoise: true },
+	{ label: "malformed", canvasNoise: false, canvasToken: "not-a-token" },
+])("rejects a $label canvas token", async ({ label: _label, ...canvas }) => {
+	await expect(
+		fixture.store.create({
+			name: "Canvas fixture",
+			memo: "",
+			proxy: false,
+			identity,
+			...canvas,
+		}),
+	).rejects.toThrow("canvasToken is missing or invalid");
+});
 
 it("creates the store, environment and profile private to their owner", async () => {
 	const environment = await create();

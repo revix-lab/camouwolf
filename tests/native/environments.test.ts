@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -18,7 +19,7 @@ import { browserPids } from "./browser-pids.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
+async function environmentFixture(run: BrowserRun, closeTimeoutMs?: number) {
 	const { os: _os, env, ...options } = run.options();
 	const executable = options.executable_path;
 	if (!executable)
@@ -54,15 +55,8 @@ async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
 	);
 
 	const baseline = new Set(browserPids(executable));
-	const environment = await withIdentitySeed(4, () =>
-		manager.create({
-			name: "Session",
-			proxy: false,
-		}),
-	);
 	return {
 		manager,
-		environment,
 		root,
 		trash,
 		env,
@@ -75,6 +69,66 @@ async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
 		},
 	};
 }
+
+async function saveEnvironment(run: BrowserRun, closeTimeoutMs?: number) {
+	const fixture = await environmentFixture(run, closeTimeoutMs);
+	const environment = await withIdentitySeed(4, () =>
+		fixture.manager.create({ name: "Session", proxy: false }),
+	);
+	return { ...fixture, environment };
+}
+
+test("keeps canvas farbling stable per environment on macOS", async ({
+	run,
+}) => {
+	const { manager, context } = await environmentFixture(run);
+	const create = (name: string, canvasNoise: boolean) =>
+		withIdentitySeed(4, () =>
+			manager.create({ name, proxy: false, os: "macos", canvasNoise }),
+		);
+	const url = "https://canvas.test/";
+	async function hash(id: string) {
+		await manager.launch(id);
+		try {
+			const page = await context().newPage();
+			await page.route(url, (route) =>
+				route.fulfill({
+					contentType: "text/html",
+					body: "<title>Canvas</title>",
+				}),
+			);
+			await page.goto(url);
+			const data = await page.evaluate(() => {
+				const canvas = document.createElement("canvas");
+				const paint = canvas.getContext("2d");
+				if (!paint) throw new Error("Expected a 2D canvas context");
+				paint.fillStyle = "#f60";
+				paint.fillRect(100, 1, 62, 20);
+				paint.font = "14px Arial";
+				paint.fillStyle = "#069";
+				paint.fillText("Cwm fjordbank glyphs vext quiz", 2, 30);
+				return canvas.toDataURL();
+			});
+			return createHash("sha256").update(data).digest("hex");
+		} finally {
+			await manager.stop(id);
+		}
+	}
+	try {
+		const on = await create("First farbled canvas", true);
+		const otherOn = await create("Second farbled canvas", true);
+		const off = await create("First host canvas", false);
+		const otherOff = await create("Second host canvas", false);
+		const first = await hash(on.id);
+		expect(await hash(on.id)).toBe(first);
+		expect.soft(await hash(otherOn.id)).not.toBe(first);
+		const host = await hash(off.id);
+		expect(await hash(otherOff.id)).toBe(host);
+		expect(host).not.toBe(first);
+	} finally {
+		await manager.stopAll();
+	}
+});
 
 test("keeps a cookie across environment relaunch and leaves no new browser processes after stop", async ({
 	run,

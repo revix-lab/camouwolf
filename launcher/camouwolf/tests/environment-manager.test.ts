@@ -105,9 +105,95 @@ async function create(proxy: Environment["proxy"] = false, name = "Example") {
 		memo: "",
 		proxy,
 		identity,
+		canvasNoise: false,
 	});
 	return environment;
 }
+
+it("defaults the canvas switch off without storing or launching with a token", async () => {
+	const summary = await manager.create({
+		name: "Default canvas",
+		proxy: false,
+		os: "macos",
+	});
+	expect.soft(summary.canvasNoise).toBe(false);
+	expect(
+		JSON.parse(await fs.readFile(fixture.file(summary.id), "utf8")),
+	).not.toHaveProperty("canvasToken");
+	await manager.launch(summary.id);
+	expect(launch.mock.lastCall?.[0]?.config).toBeUndefined();
+});
+
+it("keeps one private canvas token per environment across launches and toggles", async () => {
+	const firstToken = "1".repeat(32);
+	const secondToken = "2".repeat(32);
+	vi.spyOn(utils.utilsDeps, "farblingToken")
+		.mockReturnValueOnce(firstToken)
+		.mockReturnValueOnce(secondToken);
+	const first = await manager.create({
+		name: "First",
+		proxy: false,
+		os: "macos",
+		canvasNoise: true,
+	});
+	const initiallyOff = await manager.create({
+		name: "Second",
+		proxy: false,
+		os: "macos",
+	});
+	expect(initiallyOff.canvasNoise).toBe(false);
+	const second = await manager.update(initiallyOff.id, { canvasNoise: true });
+	expect.soft(first.canvasNoise).toBe(true);
+	expect.soft(second.canvasNoise).toBe(true);
+	expect
+		.soft(await fixture.store.read(first.id))
+		.toMatchObject({ canvasNoise: true, canvasToken: firstToken });
+	expect
+		.soft(await fixture.store.read(second.id))
+		.toMatchObject({ canvasNoise: true, canvasToken: secondToken });
+
+	await manager.launch(first.id);
+	expect
+		.soft(launch.mock.lastCall?.[0]?.config?.["canvas:farblingToken"])
+		.toBe(firstToken);
+	await expect
+		.soft(manager.update(first.id, { canvasNoise: false }))
+		.rejects.toMatchObject({
+			code: "state",
+			message: expect.stringContaining("change its canvas"),
+		});
+	await manager.stop(first.id);
+	const disabled = await manager.update(first.id, { canvasNoise: false });
+	expect.soft(disabled.canvasNoise).toBe(false);
+	expect
+		.soft(await fixture.store.read(first.id))
+		.toMatchObject({ canvasNoise: false, canvasToken: firstToken });
+	await manager.launch(first.id);
+	expect(launch.mock.lastCall?.[0]?.config).toBeUndefined();
+	await manager.stop(first.id);
+
+	const enabled = await manager.update(first.id, { canvasNoise: true });
+	expect.soft(enabled.canvasNoise).toBe(true);
+	await manager.launch(first.id);
+	expect
+		.soft(launch.mock.lastCall?.[0]?.config?.["canvas:farblingToken"])
+		.toBe(firstToken);
+	await manager.stop(first.id);
+	for (const visible of [
+		first,
+		second,
+		disabled,
+		enabled,
+		await manager.list(),
+		events,
+		logger.mock.calls,
+	]) {
+		const serialized = JSON.stringify(visible);
+		expect(serialized).not.toMatch(/canvasToken|canvas:farblingToken/);
+		expect(serialized).not.toContain(firstToken);
+		expect(serialized).not.toContain(secondToken);
+	}
+});
 
 it("emits the start and stop transitions and refuses destructive operations while running", async () => {
 	const { id } = await create();
