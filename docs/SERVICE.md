@@ -281,7 +281,8 @@ context the agent took over is the person's, and is granted nothing.
   goes or the service stops is closed too, not left running unowned. A
   profile copy still being made is stopped and removed.
 - A connection has one cleanup, joined from every way it can end: the
-  bridge leaving, the SDK closing its transport (a malformed message), or
+  bridge leaving, the SDK closing its transport (a line over its 10 MB read
+  buffer; a malformed line is only reported, and the session goes on), or
   the shutdown. It closes the sessions, then ends the response, so the
   bridge sees the end. The route checks the service is not stopping and
   lists the connection with no wait between, after the launcher has loaded:
