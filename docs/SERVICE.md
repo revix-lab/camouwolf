@@ -192,19 +192,21 @@ A changed host fact is refused with the keys to pass in `confirm_drift`, as
 the page's launch does.
 
 **Permissions.** A context an agent session launched, temporary or an
-environment, is granted these at once, each with CDP's
-`Browser.setPermission` (`core/src/permissions.ts`), so a page's request for
-them needs no person: `geolocation` (the identity's,
-spoofed), `notifications`, `background-sync`, `accelerometer`, `gyroscope`,
-`magnetometer`, `ambient-light-sensor`, `clipboard-write`, `payment-handler`,
-`storage-access` and `screen-wake-lock`. It is an allow-list, `AGENT_PERMISSIONS`
-in `server.ts`: what a later Playwright adds stays `prompt` until it is
-decided. The rest stay `prompt` because a grant would hand a page this Mac's
-own data with no one asked: `camera` and `microphone` its devices,
-`local-fonts` its installed fonts (no patch spoofs `queryLocalFonts`),
-`clipboard-read` whatever the person copied, `local-network-access` its
-network, `midi` and `midi-sysex` its attached devices by name
-([`agent-permissions-are-an-allow-list`](../ci/tribal-rules.yml)). Not
+environment, is granted at once every permission in Playwright's Chromium
+map except `camera` and `microphone`, which stay `prompt`, so a page's
+request for the rest needs no person. That is the person's decision
+(`AGENT_DENIED` in `server.ts`,
+[`agent-sessions-deny-only-camera-and-microphone`](../ci/tribal-rules.yml)),
+taken knowing the cost: `local-fonts` lets a page read this Mac's installed
+fonts, `clipboard-read` the person's clipboard, `local-network-access` its
+LAN and localhost services, `midi` its devices by name, all unasked.
+`CHROMIUM_PERMISSIONS` beside it gives each of Playwright's names as the
+Chromium descriptors that grant it (`midi-sysex` is `midi` with `sysex`;
+`local-network-access` is also `local-network` and `loopback-network`,
+which otherwise stay `prompt`). Playwright's map is not exported, so a test
+holds this table's names to the installed Playwright's: an upgrade that adds
+one fails until it is listed here. Each is granted with CDP's
+`Browser.setPermission` (`core/src/permissions.ts`). Not
 Playwright's `grantPermissions`: it denies every permission it does not
 name, so a page would read `denied` for a camera it was never asked about,
 where `setPermission` leaves the rest `prompt`

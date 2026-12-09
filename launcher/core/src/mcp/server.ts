@@ -26,7 +26,7 @@ import type {
 import { z } from "zod";
 
 import { LAUNCHER_ROOT } from "../data.js";
-import { grantPermissions } from "../permissions.js";
+import { grantPermissions, type PermissionDescriptor } from "../permissions.js";
 import { redactValue, Secrets, UrlPattern } from "./secrets.js";
 import { findInTree } from "./tree.js";
 
@@ -150,34 +150,53 @@ function uploadable(dir: string, name: string): string {
 }
 
 /**
- * Granted to every context an agent session launches, so a page's request for
- * them needs no person. An allow-list: a permission a later Playwright adds
- * stays `prompt` until someone decides on it here. Left out because a grant
- * would hand a page this Mac's own data unasked: camera and microphone (its
- * devices), local-fonts (its installed fonts; no patch spoofs
- * queryLocalFonts), clipboard-read (what the person copied),
- * local-network-access (its network), midi and midi-sysex (its devices by
- * name). docs/SERVICE.md, "Permissions".
+ * Playwright's Chromium permissions (playwright-core 1.62), each as the
+ * Chromium descriptors that grant it: midi-sysex is midi with sysex, and
+ * Chromium has split local-network-access in three. A test holds the keys to
+ * Playwright's own map.
  */
-export const AGENT_PERMISSIONS = [
-	"geolocation",
-	"notifications",
-	"background-sync",
-	"accelerometer",
-	"gyroscope",
-	"magnetometer",
-	"ambient-light-sensor",
-	"clipboard-write",
-	"payment-handler",
-	"storage-access",
-	"screen-wake-lock",
-];
+export const CHROMIUM_PERMISSIONS: Record<string, PermissionDescriptor[]> = {
+	geolocation: [{ name: "geolocation" }],
+	midi: [{ name: "midi" }],
+	notifications: [{ name: "notifications" }],
+	camera: [{ name: "camera" }],
+	microphone: [{ name: "microphone" }],
+	"background-sync": [{ name: "background-sync" }],
+	"ambient-light-sensor": [{ name: "ambient-light-sensor" }],
+	accelerometer: [{ name: "accelerometer" }],
+	gyroscope: [{ name: "gyroscope" }],
+	magnetometer: [{ name: "magnetometer" }],
+	"clipboard-read": [{ name: "clipboard-read" }],
+	"clipboard-write": [{ name: "clipboard-write" }],
+	"payment-handler": [{ name: "payment-handler" }],
+	"midi-sysex": [{ name: "midi", sysex: true }],
+	"storage-access": [{ name: "storage-access" }],
+	"local-fonts": [{ name: "local-fonts" }],
+	"local-network-access": [
+		{ name: "local-network-access" },
+		{ name: "local-network" },
+		{ name: "loopback-network" },
+	],
+	"screen-wake-lock": [{ name: "screen-wake-lock" }],
+};
+
+/**
+ * The person's decision: a context an agent session launches is granted every
+ * permission above but these, which stay `prompt`. The rest let a page read
+ * this Mac's own installed fonts, clipboard, local network and MIDI devices
+ * without asking. docs/SERVICE.md, "Permissions".
+ */
+export const AGENT_DENIED = ["camera", "microphone"];
+
+export const AGENT_GRANTS = Object.entries(CHROMIUM_PERMISSIONS)
+	.filter(([name]) => !AGENT_DENIED.includes(name))
+	.flatMap(([, descriptors]) => descriptors);
 
 /** A session's hold on a saved environment's running context. */
 export interface EnvironmentSession {
 	/** The tools act on its pages; it is never handed to the agent. */
 	context: BrowserContext;
-	/** This session launched it: it is granted AGENT_PERMISSIONS and stopped by release. */
+	/** This session launched it: it is granted AGENT_GRANTS and stopped by release. */
 	launched: boolean;
 	/** It has a window a person can see, for hand_off. */
 	visible: boolean;
@@ -600,7 +619,7 @@ export function createServer(
 				const page = context
 					? (context.pages()[0] ?? (await context.newPage()))
 					: await (browser as Browser).newPage();
-				await grantPermissions(page, AGENT_PERMISSIONS);
+				await grantPermissions(page, AGENT_GRANTS);
 				const session: Session = {
 					id: randomUUID(),
 					// The copy goes once close() returns, when the browser has
@@ -668,7 +687,7 @@ export function createServer(
 			const page = launched
 				? (context.pages()[0] ?? (await context.newPage()))
 				: await context.newPage();
-			if (launched) await grantPermissions(page, AGENT_PERMISSIONS);
+			if (launched) await grantPermissions(page, AGENT_GRANTS);
 			const release = held.release;
 			const session: Session = {
 				id: randomUUID(),

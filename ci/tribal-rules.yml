@@ -349,22 +349,19 @@ rules:
       paths: [launcher/camouwolf/src/utils.ts]
       pattern: '^export async function launchOptions\(\n\toptions: LaunchOptions = \{\},\n\): Promise<Record<string, any>> \{\n(?:\t//.*\n)*\tif \(options\.identity\) \{\n\t\tthrow new ValueError\('
 
-  - id: agent-permissions-are-an-allow-list
+  - id: agent-sessions-deny-only-camera-and-microphone
     decision: >-
-      An agent session's context is granted exactly AGENT_PERMISSIONS:
-      geolocation, notifications, background-sync, the four sensors,
-      clipboard-write, payment-handler, storage-access and screen-wake-lock.
-      camera, microphone, local-fonts, clipboard-read, local-network-access,
-      midi and midi-sysex stay prompt, and so does any permission not decided.
+      A context an agent session launches is granted every permission in
+      Playwright's Chromium map except camera and microphone, which stay
+      prompt: AGENT_DENIED is exactly those two.
     why: >-
-      Each one left out would hand a page this Mac's own data with no one
-      asked: its devices, its installed fonts (no patch spoofs
-      queryLocalFonts), the person's clipboard, its network, its MIDI devices
-      by name. A real value where the identity claims another machine is a
-      fingerprint. An allow-list keeps what a later Playwright adds at prompt.
+      The person's decision, taken knowing the cost: local-fonts lets a page
+      read this Mac's installed fonts, clipboard-read the person's clipboard,
+      local-network-access its LAN and localhost services, midi its devices
+      by name, all without asking.
     required:
       paths: [launcher/core/src/mcp/server.ts]
-      pattern: 'export const AGENT_PERMISSIONS = \[\s*"geolocation",\s*"notifications",\s*"background-sync",\s*"accelerometer",\s*"gyroscope",\s*"magnetometer",\s*"ambient-light-sensor",\s*"clipboard-write",\s*"payment-handler",\s*"storage-access",\s*"screen-wake-lock",\s*\];'
+      pattern: 'export const AGENT_DENIED = \["camera", "microphone"\];'
 
   - id: agent-grants-leave-the-rest-prompt
     decision: >-
@@ -373,7 +370,7 @@ rules:
     why: >-
       Playwright's grantPermissions denies every permission it does not name,
       so a page reads `denied` for a camera it was never asked about: a state
-      no real browser shows. Measured on the build: the excluded ones read
+      no real browser shows. Measured on the build: camera and microphone read
       denied after grantPermissions and prompt after setPermission.
     forbidden:
       paths: ["launcher/*/src/**/*.ts"]
