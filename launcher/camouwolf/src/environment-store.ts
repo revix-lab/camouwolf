@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { userConfigDir } from "../../core/src/host.js";
 import { type ProxyConfig, parseProxy } from "../../core/src/ip.js";
 import { PRODUCT } from "./product.js";
-import type { SavedIdentity } from "./utils.js";
+import { FARBLING_TOKEN, type SavedIdentity } from "./utils.js";
 import { isPlainObject } from "./values.js";
 
 export interface Environment {
@@ -51,8 +51,6 @@ export const storeDeps = { rename: fs.rename };
 
 const ENVIRONMENT_FILE = "environment.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** farblingToken()'s shape: 128 bits in hex. */
-const FARBLING_TOKEN = /^[0-9a-f]{32}$/;
 const STAGING =
 	/^\.new-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -383,7 +381,8 @@ function checkEnvironment(value: unknown, id: string): Environment {
 		if (typeof value[field] !== "string") throw invalid(field);
 	if (value.lastUsedAt !== null && typeof value.lastUsedAt !== "string")
 		throw invalid("lastUsedAt");
-	value.canvasNoise ??= false;
+	// Absent only: saved before the switch existed. `null` is no boolean.
+	if (!("canvasNoise" in value)) value.canvasNoise = false;
 	if (typeof value.canvasNoise !== "boolean") throw invalid("canvasNoise");
 	if (
 		value.canvasToken === undefined
