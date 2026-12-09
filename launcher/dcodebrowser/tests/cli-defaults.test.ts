@@ -55,7 +55,13 @@ it("replaces a GeoIP source removed from the catalog", async () => {
 	const geoip = await import("../../core/src/geolocation.js");
 	fs.mkdirSync(geoip.GEOIP_DIR, { recursive: true });
 	fs.writeFileSync(geoip.GEOIP_CONFIG, "name: Retired\nexplicit: true\n");
-	process.argv = ["node", "dcodebrowser", "set", "--geoip", "GeoIP AIO by daijro"];
+	process.argv = [
+		"node",
+		"dcodebrowser",
+		"set",
+		"--geoip",
+		"GeoIP AIO by daijro",
+	];
 
 	await import("../src/__main__.js");
 

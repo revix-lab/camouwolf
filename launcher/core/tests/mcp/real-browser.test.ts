@@ -15,7 +15,9 @@ import { startMcpService } from "./service-fixture.js";
 
 const executable = process.env.DCODEBROWSER_EXECUTABLE_PATH;
 if (!executable)
-	throw new Error("Set DCODEBROWSER_EXECUTABLE_PATH for the browser smoke test");
+	throw new Error(
+		"Set DCODEBROWSER_EXECUTABLE_PATH for the browser smoke test",
+	);
 
 const GRANTED = [
 	"geolocation",

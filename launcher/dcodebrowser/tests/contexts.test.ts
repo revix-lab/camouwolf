@@ -435,7 +435,9 @@ describe("NewBrowser", () => {
 
 	it("puts the defaults in a persistent context's launch", async () => {
 		const type = new FakeBrowserType();
-		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dcodebrowser-test-"));
+		const profile = fs.mkdtempSync(
+			path.join(os.tmpdir(), "dcodebrowser-test-"),
+		);
 		try {
 			const context = await NewBrowser(type as any, {
 				...base(),
@@ -983,7 +985,9 @@ describe("launchOptions", () => {
 	});
 
 	it("writes chromium_prefs into the profile", async () => {
-		const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dcodebrowser-prefs-"));
+		const profile = fs.mkdtempSync(
+			path.join(os.tmpdir(), "dcodebrowser-prefs-"),
+		);
 		fs.mkdirSync(path.join(profile, "Default"));
 		fs.writeFileSync(
 			path.join(profile, "Default", "Preferences"),

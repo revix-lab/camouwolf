@@ -31,7 +31,9 @@ export function launchPath(input: string | undefined): string {
 		executable = path.join(executable, "Contents", "MacOS", name);
 	}
 	if (!statSync(executable).isFile()) {
-		throw new ValueError(`DCodeBrowser executable is not a file: ${executable}`);
+		throw new ValueError(
+			`DCodeBrowser executable is not a file: ${executable}`,
+		);
 	}
 	accessSync(executable, constants.X_OK);
 	return executable;

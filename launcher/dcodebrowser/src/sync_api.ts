@@ -52,7 +52,9 @@ export interface NewBrowserOptions extends LaunchOptions {
 export async function DCodeBrowser(
 	options: NewBrowserOptions & { persistent_context: true },
 ): Promise<BrowserContext>;
-export async function DCodeBrowser(options?: NewBrowserOptions): Promise<Browser>;
+export async function DCodeBrowser(
+	options?: NewBrowserOptions,
+): Promise<Browser>;
 export async function DCodeBrowser(
 	options: NewBrowserOptions = {},
 ): Promise<Browser | BrowserContext> {

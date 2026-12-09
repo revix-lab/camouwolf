@@ -679,7 +679,8 @@ function castToProperties(
 		const typeKey = Object.hasOwn(castEnum, key) ? castEnum[key] : undefined;
 		if (!hasValue(typeKey)) continue;
 		if (isPlainObject(raw)) {
-			if (isPlainObject(typeKey)) castToProperties(dcodebrowserData, typeKey, raw);
+			if (isPlainObject(typeKey))
+				castToProperties(dcodebrowserData, typeKey, raw);
 			continue;
 		}
 		// fpgen writes a field the browser did not have as None or "undefined".
@@ -721,7 +722,8 @@ export function handleScreenXY(
 		Number(hasValue(screen.availHeight) ? screen.availHeight : 0) -
 		Number(hasValue(window.outerHeight) ? window.outerHeight : 0);
 	if (screenY === 0) dcodebrowserData["window.screenY"] = 0;
-	else if (screenY > 0) dcodebrowserData["window.screenY"] = randomInt(0, screenY);
+	else if (screenY > 0)
+		dcodebrowserData["window.screenY"] = randomInt(0, screenY);
 	else dcodebrowserData["window.screenY"] = randomInt(screenY, 0);
 }
 

@@ -25,7 +25,9 @@ export const identity: SavedIdentity = {
 };
 
 export async function isolatedStore() {
-	const sandbox = await mkdtemp(join(tmpdir(), "dcodebrowser-environments-test-"));
+	const sandbox = await mkdtemp(
+		join(tmpdir(), "dcodebrowser-environments-test-"),
+	);
 	const root = join(sandbox, "config");
 	const trash = join(sandbox, "trash");
 	await mkdir(trash);

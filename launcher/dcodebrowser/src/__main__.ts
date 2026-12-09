@@ -91,7 +91,10 @@ program
 program
 	.command("server")
 	.description("Launch a Playwright server")
-	.option("--executable-path <path>", "Path to the DCodeBrowser app or executable")
+	.option(
+		"--executable-path <path>",
+		"Path to the DCodeBrowser app or executable",
+	)
 	.action(async ({ executablePath }) => {
 		const server = await launchServer({ executable_path: executablePath });
 		console.log(server.wsEndpoint());
@@ -116,7 +119,10 @@ program
 	.command("test")
 	.description("Open a page with the local browser")
 	.argument("[url]", "Page to open")
-	.option("--executable-path <path>", "Path to the DCodeBrowser app or executable")
+	.option(
+		"--executable-path <path>",
+		"Path to the DCodeBrowser app or executable",
+	)
 	.option("--visible", "Show the browser and open Playwright Inspector")
 	.action(async (url, { executablePath, visible }) => {
 		const { DCodeBrowser } = await import("./sync_api.js");
