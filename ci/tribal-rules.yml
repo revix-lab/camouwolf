@@ -378,9 +378,11 @@ rules:
 
   - id: mcp-hands-out-no-raw-browser
     decision: >-
-      The MCP code (the server, its CLI, the service's MCP side and the
-      bridge) reaches for no context's browser(), websocket or CDP endpoint,
-      CDP session or debugging port, so no tool can return one.
+      The MCP code (the server, its CLI, the core helpers it uses, the
+      service's MCP side and the bridge) reaches for no context's browser(),
+      websocket or CDP endpoint, CDP session or debugging port, so no tool can
+      return one. The one exception is core/src/permissions.ts, which grants
+      an agent's permissions over a CDP session it never returns.
     why: >-
       The tools act on pages only. A raw Playwright browser would let a caller
       open its own context, with its own proxy and httpCredentials, past every
@@ -388,7 +390,9 @@ rules:
       process drive the browser.
     forbidden:
       paths:
+        - "launcher/core/src/*.ts"
         - "launcher/core/src/mcp/*.ts"
         - "launcher/camouwolf/src/service-mcp.ts"
         - "launcher/camouwolf/src/mcp-bridge.ts"
+      except: ["launcher/core/src/permissions.ts"]
       pattern: '(?i)\.browser\(\)|wsEndpoint|CDPSession|connectOverCDP|remote-debugging|launchServer'

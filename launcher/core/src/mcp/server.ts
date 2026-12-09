@@ -97,23 +97,33 @@ const PROFILE_SKIP = new Set([
  * to its profile (Playwright adds its own prefs), so the original is never
  * launched; what the session changes is thrown away with the copy.
  */
-function copyProfile(source: string): string {
+async function copyProfile(
+	source: string,
+	closing: () => boolean,
+): Promise<string> {
 	const marker = "Local State";
-	if (!fs.existsSync(path.join(source, marker))) {
+	if (!(await fs.promises.stat(path.join(source, marker)).catch(() => null))) {
 		throw new Error(
 			`${source} has no ${marker}, so it is not a Chromium profile directory.`,
 		);
 	}
 	// mkdtemp makes the directory 0700: the copy holds the person's cookies.
-	const copy = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-profile-"));
+	const copy = await fs.promises.mkdtemp(
+		path.join(os.tmpdir(), "camoucore-mcp-profile-"),
+	);
 	try {
-		fs.cpSync(source, copy, {
+		// Asynchronous, so a large profile holds no one else up; stopped by a
+		// shutdown, which must not wait on it, nor leave it behind.
+		await fs.promises.cp(source, copy, {
 			recursive: true,
-			filter: (from) => !PROFILE_SKIP.has(path.basename(from)),
+			filter: (from) => {
+				if (closing()) throw new Error("The server is closing.");
+				return !PROFILE_SKIP.has(path.basename(from));
+			},
 		});
 		return copy;
 	} catch (error) {
-		fs.rmSync(copy, { recursive: true, force: true });
+		await fs.promises.rm(copy, { recursive: true, force: true });
 		throw error;
 	}
 }
@@ -214,6 +224,8 @@ export interface EnvironmentSessions {
 		id: string,
 		options: { visible: boolean; takeOver: boolean; confirmDrift?: string[] },
 	): Promise<EnvironmentSession>;
+	/** The service's error rule, for any failure of such a session. */
+	explain(error: unknown): unknown;
 }
 
 interface OpenArgs {
@@ -229,12 +241,26 @@ interface OpenArgs {
 
 interface Session {
 	id: string;
+	/** For the log: what it runs on. */
+	label: string;
 	/** Closes the browser, and removes a profile copy; for an environment, releases it. */
-	close(): Promise<void>;
-	/** Every open tab, oldest first; `page` is the one the tools act on. */
+	end(): Promise<void>;
+	/** Its tabs, oldest first: the one it opened and those its tabs opened. */
 	pages: Page[];
+	/** The one the tools act on. */
 	page: Page;
 	visible: boolean;
+	/** Removes what it installed on pages and contexts, which its release runs. */
+	listeners: (() => void)[];
+	/** Its release began: only session_close takes it, to release it again if that failed. */
+	closing: boolean;
+	releasing?: Promise<void>;
+}
+
+/** Any Playwright object's events, as a session subscribes to them. */
+interface Emitter {
+	on(event: string, handler: (...args: never[]) => unknown): unknown;
+	off(event: string, handler: (...args: never[]) => unknown): unknown;
 }
 
 /**
@@ -282,6 +308,8 @@ export interface ServerOptions {
 	launchOptions?: Record<string, unknown>;
 	/** With it, session_open takes `environment`. */
 	environments?: EnvironmentSessions;
+	/** Gets a session's release failures, by class. */
+	logger?: (line: string) => void;
 }
 
 type Content =
@@ -299,11 +327,16 @@ export function createServer(
 		uploads,
 		launchOptions = {},
 		environments,
+		logger = (line) => console.error(`camoucore-mcp: ${line}`),
 	}: ServerOptions = {},
 ): {
 	server: McpServer;
-	/** Refuse new sessions, wait for those opening, and close every one. */
-	closeAll(): Promise<void>;
+	/**
+	 * Refuse new sessions, release the open ones, then those still opening as
+	 * they open: whether every one was released. A failed one stays, for the
+	 * next call to release again.
+	 */
+	closeAll(): Promise<boolean>;
 	/** A tool result as this server's own: redacted, an error with its code. */
 	answer(value: object): ToolResult;
 	refuse(error: unknown): ToolResult;
@@ -370,15 +403,59 @@ export function createServer(
 		if (frame) throw outside(frame.url());
 	};
 
+	/** Subscribe `session` to `target`'s `event` until the session is released. */
+	function listen<T>(
+		session: Session,
+		target: T,
+		event: string,
+		handler: (...args: never[]) => unknown,
+	): void {
+		const emitter = target as unknown as Emitter;
+		emitter.on(event, handler);
+		session.listeners.push(() => emitter.off(event, handler));
+	}
+
 	/**
-	 * The tool boundary applies to committed documents, including subframes.
-	 * `popups`: follow the tabs this one opens, for a session on a context it
-	 * shares with the person, whose own tabs are not the session's.
+	 * End a session: what it installed comes off first, then what it holds
+	 * ends. It leaves the registry only once that succeeded; a failure is
+	 * logged and kept for session_close or the next closeAll to retry.
 	 */
-	function watch(session: Session, page: Page, popups = false): void {
-		if (popups) page.on("popup", (opened) => watch(session, opened, true));
+	function release(session: Session): Promise<void> {
+		session.closing = true;
+		if (session.releasing) return session.releasing;
+		for (const off of session.listeners.splice(0)) off();
+		// Recorded before end() runs: an event it fires joins this attempt.
+		const attempt = Promise.resolve().then(async () => {
+			await session.end();
+			sessions.delete(session.id);
+		});
+		session.releasing = attempt;
+		attempt.catch((error) => {
+			session.releasing = undefined;
+			logger(
+				`${session.label}: session ${session.id} could not be released: ${error instanceof Error ? error.name : typeof error}`,
+			);
+		});
+		return attempt;
+	}
+
+	/** A session opened: listed, or released at once if the server is closing. */
+	async function admit(session: Session): Promise<ToolResult | undefined> {
+		sessions.set(session.id, session);
+		if (!shuttingDown) return undefined;
+		await release(session).catch(() => undefined);
+		return refuse(new Error("The server is closing, so it opens no session."));
+	}
+
+	/**
+	 * A tab of the session's: the one it opened, or one its tabs opened, never
+	 * another of the context's. The tool boundary applies to committed
+	 * documents, including subframes.
+	 */
+	function watch(session: Session, page: Page): void {
+		listen(session, page, "popup", (opened: Page) => watch(session, opened));
 		session.pages.push(page);
-		page.on("close", () => {
+		listen(session, page, "close", () => {
 			session.pages = session.pages.filter((open) => open !== page);
 			if (session.page === page && session.pages.length) {
 				session.page = session.pages[session.pages.length - 1];
@@ -400,11 +477,14 @@ export function createServer(
 			if (frame === page.mainFrame()) state.blocked = url;
 			void frame.goto("about:blank").catch(() => {});
 		};
-		page.on("framenavigated", checkFrame);
+		listen(session, page, "framenavigated", checkFrame);
 		for (const frame of page.frames()) checkFrame(frame);
 	}
 
-	/** A tool on an open session: an unknown id and any failure are refusals. */
+	/**
+	 * A tool on an open session: an unknown id and any failure are refusals.
+	 * Unscoped is session_close alone, the one tool a closing session takes.
+	 */
 	function onSession<A extends { session_id: string }>(
 		work: (session: Session, args: A) => Promise<ToolResult>,
 		scoped = true,
@@ -418,6 +498,13 @@ export function createServer(
 					),
 				);
 			}
+			// Its tabs are no longer watched, so no tool may act on them.
+			if (session.closing && scoped)
+				return refuse(
+					new Error(
+						`Session ${session.id} is closing. session_close releases it again if that failed.`,
+					),
+				);
 			const page = session.page;
 			try {
 				if (!scoped || !allowed.length) return await work(session, args);
@@ -564,7 +651,6 @@ export function createServer(
 			} = args;
 			let copy: string | undefined;
 			let launched: Browser | BrowserContext | undefined;
-			let closing = false;
 			/**
 			 * Never throws: it runs from the browser's own events, where a throw
 			 * would take the server down. A copy left behind holds the person's
@@ -582,9 +668,7 @@ export function createServer(
 						retryDelay: 200,
 					})
 					.catch((error: Error) =>
-						console.error(
-							`camoucore-mcp: could not remove the profile copy ${dir}: ${error.message}`,
-						),
+						logger(`could not remove the profile copy ${dir}: ${error.name}`),
 					);
 			};
 			try {
@@ -601,7 +685,7 @@ export function createServer(
 				}
 				if (args.profile) {
 					if (!profile) throw new Error("No profile is configured.");
-					copy = copyProfile(profile);
+					copy = await copyProfile(profile, () => shuttingDown);
 				}
 				launched = await launcher.NewBrowser(browserType, {
 					...launchOptions,
@@ -622,10 +706,10 @@ export function createServer(
 				await grantPermissions(page, AGENT_GRANTS);
 				const session: Session = {
 					id: randomUUID(),
+					label: "a temporary browser",
 					// The copy goes once close() returns, when the browser has
 					// stopped writing to it.
-					close: async () => {
-						closing = true;
+					end: async () => {
 						try {
 							await (context ?? (browser as Browser)).close();
 						} finally {
@@ -635,25 +719,23 @@ export function createServer(
 					pages: [],
 					page,
 					visible,
+					listeners: [],
+					closing: false,
 				};
 				watch(session, page);
-				// A link or script that opens a tab adds it; switch_tab moves to it.
-				page.context().on("page", (opened) => watch(session, opened));
-				sessions.set(session.id, session);
-				const ended = () => {
-					sessions.delete(session.id);
-					if (!closing) void removeCopy();
-				};
-				if (context) context.on("close", ended);
-				else (browser as Browser).on("disconnected", ended);
-				return answer({ session_id: session.id });
+				// A browser that ends by itself ends its session the same way.
+				listen(
+					session,
+					context ?? browser,
+					context ? "close" : "disconnected",
+					() => void release(session).catch(() => undefined),
+				);
+				return (await admit(session)) ?? answer({ session_id: session.id });
 			} catch (error) {
 				await launched
 					?.close()
 					.catch((closeError: Error) =>
-						console.error(
-							`camoucore-mcp: could not close a failed session: ${closeError.message}`,
-						),
+						logger(`could not close a failed session: ${closeError.name}`),
 					);
 				await removeCopy();
 				return refuse(error);
@@ -667,46 +749,59 @@ export function createServer(
 	 * nothing, whose other tabs are the person's and not the session's.
 	 */
 	async function openOnEnvironment(args: OpenArgs): Promise<ToolResult> {
-		if (args.os !== undefined || args.passthrough || args.profile)
+		if (
+			args.os !== undefined ||
+			args.passthrough ||
+			args.profile ||
+			args.humanize !== undefined
+		)
 			return refuse(
 				new Error(
-					"An environment has its own identity and profile, so it takes no os, passthrough or profile.",
+					"An environment has its own identity, profile and launch, so it takes no os, passthrough, profile or humanize.",
 				),
 			);
+		const service = environments as EnvironmentSessions;
 		let held: EnvironmentSession | undefined;
 		try {
-			held = await (environments as EnvironmentSessions).open(
-				args.environment as string,
-				{
-					visible: args.visible ?? false,
-					takeOver: args.take_over ?? false,
-					confirmDrift: args.confirm_drift,
-				},
-			);
+			held = await service.open(args.environment as string, {
+				visible: args.visible ?? false,
+				takeOver: args.take_over ?? false,
+				confirmDrift: args.confirm_drift,
+			});
 			const { context, launched } = held;
 			const page = launched
 				? (context.pages()[0] ?? (await context.newPage()))
 				: await context.newPage();
 			if (launched) await grantPermissions(page, AGENT_GRANTS);
-			const release = held.release;
 			const session: Session = {
 				id: randomUUID(),
-				close: release,
+				label: `environment ${args.environment}`,
+				end: held.release,
 				pages: [],
 				page,
 				visible: held.visible,
+				listeners: [],
+				closing: false,
 			};
-			watch(session, page, !launched);
-			if (launched) context.on("page", (opened) => watch(session, opened));
-			sessions.set(session.id, session);
-			context.on("close", () => sessions.delete(session.id));
-			return answer({
-				session_id: session.id,
-				...(launched ? {} : { taken_over: true }),
-			});
+			watch(session, page);
+			// Stopped by the person: the session ends, and its release finds
+			// nothing left of its launch to stop.
+			listen(
+				session,
+				context,
+				"close",
+				() => void release(session).catch(() => undefined),
+			);
+			return (
+				(await admit(session)) ??
+				answer({
+					session_id: session.id,
+					...(launched ? {} : { taken_over: true }),
+				})
+			);
 		} catch (error) {
 			await held?.release().catch(() => undefined);
-			return refuse(error);
+			return refuse(service.explain(error));
 		}
 	}
 
@@ -1201,8 +1296,7 @@ export function createServer(
 			},
 		},
 		onSession(async (session) => {
-			sessions.delete(session.id);
-			await session.close();
+			await release(session);
 			return answer({ closed: true });
 		}, false),
 	);
@@ -1211,10 +1305,10 @@ export function createServer(
 		server,
 		closeAll: async () => {
 			shuttingDown = true;
+			// The open ones first; each still opening releases itself as it opens.
+			await Promise.allSettled([...sessions.values()].map(release));
 			while (opening.size) await Promise.allSettled([...opening]);
-			await Promise.allSettled(
-				[...sessions.values()].map((session) => session.close()),
-			);
+			return sessions.size === 0;
 		},
 		answer,
 		refuse,

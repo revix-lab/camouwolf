@@ -77,7 +77,8 @@ export type ServiceManager = Pick<
 	| "stopAll"
 	| "runningCount"
 	| "state"
-	| "contextOf"
+	| "running"
+	| "has"
 	| "on"
 	| "off"
 >;
@@ -100,6 +101,11 @@ export interface ServiceOptions {
 	lockWaitMs?: number;
 	/** How long a one-time code is good for. */
 	codeTtlMs?: number;
+	/**
+	 * How long a client has to send a request's headers, then its body; only
+	 * an authenticated MCP bridge's body, its stdin, is unbounded.
+	 */
+	clientDeadlineMs?: number;
 	/**
 	 * Aborted before the service is published, it gives up and leaves neither
 	 * service.json nor the lock; once published, it is ignored.
@@ -218,11 +224,15 @@ interface Route {
 		body: any;
 		request: IncomingMessage;
 		response: ServerResponse;
+		/** Lift the request's deadline: for a stream that lasts as long as its client. */
+		unbound(): void;
 	}): Promise<Reply> | Reply;
 }
 
 /** The bridge's arguments in X-Camouwolf-Mcp, every path absolute. */
 const MCP_HEADER = "x-camouwolf-mcp";
+/** The header's largest encoded size, which the bridge checks before sending. */
+export const MCP_HEADER_LIMIT = 8 * 1024;
 const absolute = z.string().refine(path.isAbsolute, "an absolute path");
 const mcpArguments = z
 	.object({
@@ -480,18 +490,25 @@ export async function startService(
 			method: "POST",
 			path: /^\/mcp$/,
 			stream: true,
-			run: async ({ request, response }) => {
+			run: async ({ request, response, unbound }) => {
+				const header = request.headers[MCP_HEADER];
+				if (typeof header !== "string" || !header)
+					throw new HttpError(
+						400,
+						"invalid",
+						"The MCP bridge's arguments are missing.",
+					);
+				if (header.length > MCP_HEADER_LIMIT)
+					throw new HttpError(
+						400,
+						"invalid",
+						`The MCP bridge's arguments are ${header.length} bytes, over ${MCP_HEADER_LIMIT}.`,
+					);
 				let options: ServerOptions;
 				try {
-					const header = request.headers[MCP_HEADER];
-					options = serverOptions(
+					options = await serverOptions(
 						mcpArguments.parse(
-							JSON.parse(
-								Buffer.from(
-									typeof header === "string" ? header : "",
-									"base64url",
-								).toString("utf8") || "{}",
-							),
+							JSON.parse(Buffer.from(header, "base64url").toString("utf8")),
 						),
 					);
 				} catch (error) {
@@ -503,7 +520,13 @@ export async function startService(
 							: (error as Error).message,
 					);
 				}
-				await mcp.serve(request, response, options);
+				await mcp.ready();
+				// Decided with no await before serve(), which lists the connection:
+				// a drain either refused it here or closes it.
+				if (draining)
+					throw new HttpError(503, "stopping", "The service is stopping.");
+				unbound();
+				mcp.serve(request, response, options);
 				return "streaming" as const;
 			},
 		},
@@ -523,6 +546,7 @@ export async function startService(
 	const handle = async (
 		request: IncomingMessage,
 		response: ServerResponse,
+		unbound: () => void,
 	): Promise<void> => {
 		response.setHeader(
 			"Content-Security-Policy",
@@ -572,23 +596,44 @@ export async function startService(
 			? undefined
 			: parseBody(await readBody(request), route.body ?? empty);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
-		const reply = await route.run({ id, body, request, response });
+		const reply = await route.run({ id, body, request, response, unbound });
 		if (reply !== "streaming") send(response, reply.status, reply.body);
 	};
 
 	// The pipeline's Host check answers a missing Host too, as any wrong one.
-	// No requestTimeout: Node times a request until its body ends, and an MCP
-	// bridge's body is its stdin, open for as long as the agent is.
+	// Node's requestTimeout would time an MCP bridge's body, its stdin, for as
+	// long as the agent is connected, so each request has its own deadline
+	// instead, which only the /mcp route lifts once the bridge is authenticated.
+	const deadlineMs = options.clientDeadlineMs ?? 10_000;
 	const server = createServer(
-		{ requireHostHeader: false, requestTimeout: 0 },
+		{
+			requireHostHeader: false,
+			requestTimeout: 0,
+			headersTimeout: deadlineMs,
+			connectionsCheckingInterval: Math.min(1000, Math.ceil(deadlineMs / 4)),
+		},
 		(request, response) => {
-			handle(request, response).catch((error) => {
+			// Until the body has arrived, read or discarded after the answer.
+			const deadline = setTimeout(() => {
+				if (response.headersSent) return void request.socket.destroy();
+				response.setHeader("Connection", "close");
+				send(
+					response,
+					408,
+					failure("timeout", "The request did not arrive in time."),
+				);
+			}, deadlineMs).unref();
+			const unbound = () => clearTimeout(deadline);
+			request.once("end", unbound);
+			handle(request, response, unbound).catch((error) => {
 				if (response.headersSent) {
 					response.destroy();
 					return;
 				}
 				if (error instanceof HttpError) {
-					if (error.status === 413) response.setHeader("Connection", "close");
+					// The socket closes with the answer, so a body still arriving
+					// cannot hold it.
+					response.setHeader("Connection", "close");
 					send(response, error.status, failure(error.code, error.message));
 				} else if (error instanceof EnvironmentError) {
 					send(
@@ -732,6 +777,12 @@ function readBody(request: IncomingMessage): Promise<Buffer> {
 		request.on("data", onData);
 		request.once("end", () => resolve(Buffer.concat(chunks)));
 		request.once("error", reject);
+		// After end, as always, this does nothing.
+		request.once("close", () =>
+			reject(
+				new HttpError(400, "aborted", "The request ended before its body did."),
+			),
+		);
 	});
 }
 

@@ -150,11 +150,20 @@ connection is the session, and its end is the end of everything it opened.
 **One pipeline.** `/mcp` takes the path every `/api/` request does: duplicate
 headers, `Host`, `Origin`, `Sec-Fetch-Site`, the token, then 503 while the
 service starts or stops. It reads no body up front: the body is the stream.
-The service's server has no `requestTimeout`: Node times a request until its
-body ends, even once the response has begun, and this body ends only when
-the agent leaves, so the default would cut every session idle for five
-minutes. `headersTimeout` still bounds a request's headers, and a stop closes
-every connection whatever it is doing.
+
+**Deadlines.** Before it is authenticated, every connection has a deadline;
+only an authenticated `/mcp` stream has none. Node's `requestTimeout` cannot
+be that deadline: it times a request until its body ends, even once the
+response has begun, and a bridge's body ends only when the agent leaves. So
+the server has no `requestTimeout`, and an explicit `headersTimeout` (with
+`requestTimeout` at 0, Node's own is 0 too, so headers could trickle forever;
+measured). Each request then has its own deadline, the same 10 s, until its
+body has arrived, read by its route or discarded after the answer; a body
+still arriving then is answered 408 `timeout` and the socket closed. The
+`/mcp` route lifts it once the token, the service's state and the bridge's
+arguments have been checked. Every refusal of the pipeline is sent with
+`Connection: close`, so a body still arriving cannot hold the socket after
+it. A stop closes every connection whatever it is doing.
 The bridge reads the token from `service.json` (0600) and sends it in
 `X-Camouwolf-Token`, as every client does; it is in no argument list, no
 child's environment and no log. The bridge follows the client rules above:
@@ -162,13 +171,22 @@ child's environment and no log. The bridge follows the client rules above:
 the service's answer to the request, after which the exchange is the stream.
 
 **Arguments.** The bridge sends its arguments, with each path made absolute,
-as base64url JSON in `X-Camouwolf-Mcp`. The service checks them before it
-answers 200, as `camoucore-mcp` checks its own: the secrets file must be the
-owner's alone (0600) and JSON, and `--profile` and `--uploads`
-directories. A bad argument is a 400 the bridge prints, and it
-exits 2. The secrets file's values are read by the service and never cross
-the connection or reach a log; a file that is not JSON is refused without
-quoting it.
+as base64url JSON in `X-Camouwolf-Mcp`, which is required: a missing, empty
+or undecodable header is refused, never read as no arguments. It is at most
+`MCP_HEADER_LIMIT` (8 KB) encoded; the bridge measures it first and refuses
+a larger one itself, naming its size. The service checks them before it
+answers 200, as `camoucore-mcp` checks its own: the secrets file must be a
+regular file of at most 64 KB, the owner's alone (0600), and JSON, and
+`--profile` and `--uploads` directories. The secrets file is opened without
+blocking and checked on the descriptor opened, so a FIFO named in its place
+is refused, not waited on, and read without holding the service's event
+loop; a profile copy is made the same way. A bad argument is a 400 the
+bridge prints, and it exits 2. The secrets file's values are read by the
+service and never cross the connection or reach a log; a file that is not
+JSON is refused without quoting it. Like `service run`, the bridge refuses
+to run with `DEBUG` or `NODE_DEBUG` set, before it reads its input or starts
+a service. It exits 0 only once the service has answered 200 and its input
+has ended; any failure before the 200 is exit 1.
 
 **Environment tools.** `environment_list`, `environment_create`,
 `environment_update`, `environment_delete`, `environment_check`,
@@ -180,8 +198,12 @@ never read one. `environment_launch` launches for the person, as the page's
 button does; a session on an environment is `session_open` with
 `environment`. Errors follow the API's rule: a manager refusal keeps its
 message and code (`state`, `moved`, `in-use`, `invalid`, `failed`), and
-anything else is a fixed message naming only its class. Every refusal an
-agent gets carries a `code` when its error has one.
+anything else is a fixed message, its class in the log. That rule covers a
+session on an environment too, its setup and its release. Every refusal an
+agent gets carries a `code` when its error has one. The tools' inputs are
+strict, as the API's bodies are: a misspelled field is refused, not
+dropped. An agent has every operation the page has: `environment_stop` and
+`environment_delete` act on any environment, whoever launched it, by design.
 
 **Sessions on an environment.** `session_open { environment }` launches a
 stopped environment through the manager and drives its context: the agent
@@ -189,7 +211,20 @@ launched it, so the session owns it. If the environment is not stopped, the
 session is refused with its state, and the agent can wait, or open again with
 `take_over: true` to drive the context that runs, which it then does not own.
 A changed host fact is refused with the keys to pass in `confirm_drift`, as
-the page's launch does.
+the page's launch does. An environment has its own identity and launch, so
+such a session takes no `os`, `passthrough`, `profile` or `humanize`. A
+take-over can `hand_off` only when the running launch has a window, whoever
+launched it.
+
+**A session's pages.** A session owns the page it opened and every tab one
+of its pages opens, and nothing else: never the context's other tabs, which
+are the person's, or another agent's on the same environment. `tabs`, the
+allowed-domains watcher and every tool act on those pages only. Every
+listener a session installs, on a page or its context, is recorded with it
+and removed when it is released, however that comes: `session_close`, the
+bridge leaving, the shutdown, or the browser ending. A taken-over session's
+tabs stay open in the person's context when it ends, with nothing of the
+session left on them.
 
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium
@@ -225,6 +260,12 @@ context the agent took over is the person's, and is granted nothing.
   environments its sessions launched are stopped through the manager, and
   taken-over contexts are left as they are.
 - `session_close` does the same for one session.
+- A session leaves its server's list only once its release succeeded. One
+  that failed is logged by class and what it ran on, stays listed and
+  closing, and is refused by every tool but `session_close`, which releases
+  it again; so does the next close of all sessions. A bridge's disconnect
+  that could not release one says so in the log, and its connection stays
+  listed for the shutdown to try again.
 - A session stops the launch it made, never whatever runs under that id
   later: the manager's stop takes the context the session launched and, in
   its queue, does nothing if the environment's context is another by then.
@@ -234,15 +275,21 @@ context the agent took over is the person's, and is granted nothing.
   when the agent leaves. One the agent launched stops when its session ends,
   as it does when the person stops it from the page: its sessions then end,
   including another agent's take-over of it.
-- Closing a server instance's sessions first refuses new `session_open`
-  calls, then waits for those under way, then closes what they opened: an
-  open still launching when the bridge goes or the service stops is closed
-  too, not left running unowned.
+- Closing a server instance's sessions refuses new `session_open` calls,
+  releases the open sessions, then waits for those still opening, each of
+  which releases itself as it opens: an open still launching when the bridge
+  goes or the service stops is closed too, not left running unowned. A
+  profile copy still being made is stopped and removed.
+- A connection has one cleanup, joined from every way it can end: the
+  bridge leaving, the SDK closing its transport (a malformed message), or
+  the shutdown. It closes the sessions, then ends the response, so the
+  bridge sees the end. The route checks the service is not stopping and
+  lists the connection with no wait between, after the launcher has loaded:
+  a shutdown either refused it with 503 `stopping` or closes it.
 - The shutdown closes every MCP connection first, its sessions as above, and
   ends its response, before `stopAll()`. A connection stays listed until its
-  close finishes, so the shutdown joins one a bridge's disconnect began, and
-  one still being set up when the shutdown begins is refused with 503
-  `stopping`. It waits up to 10 s for the
+  sessions are released, so the shutdown joins one a bridge's disconnect
+  began. It waits up to 10 s for the
   sessions to close; a temporary browser still closing then is ended with
   the service's process, as Playwright ends the browsers it launched. A
   bridge whose connection ends from the service side, or whose service dies,
@@ -261,7 +308,9 @@ them.
 
 **Nothing raw leaves the service.** No tool returns, and no MCP code reaches
 for, a context's `browser()`, a websocket or CDP endpoint, a CDP session or a
-debugging port: the tools act on pages only. A raw Playwright object would let
+debugging port: the tools act on pages only. The one use inside is
+`core/src/permissions.ts`, which grants over a CDP session it never returns.
+A raw Playwright object would let
 a caller open a context with its own proxy credentials past every check here
 ([`mcp-hands-out-no-raw-browser`](../ci/tribal-rules.yml)).
 
@@ -326,11 +375,12 @@ An error is `{error: {code, message}}`:
 
 | Status | Codes |
 |---|---|
-| 400 | `invalid`: the body, or a proxy that is not one; `duplicate`: a repeated `Host` or `Origin`. |
+| 400 | `invalid`: the body, a proxy that is not one, or an MCP bridge's arguments; `duplicate`: a repeated `Host` or `Origin`; `aborted`: the request ended before its body. |
 | 401 | `token`, `code` |
 | 403 | `host`, `origin`, `site` |
 | 404 | `route`; `missing`: no environment has that id. Stopping an unknown id does nothing. |
 | 405 | `method` |
+| 408 | `timeout`: the headers or body did not arrive within the deadline. |
 | 409 | `state`, `in-use`, `moved` |
 | 413 | `too-large` |
 | 500 | `failed`, with the manager's message; `internal`, fixed. |

@@ -72,17 +72,19 @@ export function mcpArguments(values: {
  * the secrets file read, the directories there. Throws a message for the
  * person, which never quotes a secret.
  */
-export function serverOptions(args: McpArguments): ServerOptions {
+export async function serverOptions(
+	args: McpArguments,
+): Promise<ServerOptions> {
 	for (const [flag, dir] of [
 		["--profile", args.profile],
 		["--uploads", args.uploads],
 	] as const)
-		if (dir && !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+		if (dir && !(await fs.promises.stat(dir).catch(() => null))?.isDirectory())
 			throw new Error(`${flag} ${dir} is not a directory.`);
 	// Parsed here, so a bad pattern is refused before a server is made.
 	for (const pattern of args.allowedDomains ?? []) new UrlPattern(pattern);
 	return {
-		secrets: args.secrets ? Secrets.load(args.secrets) : undefined,
+		secrets: args.secrets ? await Secrets.load(args.secrets) : undefined,
 		allowedDomains: args.allowedDomains,
 		profile: args.profile,
 		uploads: args.uploads,
@@ -145,7 +147,7 @@ export async function serve(
 	// Checked before anything launches, so a bad argument stops the server at start.
 	let configured: ServerOptions;
 	try {
-		configured = serverOptions(mcpArguments(parsed.values));
+		configured = await serverOptions(mcpArguments(parsed.values));
 	} catch (error) {
 		console.error((error as Error).message);
 		process.exit(2);

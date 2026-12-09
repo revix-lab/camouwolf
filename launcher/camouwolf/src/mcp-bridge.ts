@@ -44,12 +44,24 @@ export async function bridge(argv: string[]): Promise<void> {
 		process.exit(2);
 	}
 	// After stdout is taken: these load the launcher, which can print.
-	const { ensureService } = await import("./service-cli.js");
+	const { debugRefusal, ensureService } = await import("./service-cli.js");
 	const { TOKEN_HEADER } = await import("./service-client.js");
+	const { MCP_HEADER_LIMIT } = await import("./service.js");
 	const fail = (message: string, code = 1): never => {
 		console.error(`camouwolf mcp: ${message}`);
 		process.exit(code);
 	};
+	// Before stdin is read or a service started.
+	const debugging = debugRefusal("camouwolf mcp");
+	if (debugging) fail(debugging, 2);
+	const header = Buffer.from(JSON.stringify(mcpArguments(values))).toString(
+		"base64url",
+	);
+	if (header.length > MCP_HEADER_LIMIT)
+		fail(
+			`the arguments are ${header.length} bytes encoded, over the service's ${MCP_HEADER_LIMIT}; name fewer allowed domains.`,
+			2,
+		);
 	let service: Awaited<ReturnType<typeof ensureService>>;
 	try {
 		service = await ensureService({ root: values.root, logFile: values.log });
@@ -65,9 +77,7 @@ export async function bridge(argv: string[]): Promise<void> {
 		agent: false,
 		headers: {
 			[TOKEN_HEADER]: service.token,
-			"X-Camouwolf-Mcp": Buffer.from(
-				JSON.stringify(mcpArguments(values)),
-			).toString("base64url"),
+			"X-Camouwolf-Mcp": header,
 			"Content-Type": "application/x-ndjson",
 		},
 	});
@@ -75,16 +85,22 @@ export async function bridge(argv: string[]): Promise<void> {
 		() => request.destroy(new Error("the service did not answer")),
 		ANSWER_MS,
 	);
+	// Success is the service's 200, then stdin's end: an end before the 200
+	// is a failure like any other.
+	let accepted = false;
 	let inputEnded = false;
 	const lost = () =>
 		fail(
 			"the service closed this connection, as when it stops; run camouwolf mcp again.",
 		);
 	request.on("error", (error) =>
-		inputEnded ? process.exit(0) : fail(`lost the service: ${error.message}.`),
+		accepted && inputEnded
+			? process.exit(0)
+			: fail(`lost the service: ${error.message}.`),
 	);
 	request.on("response", (response) => {
 		clearTimeout(answer);
+		accepted = response.statusCode === 200;
 		if (response.statusCode !== 200) {
 			let text = "";
 			response.setEncoding("utf8");

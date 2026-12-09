@@ -10,7 +10,6 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import {
 	createServer,
-	type EnvironmentSession,
 	type EnvironmentSessions,
 	loadLauncher,
 	type ServerOptions,
@@ -19,7 +18,6 @@ import {
 import { EnvironmentError, errorClass } from "./environment-manager.js";
 import {
 	createBody,
-	HttpError,
 	ID,
 	launchBody,
 	OWN_SIGNALS,
@@ -32,12 +30,18 @@ import {
 const CLOSE_WAIT_MS = 10_000;
 
 export interface McpConnections {
-	/** Serve one bridge on this exchange until either side ends it. */
+	/** Load the launcher, once, before the first serve(). */
+	ready(): Promise<void>;
+	/**
+	 * Serve one bridge on this exchange until any side ends it. Synchronous,
+	 * so the caller's check that the service is not stopping still holds when
+	 * the connection is listed.
+	 */
 	serve(
 		request: IncomingMessage,
 		response: ServerResponse,
 		options: ServerOptions,
-	): Promise<void>;
+	): void;
 	/** Close every connection, its sessions first: the shutdown's first step. */
 	closeAll(): Promise<void>;
 }
@@ -52,23 +56,30 @@ export function mcpConnections({
 	headless: boolean;
 	logger: (line: string) => void;
 }): McpConnections {
+	// Each connection's cleanup, listed until it has released every session.
 	const connections = new Set<() => Promise<void>>();
-	let stopping = false;
-	let launcher: ReturnType<typeof loadLauncher> | undefined;
+	let loading: ReturnType<typeof loadLauncher> | undefined;
+	let loaded: Awaited<ReturnType<typeof loadLauncher>> | undefined;
 	const environments = environmentSessions(manager, headless, logger);
 
 	return {
-		async serve(request, response, options) {
-			launcher ??= loadLauncher(new URL("./index.js", import.meta.url).href);
-			const loaded = await launcher;
-			// A shutdown that began while the launcher loaded has already
-			// listed the connections it closes.
-			if (stopping)
-				throw new HttpError(503, "stopping", "The service is stopping.");
+		async ready() {
+			loading ??= loadLauncher(new URL("./index.js", import.meta.url).href);
+			loaded = await loading;
+		},
+		serve(request, response, options) {
+			if (!loaded) throw new Error("The launcher is not loaded.");
+			// The bridge left while its arguments were checked.
+			if (request.destroyed || response.destroyed) return;
 			const { server, closeAll, answer, refuse } = createServer(
 				loaded.launcher,
 				loaded.browserType,
-				{ ...options, launchOptions: OWN_SIGNALS, environments },
+				{
+					...options,
+					launchOptions: OWN_SIGNALS,
+					environments,
+					logger: (line) => logger(`service: MCP ${line}`),
+				},
 			);
 			registerEnvironmentTools(server, {
 				manager,
@@ -76,33 +87,44 @@ export function mcpConnections({
 				answer,
 				refuse: (error) => refuse(asApiError(error, logger)),
 			});
-			let closing: Promise<void> | undefined;
-			const close = () => {
-				// Listed until closed, so a shutdown joins a disconnect's close.
-				closing ??= (async () => {
+			// One cleanup however the connection ends: the bridge leaving, the
+			// SDK closing its transport, or the shutdown. It ends the response,
+			// so the bridge sees the end; one that could not release a session
+			// stays listed, for the shutdown to try again.
+			let cleaning: Promise<void> | undefined;
+			const cleanup = (): Promise<void> => {
+				cleaning ??= (async () => {
+					let released = false;
 					try {
-						await closeAll();
+						released = await closeAll();
 						await server.close().catch(() => undefined);
-						response.end();
-						logger("service: an MCP bridge disconnected");
 					} finally {
-						connections.delete(close);
+						response.end();
+						if (released) {
+							connections.delete(cleanup);
+							logger("service: an MCP bridge disconnected");
+						} else {
+							cleaning = undefined;
+							logger(
+								"service: an MCP bridge disconnected, and a session it opened could not be released",
+							);
+						}
 					}
 				})();
-				return closing;
+				return cleaning;
 			};
-			connections.add(close);
-			// The connection is the session: its end, from either side, ends
-			// everything it opened.
-			request.once("close", () => void close());
-			response.once("close", () => void close());
+			connections.add(cleanup);
+			request.once("close", () => void cleanup());
+			response.once("close", () => void cleanup());
+			server.server.onclose = () => void cleanup();
 			response.writeHead(200, { "Content-Type": "application/x-ndjson" });
 			response.flushHeaders();
-			await server.connect(new StdioServerTransport(request, response));
-			logger("service: an MCP bridge connected");
+			server.connect(new StdioServerTransport(request, response)).then(
+				() => logger("service: an MCP bridge connected"),
+				() => void cleanup(),
+			);
 		},
 		async closeAll() {
-			stopping = true;
 			const waited = new AbortController();
 			await Promise.race([
 				Promise.allSettled([...connections].map((close) => close())),
@@ -117,8 +139,13 @@ export function mcpConnections({
 
 /** The API's error rule: a manager refusal as it is, anything else by class only. */
 function asApiError(error: unknown, logger: (line: string) => void): unknown {
+	if (!(error instanceof EnvironmentError))
+		logger(`service: an MCP environment call failed: ${errorClass(error)}`);
+	return apiError(error);
+}
+
+function apiError(error: unknown): unknown {
 	if (error instanceof EnvironmentError) return error;
-	logger(`service: an MCP environment call failed: ${errorClass(error)}`);
 	return Object.assign(new Error("The service failed; see its log."), {
 		code: "internal",
 	});
@@ -135,77 +162,74 @@ function environmentSessions(
 ): EnvironmentSessions {
 	const id = new RegExp(`^${ID}$`);
 	return {
-		async open(environment, { visible, takeOver, confirmDrift }) {
-			try {
-				return await openEnvironment(environment);
-			} catch (error) {
-				throw asApiError(error, logger);
-			}
-
-			async function openEnvironment(
-				environmentId: string,
-			): Promise<EnvironmentSession> {
-				if (!id.test(environmentId))
+		explain: (error) => asApiError(error, logger),
+		async open(environmentId, { visible, takeOver, confirmDrift }) {
+			if (!id.test(environmentId))
+				throw new EnvironmentError(
+					`${environmentId} is not an environment id.`,
+					"invalid",
+				);
+			const state = manager.state(environmentId);
+			if (state !== "stopped") {
+				const held = takeOver ? manager.running(environmentId) : undefined;
+				if (!held)
 					throw new EnvironmentError(
-						`${environmentId} is not an environment id.`,
-						"invalid",
-					);
-				const state = manager.state(environmentId);
-				if (state !== "stopped") {
-					const context = takeOver
-						? manager.contextOf(environmentId)
-						: undefined;
-					if (!context)
-						throw new EnvironmentError(
-							takeOver
-								? `Environment ${environmentId} is ${state}: wait until it runs or stops, then open again.`
-								: `Environment ${environmentId} is ${state}. Open again with take_over: true to drive its browser, or wait until it stops.`,
-							"state",
-						);
-					return {
-						context,
-						launched: false,
-						visible: !headless,
-						release: async () => undefined,
-					};
-				}
-				if (takeOver) {
-					const { environments } = await manager.list();
-					if (!environments.some((saved) => saved.id === environmentId))
-						throw new EnvironmentError(
-							`There is no environment ${environmentId}.`,
-							"missing",
-						);
-					throw new EnvironmentError(
-						`Environment ${environmentId} is not running, so there is nothing to take over.`,
+						takeOver
+							? `Environment ${environmentId} is ${state}: wait until it runs or stops, then open again.`
+							: `Environment ${environmentId} is ${state}. Open again with take_over: true to drive its browser, or wait until it stops.`,
 						"state",
-					);
-				}
-				const windowless = headless || !visible;
-				const result = await manager.launch(environmentId, {
-					confirmDrift,
-					headless: windowless,
-				});
-				if ("needsConfirm" in result)
-					throw new EnvironmentError(
-						`This Mac changed since the environment was saved: ${result.needsConfirm.join(", ")}. ` +
-							`Open again with confirm_drift: ${JSON.stringify(result.needsConfirm)} to launch it anyway.`,
-						"state",
-					);
-				const context = manager.contextOf(environmentId);
-				if (!context)
-					throw new EnvironmentError(
-						`Environment ${environmentId} stopped as it started.`,
-						"failed",
 					);
 				return {
-					context,
-					launched: true,
-					visible: !windowless,
-					// This launch only: one the person made since is theirs.
-					release: () => manager.stop(environmentId, { context }),
+					context: held.context,
+					launched: false,
+					visible: !held.headless,
+					release: async () => undefined,
 				};
 			}
+			if (takeOver) {
+				if (!(await manager.has(environmentId)))
+					throw new EnvironmentError(
+						`There is no environment ${environmentId}.`,
+						"missing",
+					);
+				throw new EnvironmentError(
+					`Environment ${environmentId} is not running, so there is nothing to take over.`,
+					"state",
+				);
+			}
+			const result = await manager.launch(environmentId, {
+				confirmDrift,
+				headless: headless || !visible,
+			});
+			if ("needsConfirm" in result)
+				throw new EnvironmentError(
+					`This Mac changed since the environment was saved: ${result.needsConfirm.join(", ")}. ` +
+						`Open again with confirm_drift: ${JSON.stringify(result.needsConfirm)} to launch it anyway.`,
+					"state",
+				);
+			const held = manager.running(environmentId);
+			if (!held)
+				throw new EnvironmentError(
+					`Environment ${environmentId} stopped as it started.`,
+					"failed",
+				);
+			const { context } = held;
+			return {
+				context,
+				launched: true,
+				visible: !held.headless,
+				// This launch only: one the person made since is theirs.
+				release: async () => {
+					try {
+						await manager.stop(environmentId, { context });
+					} catch (error) {
+						logger(
+							`service: an MCP session could not stop environment ${environmentId}: ${errorClass(error)}`,
+						);
+						throw apiError(error);
+					}
+				},
+			};
 		},
 	};
 }
@@ -238,7 +262,9 @@ function registerEnvironmentTools(
 	) =>
 		server.registerTool(
 			name,
-			{ description, inputSchema, annotations },
+			// Strict, as the API's bodies are: a misspelled field is refused,
+			// not dropped.
+			{ description, inputSchema: z.object(inputSchema).strict(), annotations },
 			async (args: unknown) => {
 				try {
 					return answer(await run(args as A));

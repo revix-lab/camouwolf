@@ -103,6 +103,8 @@ export interface EnvironmentManagerOptions {
 
 interface Browser {
 	context: BrowserContext;
+	/** Launched with no window. */
+	headless: boolean;
 	/** Leads the process group of the browser and its helpers. */
 	pid: number;
 	/** Unset only for a launch that failed to report it, which is being reaped. */
@@ -291,15 +293,23 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/**
-	 * A running environment's context, for the service's agent sessions to
-	 * drive its pages: never handed to a tool, and never closed by its holder,
-	 * which stops it through stop().
+	 * A running environment's context and whether it has a window, for the
+	 * service's agent sessions to drive its pages: never handed to a tool, and
+	 * never closed by its holder, which stops it through stop().
 	 */
-	contextOf(id: string): BrowserContext | undefined {
+	running(
+		id: string,
+	): { context: BrowserContext; headless: boolean } | undefined {
 		const lifecycle = this.lifecycles.get(id);
-		return lifecycle?.state === "running"
-			? lifecycle.browser?.context
+		const browser = lifecycle?.browser;
+		return lifecycle?.state === "running" && browser
+			? { context: browser.context, headless: browser.headless }
 			: undefined;
+	}
+
+	/** Whether the store has `id`, read without the queue or any notice. */
+	has(id: string): Promise<boolean> {
+		return this.store.has(id);
 	}
 
 	/**
@@ -500,6 +510,8 @@ export class EnvironmentManager extends EventEmitter {
 		}
 		const browser: Browser = {
 			context,
+			// The launcher's own default.
+			headless: headless ?? true,
 			pid,
 			exit: outcome?.exit,
 			closed: !outcome,
