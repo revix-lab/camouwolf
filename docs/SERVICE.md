@@ -237,7 +237,10 @@ context the agent took over is the person's, and is granted nothing.
   open still launching when the bridge goes or the service stops is closed
   too, not left running unowned.
 - The shutdown closes every MCP connection first, its sessions as above, and
-  ends its response, before `stopAll()`. It waits up to 10 s for the
+  ends its response, before `stopAll()`. A connection stays listed until its
+  close finishes, so the shutdown joins one a bridge's disconnect began, and
+  one still being set up when the shutdown begins is refused with 503
+  `stopping`. It waits up to 10 s for the
   sessions to close; a temporary browser still closing then is ended with
   the service's process, as Playwright ends the browsers it launched. A
   bridge whose connection ends from the service side, or whose service dies,

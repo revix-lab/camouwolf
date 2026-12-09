@@ -19,6 +19,7 @@ import {
 import { EnvironmentError, errorClass } from "./environment-manager.js";
 import {
 	createBody,
+	HttpError,
 	ID,
 	launchBody,
 	OWN_SIGNALS,
@@ -52,6 +53,7 @@ export function mcpConnections({
 	logger: (line: string) => void;
 }): McpConnections {
 	const connections = new Set<() => Promise<void>>();
+	let stopping = false;
 	let launcher: ReturnType<typeof loadLauncher> | undefined;
 	const environments = environmentSessions(manager, headless, logger);
 
@@ -59,6 +61,10 @@ export function mcpConnections({
 		async serve(request, response, options) {
 			launcher ??= loadLauncher(new URL("./index.js", import.meta.url).href);
 			const loaded = await launcher;
+			// A shutdown that began while the launcher loaded has already
+			// listed the connections it closes.
+			if (stopping)
+				throw new HttpError(503, "stopping", "The service is stopping.");
 			const { server, closeAll, answer, refuse } = createServer(
 				loaded.launcher,
 				loaded.browserType,
@@ -72,12 +78,16 @@ export function mcpConnections({
 			});
 			let closing: Promise<void> | undefined;
 			const close = () => {
+				// Listed until closed, so a shutdown joins a disconnect's close.
 				closing ??= (async () => {
-					connections.delete(close);
-					await closeAll();
-					await server.close().catch(() => undefined);
-					response.end();
-					logger("service: an MCP bridge disconnected");
+					try {
+						await closeAll();
+						await server.close().catch(() => undefined);
+						response.end();
+						logger("service: an MCP bridge disconnected");
+					} finally {
+						connections.delete(close);
+					}
 				})();
 				return closing;
 			};
@@ -92,6 +102,7 @@ export function mcpConnections({
 			logger("service: an MCP bridge connected");
 		},
 		async closeAll() {
+			stopping = true;
 			const waited = new AbortController();
 			await Promise.race([
 				Promise.allSettled([...connections].map((close) => close())),

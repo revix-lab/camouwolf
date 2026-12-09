@@ -191,7 +191,7 @@ export const launchBody = z
 	.strict();
 const sessionBody = z.object({ code: z.string() }).strict();
 
-class HttpError extends Error {
+export class HttpError extends Error {
 	constructor(
 		readonly status: number,
 		readonly code: string,
