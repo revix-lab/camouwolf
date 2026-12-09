@@ -89,7 +89,9 @@ globalThis.fetch = async () => {
 	);
 };
 
+const deadline = process.env.CAMOUWOLF_TEST_MCP_CLIENT_DEADLINE;
 process.exitCode = await runService({
+	...(deadline ? { clientDeadlineMs: Number(deadline) } : {}),
 	...launchOptions,
 	root,
 	trash,

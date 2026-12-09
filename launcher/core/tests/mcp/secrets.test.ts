@@ -149,16 +149,27 @@ describe("Secrets", () => {
 
 	it.runIf(process.platform !== "win32")(
 		"loads only a file its owner alone can read",
-		() => {
-			const file = path.join(
-				fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-")),
-				"secrets.json",
+		async () => {
+			const directory = fs.mkdtempSync(
+				path.join(os.tmpdir(), "camoucore-mcp-"),
 			);
-			fs.writeFileSync(file, JSON.stringify({ "example.com": { a: "abcd" } }));
-			fs.chmodSync(file, 0o644);
-			expect(() => Secrets.load(file)).toThrow("can be read by other users");
-			fs.chmodSync(file, 0o600);
-			expect(Secrets.load(file).names()).toEqual({ "example.com": ["a"] });
+			const file = path.join(directory, "secrets.json");
+			try {
+				fs.writeFileSync(
+					file,
+					JSON.stringify({ "example.com": { a: "abcd" } }),
+				);
+				fs.chmodSync(file, 0o644);
+				await expect(Secrets.load(file)).rejects.toThrow(
+					"can be read by other users",
+				);
+				fs.chmodSync(file, 0o600);
+				expect((await Secrets.load(file)).names()).toEqual({
+					"example.com": ["a"],
+				});
+			} finally {
+				fs.rmSync(directory, { recursive: true, force: true });
+			}
 		},
 	);
 });

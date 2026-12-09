@@ -8,6 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Browser, BrowserType } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { deadline } from "../../../camouwolf/tests/service-fixture.js";
 import { Secrets, totp } from "../../src/mcp/secrets.js";
 import {
 	AGENT_GRANTS,
@@ -22,7 +23,7 @@ const calls: any[] = fake.calls;
 const chromium = { name: () => "chromium" } as unknown as BrowserType;
 
 interface Connected {
-	closeAll(): Promise<void>;
+	closeAll(): Promise<boolean>;
 	tool(
 		name: string,
 		args?: Record<string, unknown>,
@@ -30,7 +31,9 @@ interface Connected {
 	toolNames(): Promise<string[]>;
 	launched: (Browser & {
 		crash(): void;
-		openTab(url: string): { commit(url: string): void };
+		openTab(url: string, opener?: object | null): { commit(url: string): void };
+		firstPage(): object;
+		once(event: string, listener: () => void): void;
 	})[];
 }
 
@@ -434,6 +437,38 @@ describe("camoucore-mcp tools", () => {
 		expect((await mcp.tool("snapshot", { session_id })).json.url).toBe(url);
 	});
 
+	it("tracks a temporary session's transitive popups without adopting unrelated tabs", async () => {
+		const mcp = await connect();
+		try {
+			const session_id = await open(mcp);
+			const browser = mcp.launched[0];
+			const unrelated = browser.openTab(
+				"https://fixture.invalid/unrelated",
+				null,
+			);
+			const popup = browser.openTab(
+				"https://fixture.invalid/popup",
+				browser.firstPage(),
+			);
+			browser.openTab("https://fixture.invalid/nested", popup);
+			browser.openTab("https://fixture.invalid/unrelated-popup", unrelated);
+			expect(
+				(await mcp.tool("tabs", { session_id })).json.tabs.map(
+					({ url }: { url: string }) => url,
+				),
+			).toEqual([
+				"about:blank",
+				"https://fixture.invalid/popup",
+				"https://fixture.invalid/nested",
+			]);
+			expect(
+				(await mcp.tool("switch_tab", { session_id, index: 2 })).json.url,
+			).toBe("https://fixture.invalid/nested");
+		} finally {
+			await mcp.closeAll();
+		}
+	});
+
 	it("lets non-HTTP child refs inherit their parent's domain scope", async () => {
 		const mcp = await connect({}, { allowedDomains: ["example.com"] });
 		const session_id = await open(mcp);
@@ -644,11 +679,13 @@ describe("camoucore-mcp tools", () => {
 	it("removes a partially written copy when copying a profile fails", async () => {
 		const source = makeProfile();
 		let copy: string | undefined;
-		const cp = vi.spyOn(fs, "cpSync").mockImplementation((_, destination) => {
-			copy = String(destination);
-			fs.writeFileSync(path.join(copy, "Cookies"), "partial");
-			throw new Error("copy interrupted");
-		});
+		const cp = vi
+			.spyOn(fs.promises, "cp")
+			.mockImplementation(async (_, destination) => {
+				copy = String(destination);
+				fs.writeFileSync(path.join(copy, "Cookies"), "partial");
+				throw new Error("copy interrupted");
+			});
 		try {
 			const mcp = await connect({}, { profile: source });
 			const result = await mcp.tool("session_open", { profile: true });
@@ -659,6 +696,43 @@ describe("camoucore-mcp tools", () => {
 		} finally {
 			cp.mockRestore();
 			if (copy) fs.rmSync(copy, { recursive: true, force: true });
+			fs.rmSync(source, { recursive: true, force: true });
+		}
+	});
+
+	it("abandons a partially copied profile before launching when shutdown begins", async () => {
+		const source = makeProfile();
+		const entered = Promise.withResolvers<string>();
+		const release = Promise.withResolvers<void>();
+		const copyProfile = fs.promises.cp;
+		const cp = vi
+			.spyOn(fs.promises, "cp")
+			.mockImplementationOnce(async (from, to, options) => {
+				const directory = String(to);
+				await fs.promises.writeFile(path.join(directory, "Cookies"), "partial");
+				entered.resolve(directory);
+				await release.promise;
+				await copyProfile(from, to, options);
+			});
+		const mcp = await connect({}, { profile: source });
+		const opening = mcp.tool("session_open", { profile: true });
+		void opening.catch(() => undefined);
+		try {
+			const copy = await deadline(entered.promise, "the profile copy");
+			const closing = mcp.closeAll();
+			release.resolve();
+			expect(await opening).toMatchObject({
+				isError: true,
+				json: { message: expect.stringContaining("The server is closing") },
+			});
+			await expect(closing).resolves.toBe(true);
+			expect(pageCalls("launch")).toEqual([]);
+			expect(fs.existsSync(copy)).toBe(false);
+		} finally {
+			release.resolve();
+			await opening.catch(() => undefined);
+			await mcp.closeAll();
+			cp.mockRestore();
 			fs.rmSync(source, { recursive: true, force: true });
 		}
 	});
@@ -690,6 +764,31 @@ describe("camoucore-mcp tools", () => {
 		]);
 	});
 
+	it("joins a close started synchronously by the persistent context's close event", async () => {
+		const source = makeProfile();
+		const mcp = await connect({}, { profile: source });
+		try {
+			const session_id = await open(mcp, { profile: true });
+			const copy: string = pageCalls("launch")[0].options.user_data_dir;
+			const closing = Promise.withResolvers<boolean>();
+			mcp.launched[0].once("close", () => closing.resolve(mcp.closeAll()));
+			await expect(
+				mcp.tool("session_close", { session_id }),
+			).resolves.toMatchObject({
+				isError: false,
+				json: { closed: true },
+			});
+			await expect(
+				deadline(closing.promise, "the reentrant close"),
+			).resolves.toBe(true);
+			expect(pageCalls("close")).toHaveLength(1);
+			expect(fs.existsSync(copy)).toBe(false);
+		} finally {
+			await mcp.closeAll();
+			fs.rmSync(source, { recursive: true, force: true });
+		}
+	});
+
 	it("removes the profile copy when the browser goes away", async () => {
 		const mcp = await connect({}, { profile: makeProfile() });
 		const session_id = await open(mcp, { profile: true });
@@ -699,21 +798,29 @@ describe("camoucore-mcp tools", () => {
 		expect((await mcp.tool("snapshot", { session_id })).isError).toBe(true);
 	});
 
-	it("keeps serving when a profile copy cannot be removed", async () => {
-		const mcp = await connect({}, { profile: makeProfile() });
+	it("reports a profile copy removal failure by class and keeps serving", async () => {
+		const source = makeProfile();
+		const logger = vi.fn<(line: string) => void>();
+		const mcp = await connect({}, { profile: source, ...{ logger } });
 		const session_id = await open(mcp, { profile: true });
 		const copy: string = pageCalls("launch")[0].options.user_data_dir;
-		// Regression: removal ran synchronously in the browser's close event and
-		// threw (ENOTEMPTY in a real run), which ended the server process.
-		fs.chmodSync(copy, 0o500);
+		const hidden = "private-fixture-message";
+		const remove = vi
+			.spyOn(fs.promises, "rm")
+			.mockRejectedValueOnce(new TypeError(hidden));
 		try {
 			mcp.launched[0].crash();
-			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await expect
+				.poll(() => logger.mock.calls.flat())
+				.toContainEqual(expect.stringMatching(/profile copy.*TypeError/));
+			expect(logger.mock.calls.flat().join("\n")).not.toContain(hidden);
 			expect((await mcp.tool("snapshot", { session_id })).isError).toBe(true);
 			expect((await mcp.tool("session_open")).isError).toBe(false);
 		} finally {
-			fs.chmodSync(copy, 0o700);
-			fs.rmSync(copy, { recursive: true, force: true });
+			remove.mockRestore();
+			await mcp.closeAll();
+			for (const directory of [copy, source])
+				fs.rmSync(directory, { recursive: true, force: true });
 		}
 	});
 
@@ -783,13 +890,17 @@ it("closes a session whose launch completes during server closeAll", async () =>
 	calls.length = 0;
 	const entered = Promise.withResolvers<void>();
 	const release = Promise.withResolvers<void>();
+	let launches = 0;
 	const mcp = await connect({
 		NewBrowser: async (browserType, options) => {
-			entered.resolve();
-			await release.promise;
+			if (++launches === 2) {
+				entered.resolve();
+				await release.promise;
+			}
 			return fake.NewBrowser(browserType, options);
 		},
 	});
+	const existing = await open(mcp);
 	const pending = mcp.tool("session_open");
 	void pending.catch(() => undefined);
 	try {
@@ -798,10 +909,23 @@ it("closes a session whose launch completes during server closeAll", async () =>
 		const refusal = await mcp.tool("session_open");
 		expect(refusal.isError).toBe(true);
 		expect(refusal.json.message).toContain("closing");
+		await expect
+			.poll(() => pageCalls("close"), { timeout: 1500 })
+			.toHaveLength(1);
+		expect((await mcp.tool("tabs", { session_id: existing })).isError).toBe(
+			true,
+		);
 		release.resolve();
-		expect((await pending).isError).toBe(false);
-		await closing;
-		expect(pageCalls("close")).toHaveLength(1);
+		await expect(
+			deadline(pending, "the gated session open"),
+		).resolves.toMatchObject({
+			isError: true,
+			json: { message: "The server is closing, so it opens no session." },
+		});
+		await expect(
+			deadline(closing, "release of the opened sessions"),
+		).resolves.toBe(true);
+		expect(pageCalls("close")).toHaveLength(2);
 	} finally {
 		release.resolve();
 		await pending.catch(() => undefined);

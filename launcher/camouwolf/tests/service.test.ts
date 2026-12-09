@@ -6,7 +6,10 @@ import { lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import * as http from "node:http";
 import { createConnection } from "node:net";
 import { basename, join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+	setImmediate as nextTurn,
+	setTimeout as sleep,
+} from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type BrowserContext, chromium } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,6 +24,7 @@ import * as localBrowser from "../src/local-browser.js";
 import {
 	LOCK_FILE,
 	lockHeld,
+	MCP_HEADER_LIMIT,
 	SERVICE_FILE,
 	type Service,
 	TOKEN_HEADER,
@@ -998,9 +1002,21 @@ it.each([
 		expect(JSON.parse(health.body).error.code).toBe("starting");
 		const anonymous = await ask(staged, "/api/environments", { token: false });
 		expect(anonymous.status).toBe(401);
-		const bridge = await ask(staged, "/mcp", { method: "POST" });
+		const bridge = await ask(staged, "/mcp", {
+			method: "POST",
+			headers: { "X-Camouwolf-Mcp": emptyMcpHeader },
+		});
 		expect(bridge.status).toBe(503);
 		expect(JSON.parse(bridge.body).error.code).toBe("starting");
+		await expectImmediateRefusal(staged, {
+			line: "POST /mcp",
+			status: 503,
+			code: "starting",
+			headers: (service) => [
+				`${TOKEN_HEADER}: ${service.token}`,
+				`X-Camouwolf-Mcp: ${emptyMcpHeader}`,
+			],
+		});
 		const list = await ask(staged, "/api/environments");
 		expect.soft(list.status).toBe(503);
 		expect.soft(JSON.parse(list.body).error?.code).toBe("starting");
@@ -1151,7 +1167,7 @@ it("finishes a retiring service's list before a successor can publish a creation
 	}
 });
 
-it("answers stopping on non-stop routes on an existing connection before parsing a body", async () => {
+it("closes an existing connection on a stopping refusal before reading its body", async () => {
 	const service = await fixture.launch();
 	const listEntered = Promise.withResolvers<void>();
 	const allowList = Promise.withResolvers<{
@@ -1182,20 +1198,17 @@ it("answers stopping on non-stop routes on an existing connection before parsing
 		void stop.catch(() => undefined);
 		await deadline(drainEntered.promise, "beginning shutdown");
 		socket.write(
-			`POST /api/session/code HTTP/1.1\r\n${headers}Content-Length: 1\r\n\r\n{` +
-				`GET /api/health HTTP/1.1\r\n${headers}\r\n` +
-				`POST /mcp HTTP/1.1\r\n${headers}Content-Length: 0\r\nConnection: close\r\n\r\n`,
+			`POST /api/session/code HTTP/1.1\r\n${headers}Content-Length: 100\r\n\r\n{`,
 		);
 		allowList.resolve({ environments: [], unreadable: [] });
-		await deadline(end, "responses on the retiring connection");
+		await deadline(end, "refusal on the retiring connection to close", 1200);
 		const wire = Buffer.concat(chunks).toString("utf8");
 		expect(wire.match(/HTTP\/1\.1 \d{3}/g)).toEqual([
 			"HTTP/1.1 200",
 			"HTTP/1.1 503",
-			"HTTP/1.1 503",
-			"HTTP/1.1 503",
 		]);
-		expect(wire.match(/"code":"stopping"/g)).toHaveLength(3);
+		expect(wire).toMatch(/\r\nconnection: close\r\n/i);
+		expect(wire).toContain('"code":"stopping"');
 		expect(fixture.manager.runningCount).not.toHaveBeenCalled();
 		allowStop.resolve();
 		expect((await stop).status).toBe(200);
@@ -1301,5 +1314,223 @@ it("refuses a bridge if shutdown starts while its launcher is loading", async ()
 			bridge.kill("SIGKILL");
 		await exited;
 		await stop?.catch(() => undefined);
+	}
+});
+
+function openWire(service: Pick<Service, "port">) {
+	const socket = createConnection({ host: "127.0.0.1", port: service.port });
+	const disconnected = new Promise<string>((resolve) => {
+		let wire = "";
+		socket.on("data", (chunk) => {
+			wire += chunk.toString();
+		});
+		socket.on("error", () => socket.destroy());
+		socket.once("close", () => resolve(wire));
+	});
+	return { socket, disconnected };
+}
+
+it("closes an incomplete header with 408 despite continuing bytes", async () => {
+	const actual = await vi.importActual<typeof http>("node:http");
+	vi.spyOn(http, "createServer").mockImplementationOnce((options, listener) =>
+		actual.createServer(
+			{ connectionsCheckingInterval: 25, ...options },
+			listener,
+		),
+	);
+	const service = await fixture.launch({ clientDeadlineMs: 250 });
+	const { socket, disconnected } = openWire(service);
+	socket.write(
+		`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${service.port}\r\nX-Fixture: a`,
+	);
+	const trickle = setInterval(() => socket.write("a"), 30);
+	try {
+		expect(
+			await deadline(disconnected, "incomplete header to close", 1600),
+		).toMatch(/^HTTP\/1.1 408/);
+	} finally {
+		clearInterval(trickle);
+		socket.destroy();
+		await disconnected;
+	}
+});
+
+it.each([
+	{ method: "POST", path: "/api/session", signed: false },
+	{ method: "POST", path: "/api/session", signed: true },
+	{ method: "GET", path: "/index.html", signed: false },
+])("times out an incomplete $method $path body (token: $signed)", async ({
+	method,
+	path,
+	signed,
+}) => {
+	const service = await fixture.launch({ clientDeadlineMs: 250 });
+	const { socket, disconnected } = openWire(service);
+	try {
+		socket.write(
+			[
+				`${method} ${path} HTTP/1.1`,
+				`Host: 127.0.0.1:${service.port}`,
+				...(signed ? [`${TOKEN_HEADER}: ${service.token}`] : []),
+				"Content-Length: 100",
+				"",
+				"{",
+			].join("\r\n"),
+		);
+		const wire = await deadline(disconnected, "incomplete body to close", 1600);
+		if (method === "GET") {
+			expect(wire).toMatch(/^HTTP\/1.1 200/);
+		} else {
+			expect(wire).toMatch(/^HTTP\/1.1 408/);
+			expect(wire).toMatch(/\r\nconnection: close\r\n/i);
+			expect(wire).toContain('"code":"timeout"');
+		}
+	} finally {
+		socket.destroy();
+		await disconnected;
+	}
+});
+
+const emptyMcpHeader = Buffer.from("{}").toString("base64url");
+type Refusal = {
+	line: string;
+	status: number;
+	code: string;
+	headers?: (service: Pick<Service, "port" | "token">) => string[];
+	length?: number;
+};
+
+const pipelineRefusals: Refusal[] = [
+	{ line: "GET /api/health", status: 401, code: "token" },
+	{
+		line: "GET /api/health",
+		status: 403,
+		code: "origin",
+		headers: () => ["Origin: http://foreign.invalid"],
+	},
+	{ line: "PATCH /api/health", status: 405, code: "method" },
+	{ line: "GET /api/absent", status: 404, code: "route" },
+	{
+		line: "POST /api/session",
+		status: 413,
+		code: "too-large",
+		length: 1024 * 1024 + 1,
+	},
+	{
+		line: "POST /mcp",
+		status: 400,
+		code: "invalid",
+		headers: (service) => [
+			`${TOKEN_HEADER}: ${service.token}`,
+			"X-Camouwolf-Mcp: not-json",
+		],
+	},
+];
+
+async function expectImmediateRefusal(
+	service: Pick<Service, "port" | "token">,
+	refusal: Refusal,
+) {
+	const { socket, disconnected } = openWire(service);
+	socket.write(
+		[
+			`${refusal.line} HTTP/1.1`,
+			`Host: 127.0.0.1:${service.port}`,
+			...(refusal.headers?.(service) ?? []),
+			`Content-Length: ${refusal.length ?? 1000}`,
+			"",
+			"a",
+		].join("\r\n"),
+	);
+	const trickle = setInterval(() => socket.write("a"), 30);
+	try {
+		const wire = await deadline(
+			disconnected,
+			`HTTP ${refusal.status} refusal to close`,
+			1200,
+		);
+		expect(wire).toMatch(new RegExp(`^HTTP/1.1 ${refusal.status} `));
+		expect(wire).toMatch(/\r\nconnection: close\r\n/i);
+		expect(wire).toContain(`"code":"${refusal.code}"`);
+	} finally {
+		clearInterval(trickle);
+		socket.destroy();
+		await disconnected;
+	}
+}
+
+it.each(
+	pipelineRefusals,
+)("closes a trickling body immediately on $status $code", async (refusal) => {
+	const service = await fixture.launch({ clientDeadlineMs: 5000 });
+	await expectImmediateRefusal(service, refusal);
+});
+
+it.each([
+	{ label: "missing", value: undefined },
+	{ label: "undecodable", value: "%%%%" },
+	{
+		label: "non-JSON",
+		value: Buffer.from("not a JSON document").toString("base64url"),
+	},
+	{ label: "empty", value: "" },
+	{
+		label: "oversized",
+		value: Buffer.from(
+			JSON.stringify({
+				allowedDomains: [
+					`https://fixture.invalid/${"x".repeat(Math.floor(MCP_HEADER_LIMIT * 0.75))}`,
+				],
+			}),
+		).toString("base64url"),
+	},
+])("refuses a $label bridge argument header", async ({ value }) => {
+	const service = await fixture.launch();
+	const { socket, disconnected } = openWire(service);
+	const first = Promise.withResolvers<string>();
+	let statusLine = "";
+	socket.on("data", (chunk) => {
+		statusLine += chunk.toString();
+		if (statusLine.includes("\r\n")) first.resolve(statusLine.split("\r\n")[0]);
+	});
+	try {
+		socket.write(
+			[
+				"POST /mcp HTTP/1.1",
+				`Host: 127.0.0.1:${service.port}`,
+				`${TOKEN_HEADER}: ${service.token}`,
+				...(value === undefined ? [] : [`X-Camouwolf-Mcp: ${value}`]),
+				"Content-Length: 10",
+				"",
+				"",
+			].join("\r\n"),
+		);
+		expect(await deadline(first.promise, "bridge argument refusal")).toMatch(
+			/^HTTP\/1.1 400 /,
+		);
+		expect(
+			await deadline(disconnected, "refused bridge connection to close"),
+		).toContain('"code":"invalid"');
+	} finally {
+		socket.destroy();
+		await disconnected;
+	}
+});
+
+it("keeps an authenticated event stream alive beyond the client deadline", async () => {
+	const clientDeadlineMs = 250;
+	const service = await fixture.launch({ clientDeadlineMs });
+	const stream = await events(service);
+	try {
+		expect(await stream.frame()).toBe(": events");
+		await sleep(clientDeadlineMs * 3);
+		fixture.manager.emit("environment", {
+			type: "environment",
+			state: "running",
+			id: "fixture",
+		});
+		expect(await stream.frame()).toContain('"id":"fixture"');
+	} finally {
+		stream.abort.abort();
 	}
 });

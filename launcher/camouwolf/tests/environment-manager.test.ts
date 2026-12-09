@@ -1078,16 +1078,16 @@ it("waits for a list accepted before stopAll and refuses the next list", async (
 it("ignores an agent release that names the person's predecessor context", async () => {
 	const { id } = await create();
 	await manager.launch(id);
-	const owned = manager.contextOf(id);
+	const owned = manager.running(id)?.context;
 	if (!owned) throw new Error("Expected the first launch's context");
 	await manager.stop(id);
 	await manager.launch(id);
 	try {
-		const replacement = manager.contextOf(id);
+		const replacement = manager.running(id)?.context;
 		expect(replacement).toBeDefined();
 		expect(replacement).not.toBe(owned);
 		await manager.stop(id, { context: owned });
-		expect(manager.contextOf(id)).toBe(replacement);
+		expect(manager.running(id)?.context).toBe(replacement);
 		expect(manager.state(id)).toBe("running");
 	} finally {
 		await manager.stop(id);

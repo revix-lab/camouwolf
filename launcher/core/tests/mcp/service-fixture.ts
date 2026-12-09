@@ -30,17 +30,22 @@ async function until<T>(
 
 export async function startMcpService(
 	executable: string,
-	requestTimeout?: number,
+	{
+		requestTimeout,
+		clientDeadlineMs,
+	}: { requestTimeout?: number; clientDeadlineMs?: number } = {},
 ) {
 	const directory = await mkdtemp(join(tmpdir(), "camouwolf-mcp-test-"));
 	const { DEBUG: _debug, NODE_DEBUG: _nodeDebug, ...env } = process.env;
 	const childEnv = {
 		...env,
 		HOME: directory,
+		TMPDIR: directory,
 		CAMOUWOLF_EXECUTABLE_PATH: executable,
 		CAMOUWOLF_DEFAULTS: join(directory, "unused-defaults.json"),
 		CAMOUWOLF_TEST_MCP_CONTROL: directory,
 		CAMOUWOLF_TEST_MCP_REQUEST_TIMEOUT: requestTimeout?.toString() ?? "",
+		CAMOUWOLF_TEST_MCP_CLIENT_DEADLINE: clientDeadlineMs?.toString() ?? "",
 	};
 	let daemon: Awaited<ReturnType<typeof startDaemon>>;
 	try {

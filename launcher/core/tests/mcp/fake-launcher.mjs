@@ -4,6 +4,7 @@
  * FAKE_LAUNCHER_LOG is set, to that file, since a spawned server's calls are
  * in another process.
  */
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 
 export const calls = [];
@@ -43,9 +44,10 @@ export const PRODUCT = {
 	engine: { name: "chromium" },
 };
 
-function fakePage(context) {
+function fakePage(context, opener) {
 	let url = "about:blank";
-	const listeners = {};
+	let closed = false;
+	const events = new EventEmitter();
 	const goto = async (target) => {
 		note({ action: "goto", url: target });
 		url = target;
@@ -91,7 +93,7 @@ function fakePage(context) {
 			},
 		};
 	};
-	return {
+	return Object.assign(events, {
 		goto,
 		url: () => url,
 		title: async () => "A page",
@@ -101,8 +103,7 @@ function fakePage(context) {
 			if (target) {
 				page.navigatesDuringSnapshot = undefined;
 				url = target;
-				for (const listener of listeners.framenavigated ?? [])
-					listener(mainFrame);
+				events.emit("framenavigated", mainFrame);
 				throw new Error("locator.all: Frame was detached");
 			}
 			return page.tree;
@@ -117,26 +118,41 @@ function fakePage(context) {
 		mouse: { wheel: async (x, y) => note({ action: "wheel", x, y }) },
 		keyboard: { press: async (key) => note({ action: "key", key }) },
 		goBack: async () => note({ action: "goBack" }),
-		on: (event, listener) => {
-			listeners[event] = [...(listeners[event] ?? []), listener];
+		opener: async () => opener ?? null,
+		isClosed: () => closed,
+		async close() {
+			closed = true;
+			events.emit("close");
 		},
 		commit(target) {
 			url = target;
-			for (const listener of listeners.framenavigated ?? [])
-				listener(mainFrame);
+			events.emit("framenavigated", mainFrame);
 		},
 		mainFrame: () => mainFrame,
 		context: () => context,
 		frames: () => [mainFrame],
-	};
+	});
 }
 
 export async function NewBrowser(browserType, options) {
 	note({ action: "launch", engine: browserType.name?.(), options });
 	process.stdout.write("launcher chatter on launch\n");
-	const listeners = [];
-	const pageListeners = [];
-	const context = {
+	const browserEvents = new EventEmitter();
+	const tabs = [];
+	const events = new EventEmitter();
+	const addPage = (opener) => {
+		const tab = fakePage(context, opener);
+		tabs.push(tab);
+		events.emit("page", tab);
+		opener?.emit("popup", tab);
+		return tab;
+	};
+	const openTab = (target, opener = tabs[0]) => {
+		const tab = addPage(opener);
+		tab.commit(target);
+		return tab;
+	};
+	const context = Object.assign(events, {
 		browser: () => ({
 			newBrowserCDPSession: async () => ({
 				send: async (method, params) => note({ action: method, params }),
@@ -150,15 +166,11 @@ export async function NewBrowser(browserType, options) {
 			detach: async () => {},
 		}),
 		route: async () => note({ action: "route" }),
-		pages: () => [],
-		newPage: async () => fakePage(context),
-		on: (event, listener) => {
-			if (event === "page") pageListeners.push(listener);
-		},
-	};
-	const end = () => {
-		for (const listener of listeners) listener();
-	};
+		pages: () => tabs.filter((tab) => !tab.isClosed()),
+		newPage: async () => addPage(),
+		openTab,
+	});
+	const end = () => browserEvents.emit("disconnected");
 	const close = async () => {
 		note({ action: "close" });
 		end();
@@ -166,40 +178,28 @@ export async function NewBrowser(browserType, options) {
 	// As Playwright does: a persistent launch is the profile's context, open
 	// with one tab, and it ends with "close" rather than "disconnected".
 	if (options.persistent_context) {
-		const page = fakePage(context);
-		return {
-			...context,
-			pages: () => [page],
-			on: (event, listener) => {
-				if (event === "close") listeners.push(listener);
-			},
+		addPage();
+		return Object.assign(context, {
 			close: async () => {
 				note({ action: "close" });
 				// Playwright says "close" before the browser has let go of its
 				// profile; a removal then would race the browser's last writes.
-				end();
+				context.emit("close");
 				fs.writeFileSync(`${options.user_data_dir}/sessionstore.jsonlz4`, "");
 			},
-			crash: end,
-		};
+			crash: () => context.emit("close"),
+		});
 	}
-	return {
+	return Object.assign(browserEvents, {
 		newPage: context.newPage,
 		newContext: async () => {
 			note({ action: "newContext" });
 			return context;
 		},
-		openTab(target) {
-			const tab = fakePage(context);
-			for (const listener of pageListeners) listener(tab);
-			tab.commit(target);
-			return tab;
-		},
-		on: (event, listener) => {
-			if (event === "disconnected") listeners.push(listener);
-		},
+		openTab,
+		firstPage: () => tabs[0],
 		close,
 		/** Ends the browser the way a crash does, without close(). */
 		crash: end,
-	};
+	});
 }

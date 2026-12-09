@@ -31,6 +31,13 @@ const PASSWORD = "correct-horse-battery";
 
 /** The pages by path; `{other}` is this server's origin under another host name. */
 const PAGES: Record<string, string> = {
+	"/popups": `<!doctype html><title>Popup controls</title>
+<a target="_blank" rel="opener" href="/popup-link">Open linked tab</a>
+<a target="_blank" rel="noopener" href="/popup-noopener">Open without opener</a>
+<button onclick="window.open('/popup-script')">Open scripted tab</button>`,
+	"/popup-link": "<title>Linked tab</title><p>Linked tab</p>",
+	"/popup-noopener": "<title>Noopener tab</title><p>Noopener tab</p>",
+	"/popup-script": "<title>Scripted tab</title><p>Scripted tab</p>",
 	"/permissions": `<!doctype html><title>Permission probe</title><p id="result">Pending</p>
 <script>
 (async () => {
@@ -571,13 +578,154 @@ describe("camouwolf mcp against the local browser", () => {
 		}
 	});
 
+	it("keeps the owner and takeover bridge tabs separate on the same environment", async () => {
+		const id = await createEnvironment();
+		const peer = await service.connect();
+		try {
+			const owner = await tool("session_open", { environment: id });
+			const takeover = await tool(
+				"session_open",
+				{ environment: id, take_over: true },
+				peer.client,
+			);
+			for (const [connection, opened, route] of [
+				[client, owner, "form"],
+				[peer.client, takeover, "permissions"],
+			] as const) {
+				await tool(
+					"navigate",
+					{ session_id: opened.session_id, url: new URL(route, url).href },
+					connection,
+				);
+			}
+			const ownerTabs = await tool("tabs", { session_id: owner.session_id });
+			const peerTabs = await tool(
+				"tabs",
+				{ session_id: takeover.session_id },
+				peer.client,
+			);
+			expect
+				.soft(ownerTabs.tabs.map(({ url }: { url: string }) => url))
+				.toEqual([new URL("form", url).href]);
+			expect(peerTabs.tabs.map(({ url }: { url: string }) => url)).toEqual([
+				new URL("permissions", url).href,
+			]);
+			await tool(
+				"session_close",
+				{ session_id: takeover.session_id },
+				peer.client,
+			);
+			await tool("session_close", { session_id: owner.session_id });
+		} finally {
+			await peer.client.close();
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+		}
+	});
+
+	it("lists and switches to temporary-session target blank and script popups", async () => {
+		const { session_id } = await tool("session_open", { humanize: false });
+		try {
+			await tool("navigate", { session_id, url: new URL("popups", url).href });
+			for (const [index, label, route] of [
+				[1, "Open linked tab", "popup-link"],
+				[2, "Open without opener", "popup-noopener"],
+				[3, "Open scripted tab", "popup-script"],
+			] as const) {
+				const { snapshot } = await tool("snapshot", { session_id });
+				await tool("click", { session_id, ref: refOf(snapshot, label) });
+				const expected = new URL(route, url).href;
+				await expect
+					.poll(async () => {
+						const { tabs } = await tool("tabs", { session_id });
+						return tabs[index]?.url;
+					})
+					.toBe(expected);
+				expect(await tool("switch_tab", { session_id, index })).toMatchObject({
+					url: expected,
+				});
+				await tool("switch_tab", { session_id, index: 0 });
+			}
+		} finally {
+			await tool("session_close", { session_id });
+		}
+	});
+
+	it("leaves the interrupted-creation notice for the first environment list", async () => {
+		const daemon = await startMcpService(executable);
+		try {
+			const { client } = await daemon.connect();
+			try {
+				const id = (
+					await tool(
+						"environment_create",
+						{ name: "Notice fixture", proxy: false },
+						client,
+					)
+				).id;
+				const interrupted = `.new-${randomUUID()}`;
+				fs.mkdirSync(path.join(daemon.root, "environments", interrupted), {
+					mode: 0o700,
+				});
+				expect(
+					await call(
+						"session_open",
+						{ environment: id, take_over: true },
+						client,
+					),
+				).toMatchObject({ isError: true, json: { code: "state" } });
+				expect(
+					(await tool("environment_list", {}, client)).unreadable,
+				).toContainEqual({
+					id: interrupted,
+					error: "An interrupted creation was removed.",
+				});
+			} finally {
+				await client.close();
+			}
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("removes the temporary profile copy during the service drain", async () => {
+		const daemon = await startMcpService(executable);
+		const source = path.join(daemon.directory, "fixture-profile");
+		fs.mkdirSync(source);
+		fs.writeFileSync(path.join(source, "Local State"), "{}");
+		const copies = () =>
+			fs
+				.readdirSync(daemon.directory)
+				.filter((name) => name.startsWith("camoucore-mcp-profile-"));
+		try {
+			const { client } = await daemon.connect(["--profile", source]);
+			try {
+				await tool("session_open", { profile: true }, client);
+				expect(copies()).toHaveLength(1);
+				await daemon.stop();
+				expect(copies()).toEqual([]);
+				await expect.poll(daemon.newPids).toEqual([]);
+				expect(fs.readFileSync(path.join(source, "Local State"), "utf8")).toBe(
+					"{}",
+				);
+			} finally {
+				await client.close();
+			}
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("keeps an initialized bridge usable beyond the server request timeout", async () => {
 		const timeout = 1000;
-		const timed = await startMcpService(executable, timeout);
+		const timed = await startMcpService(executable, {
+			requestTimeout: timeout,
+			clientDeadlineMs: timeout,
+		});
 		try {
 			const peer = await timed.connect();
 			try {
-				await sleep(timeout * 2);
+				await sleep(timeout * 3);
 				expect(
 					(await peer.client.listTools()).tools.map(({ name }) => name),
 				).toContain("session_open");

@@ -1,0 +1,571 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { chmod, writeFile } from "node:fs/promises";
+import * as http from "node:http";
+import { join } from "node:path";
+import {
+	setImmediate as nextTurn,
+	setTimeout as sleep,
+} from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
+import { type BrowserContext, chromium } from "playwright-core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import * as mcp from "../../core/src/mcp/server.js";
+import * as fake from "../../core/tests/mcp/fake-launcher.mjs";
+import { attachBrowserPid } from "../src/browser-process.js";
+import {
+	EnvironmentManager,
+	type EnvironmentState,
+} from "../src/environment-manager.js";
+import { EnvironmentStore } from "../src/environment-store.js";
+import { attachIdentityLaunch } from "../src/utils.js";
+import { sleepingProcess } from "./browser-process-fixture.js";
+import { exit, identity } from "./environment-fixture.js";
+import { BUNDLE_EXE } from "./launch-host.js";
+import { deadline, serviceFixture } from "./service-fixture.js";
+
+vi.mock("../../core/src/mcp/server.js", async (importActual) => {
+	const actual = await importActual<typeof mcp>();
+	return {
+		...actual,
+		loadLauncher: vi.fn(),
+		createServer: vi.fn(actual.createServer),
+	};
+});
+vi.mock("node:http", async (importActual) => {
+	const actual = await importActual<typeof http>();
+	return { ...actual, createServer: vi.fn(actual.createServer) };
+});
+
+const cli = fileURLToPath(
+	new URL("../../dist/camouwolf/src/cli.js", import.meta.url),
+);
+let fixture: Awaited<ReturnType<typeof serviceFixture>>;
+const clients = new Set<Client>();
+const launcher = { PRODUCT: fake.PRODUCT, NewBrowser: fake.NewBrowser };
+
+beforeEach(async () => {
+	fixture = await serviceFixture();
+	vi.mocked(mcp.loadLauncher).mockResolvedValue({
+		launcher,
+		browserType: chromium,
+	});
+});
+
+afterEach(async () => {
+	try {
+		await Promise.all([...clients].map((client) => client.close()));
+	} finally {
+		clients.clear();
+		try {
+			await fixture.cleanup();
+		} finally {
+			vi.resetAllMocks();
+		}
+	}
+});
+
+function bridgeOptions(args: string[] = []) {
+	return {
+		command: process.execPath,
+		args: [
+			cli,
+			"mcp",
+			"--root",
+			fixture.root,
+			"--log",
+			fixture.logFile,
+			...args,
+		],
+		env: {
+			PATH: process.env.PATH ?? "",
+			HOME: fixture.sandbox,
+			CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
+		},
+	};
+}
+
+async function connect(args?: string[]) {
+	const client = new Client({ name: "service-mcp-test", version: "1" });
+	const transport = new StdioClientTransport({
+		...bridgeOptions(args),
+		stderr: "pipe",
+	});
+	clients.add(client);
+	await deadline(client.connect(transport), "bridge initialization");
+	return { client, transport };
+}
+
+async function call(
+	client: Client,
+	name: string,
+	args: Record<string, unknown> = {},
+) {
+	const result = await client.callTool({ name, arguments: args }, undefined, {
+		timeout: 5000,
+	});
+	const content = result.content as { type: string; text?: string }[];
+	const text = content[0].text ?? "";
+	return {
+		isError: Boolean(result.isError),
+		text,
+		json: text.startsWith("{") ? JSON.parse(text) : null,
+	};
+}
+
+function wireBridge(args?: string[]) {
+	const options = bridgeOptions(args);
+	const bridge = spawn(options.command, options.args, {
+		env: options.env,
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	let stderr = "";
+	bridge.stderr.on("data", (chunk: Buffer) => {
+		stderr += chunk.toString();
+	});
+	bridge.stdin.on("error", () => undefined);
+	const exited = once(bridge, "close");
+	void exited.catch(() => undefined);
+	return {
+		bridge,
+		exited,
+		stderr: () => stderr,
+		async close() {
+			if (bridge.exitCode === null && bridge.signalCode === null)
+				bridge.kill("SIGKILL");
+			await exited;
+		},
+	};
+}
+
+async function mockEnvironment(initial: EnvironmentState = "stopped") {
+	let state = initial;
+	const id = randomUUID();
+	const context = await launcher.NewBrowser(chromium, {
+		persistent_context: true,
+		user_data_dir: fixture.sandbox,
+	});
+	const manager = fixture.manager;
+	manager.state.mockImplementation(() => state);
+	manager.has.mockImplementation(async (saved) => saved === id);
+	manager.running.mockImplementation(() =>
+		state === "running"
+			? { context: context as unknown as BrowserContext, headless: true }
+			: undefined,
+	);
+	manager.launch.mockImplementation(async () => {
+		state = "running";
+		return {
+			state,
+			exit: { ip: "203.0.113.7", country: "FR", timezone: "Europe/Paris" },
+		};
+	});
+	manager.stop.mockImplementation(async () => {
+		state = "stopped";
+		await context.close();
+	});
+	return { context, manager, id };
+}
+
+async function spyHttp(
+	wrap: (handler: http.RequestListener) => http.RequestListener,
+) {
+	const actual = await vi.importActual<typeof http>("node:http");
+	vi.mocked(http.createServer).mockImplementationOnce((options, listener) =>
+		actual.createServer(options, wrap(listener as http.RequestListener)),
+	);
+}
+
+it("retains a closing session after a failed release and lets session_close retry it", async () => {
+	const { id, manager } = await mockEnvironment();
+	const hidden = "private-fixture-message";
+	manager.stop.mockRejectedValueOnce(new TypeError(hidden));
+	await fixture.launch();
+	const { client } = await connect();
+	const opened = await call(client, "session_open", { environment: id });
+	expect(opened.isError, opened.text).toBe(false);
+	const args = { session_id: opened.json.session_id };
+	const failed = await call(client, "session_close", args);
+	expect.soft(failed).toMatchObject({
+		isError: true,
+		json: { code: "internal", message: "The service failed; see its log." },
+	});
+	expect.soft(failed.text).not.toContain(hidden);
+	expect.soft(await call(client, "tabs", args)).toMatchObject({
+		isError: true,
+		json: { message: expect.stringMatching(/closing/i) },
+	});
+	expect
+		.soft(await call(client, "session_close", args))
+		.toMatchObject({ isError: false, json: { closed: true } });
+	expect.soft(manager.stop).toHaveBeenCalledTimes(2);
+	const lines = fixture.logger.mock.calls.flat();
+	expect(lines.join("\n")).not.toContain(hidden);
+	expect(lines).toContain(
+		`service: an MCP session could not stop environment ${id}: TypeError`,
+	);
+	expect(lines).toContainEqual(
+		expect.stringContaining(
+			`session ${args.session_id} could not be released:`,
+		),
+	);
+});
+
+it("retries a failed disconnect release on the service drain", async () => {
+	const { id, manager } = await mockEnvironment();
+	const hidden = "private-fixture-message";
+	manager.stop.mockRejectedValueOnce(new TypeError(hidden));
+	const service = await fixture.launch();
+	const { client, transport } = await connect();
+	const opened = await call(client, "session_open", { environment: id });
+	expect(opened.isError, opened.text).toBe(false);
+	const pid = transport.pid;
+	if (!pid) throw new Error("Expected the bridge process to have a pid");
+	process.kill(pid, "SIGKILL");
+	await expect.poll(() => manager.stop.mock.calls.length).toBe(1);
+	await nextTurn();
+	const lines = fixture.logger.mock.calls.flat();
+	expect.soft(lines.find((line) => line.includes(id))).toContain("TypeError");
+	expect.soft(lines.join("\n")).not.toContain(hidden);
+	expect.soft(lines).not.toContain("service: an MCP bridge disconnected");
+	await expect(service.shutdown()).resolves.toBe(0);
+	expect(manager.stop).toHaveBeenCalledTimes(2);
+	expect(manager.state(id)).toBe("stopped");
+});
+
+it("leaves no takeover watch on its open tab or context after repeated sessions", async () => {
+	const { context, id } = await mockEnvironment("running");
+	await fixture.launch();
+	const { client } = await connect([
+		"--allowed-domains",
+		"https://allowed.invalid",
+	]);
+	const contextCount = () =>
+		["page", "close"].map((event) => context.listenerCount(event));
+	const person = context.pages()[0];
+	const personCount = () =>
+		["popup", "close", "framenavigated"].map((event) =>
+			person.listenerCount(event),
+		);
+	const before = { context: contextCount(), person: personCount() };
+	for (let i = 0; i < 3; i++) {
+		const opened = await call(client, "session_open", {
+			environment: id,
+			take_over: true,
+		});
+		expect(opened.isError, opened.text).toBe(false);
+		const tab = context.pages().at(-1);
+		expect(tab).toBeDefined();
+		const closed = await call(client, "session_close", {
+			session_id: opened.json.session_id,
+		});
+		expect(closed.json).toMatchObject({ closed: true });
+		expect.soft(tab.isClosed()).toBe(false);
+		expect
+			.soft(
+				["popup", "close", "framenavigated"].map((event) =>
+					tab.listenerCount(event),
+				),
+			)
+			.toEqual([0, 0, 0]);
+		tab.commit("https://outside.invalid/");
+		expect.soft(tab.url()).toBe("https://outside.invalid/");
+	}
+	expect({ context: contextCount(), person: personCount() }).toEqual(before);
+});
+
+it.each([
+	false,
+	true,
+])("reports takeover window availability when the environment launch is visible=%s", async (visible) => {
+	const store = new EnvironmentStore({
+		root: fixture.root,
+		trash: fixture.trash,
+	});
+	const {
+		environment: { id },
+	} = await store.create({
+		name: "Window mode fixture",
+		memo: "",
+		proxy: false,
+		identity,
+	});
+	const process = await sleepingProcess();
+	try {
+		const context = await launcher.NewBrowser(chromium, {
+			persistent_context: true,
+			user_data_dir: join(fixture.root, "environments", id, "user-data"),
+		});
+		const close = context.close.bind(context);
+		let closed = false;
+		Object.assign(context, {
+			isClosed: () => closed,
+			async close() {
+				await process.close();
+				closed = true;
+				await close();
+			},
+		});
+		const launch = vi.fn(
+			async () =>
+				attachBrowserPid(
+					attachIdentityLaunch(context, { verdict: "same", exit }),
+					process.pid,
+				) as unknown as BrowserContext,
+		);
+		const manager = new EnvironmentManager({
+			store,
+			launch,
+			executable_path: BUNDLE_EXE,
+		});
+		await fixture.launch({ manager, headless: false });
+		const { client } = await connect();
+		expect(
+			(await call(client, "session_open", { environment: id, visible }))
+				.isError,
+		).toBe(false);
+		expect(launch).toHaveBeenCalledWith(
+			expect.objectContaining({ headless: !visible }),
+		);
+		const { client: peer } = await connect();
+		const takeover = await call(peer, "session_open", {
+			environment: id,
+			take_over: true,
+		});
+		expect(takeover.isError, takeover.text).toBe(false);
+		const result = await call(peer, "hand_off", {
+			session_id: takeover.json.session_id,
+			reason: "Fixture",
+		});
+		if (visible) expect(result.json).toMatchObject({ handed_off: true });
+		else
+			expect(result).toMatchObject({
+				isError: true,
+				json: { message: expect.stringContaining("has no window") },
+			});
+	} finally {
+		await process.close();
+	}
+});
+
+it("refuses a humanize override on a saved environment", async () => {
+	const { id, manager } = await mockEnvironment();
+	await fixture.launch();
+	const { client } = await connect();
+	const result = await call(client, "session_open", {
+		environment: id,
+		humanize: false,
+	});
+	expect.soft(result.isError).toBe(true);
+	expect.soft(result.text).toMatch(/humanize/i);
+	expect(manager.launch).not.toHaveBeenCalled();
+});
+
+it.each([
+	{
+		name: "environment_create",
+		args: { name: "Fixture", proxy: false, memmo: "x" },
+		method: "create" as const,
+	},
+	{
+		name: "environment_update",
+		args: { id: randomUUID(), memmo: "x" },
+		method: "update" as const,
+	},
+])("rejects an unknown field in $name before dispatch", async ({
+	name,
+	args,
+	method,
+}) => {
+	let memo = "unchanged";
+	fixture.manager.create.mockResolvedValueOnce({ memo } as never);
+	fixture.manager.update.mockImplementationOnce(async (_id, patch) => {
+		if (patch.memo !== undefined) memo = patch.memo;
+		return { memo } as never;
+	});
+	await fixture.launch();
+	const { client } = await connect();
+	const result = await call(client, name, args);
+	expect.soft(result.isError).toBe(true);
+	expect.soft(result.text).toMatch(/invalid|unrecognized|memmo/i);
+	expect.soft(fixture.manager[method]).not.toHaveBeenCalled();
+	expect(memo).toBe("unchanged");
+});
+
+const initialize = {
+	jsonrpc: "2.0",
+	id: 1,
+	method: "initialize",
+	params: {
+		protocolVersion: "2024-11-05",
+		capabilities: {},
+		clientInfo: { name: "wire-fixture", version: "1" },
+	},
+};
+
+it("ends the bridge and releases its session when the SDK's input buffer overflows", async () => {
+	const { id, manager } = await mockEnvironment();
+	const service = await fixture.launch();
+	const { bridge, exited, stderr, close } = wireBridge();
+	bridge.stdout.setEncoding("utf8");
+	let output = "";
+	bridge.stdout.on("data", (chunk: string) => {
+		output += chunk;
+	});
+	const send = (request: object) =>
+		bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...request })}\n`);
+	try {
+		send(initialize);
+		await expect.poll(() => output).toContain('"id":1');
+		send({ method: "notifications/initialized" });
+		send({
+			id: 2,
+			method: "tools/call",
+			params: { name: "session_open", arguments: { environment: id } },
+		});
+		await expect.poll(() => output).toContain("session_id");
+		expect(manager.state(id)).toBe("running");
+
+		bridge.stdin.write("{malformed\n");
+		send({ id: 3, method: "tools/list" });
+		await expect.poll(() => output).toContain('"name":"session_open"');
+
+		bridge.stdin.write(Buffer.alloc(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1, "x"));
+		await expect(
+			deadline(exited, "bridge closing after SDK overflow"),
+		).resolves.toEqual([1, null]);
+		expect(stderr()).toContain("the service closed this connection");
+		expect(manager.state(id)).toBe("stopped");
+		await expect(service.shutdown()).resolves.toBe(0);
+		expect(manager.stop).toHaveBeenCalledTimes(1);
+	} finally {
+		await close();
+	}
+});
+
+it("lets a 400 refusal decide the bridge exit while initialize is being sent", async () => {
+	await fixture.launch();
+	const secrets = join(fixture.sandbox, "secrets.json");
+	await writeFile(secrets, "{}");
+	await chmod(secrets, 0o644);
+	const args = ["--secrets", secrets];
+	const outcomes: { code: unknown; signal: unknown; refusal: boolean }[] = [];
+	for (let attempt = 0; attempt < 20; attempt++) {
+		const { bridge, exited, stderr, close } = wireBridge(args);
+		bridge.stdout.resume();
+		try {
+			bridge.stdin.write(`${JSON.stringify(initialize)}\n`);
+			const [code, signal] = await deadline(exited, "bridge refusal");
+			outcomes.push({
+				code,
+				signal,
+				refusal: /0600|owner|chmod 600/.test(stderr()),
+			});
+		} finally {
+			await close();
+		}
+	}
+	expect(outcomes).toEqual(
+		Array.from({ length: 20 }, () => ({
+			code: 2,
+			signal: null,
+			refusal: true,
+		})),
+	);
+});
+
+it("lifts the bridge deadline before waiting for the launcher import", async () => {
+	const loading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	vi.mocked(mcp.loadLauncher).mockImplementationOnce(async () => {
+		loading.resolve();
+		await release.promise;
+		return { launcher, browserType: chromium };
+	});
+	const clientDeadlineMs = 250;
+	await fixture.launch({ clientDeadlineMs });
+	const opening = connect();
+	void opening.catch(() => undefined);
+	try {
+		await deadline(loading.promise, "the first launcher import");
+		await sleep(clientDeadlineMs * 3);
+		release.resolve();
+		const { client } = await opening;
+		expect((await client.listTools()).tools.map(({ name }) => name)).toContain(
+			"session_open",
+		);
+	} finally {
+		release.resolve();
+		await opening.catch(() => undefined);
+	}
+});
+
+it("does not create an MCP server if the client disconnects during the launcher load", async () => {
+	const loading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const disconnected = Promise.withResolvers<void>();
+	vi.mocked(mcp.loadLauncher).mockImplementationOnce(async () => {
+		loading.resolve();
+		await release.promise;
+		return { launcher, browserType: chromium };
+	});
+	await spyHttp((handler) => (request, response) => {
+		if (request.url === "/mcp")
+			response.once("close", () => disconnected.resolve());
+		handler(request, response);
+	});
+	await fixture.launch();
+	const { bridge, close } = wireBridge();
+	bridge.stdout.resume();
+	try {
+		await deadline(loading.promise, "the launcher load");
+		bridge.kill("SIGKILL");
+		await deadline(disconnected.promise, "bridge HTTP disconnect");
+		release.resolve();
+		await nextTurn();
+		expect(mcp.createServer).not.toHaveBeenCalled();
+	} finally {
+		release.resolve();
+		await close();
+	}
+});
+
+it.each([
+	{ label: "connection lost before 200", accepted: false, code: 1 },
+	{ label: "EOF after 200", accepted: true, code: 0 },
+])("reports exit $code on $label", async ({ accepted, code }) => {
+	const seen = Promise.withResolvers<void>();
+	await spyHttp((handler) => (request, response) => {
+		if (request.url !== "/mcp") return handler(request, response);
+		seen.resolve();
+		if (accepted) {
+			response.writeHead(200, { "Content-Type": "application/x-ndjson" });
+			response.flushHeaders();
+		}
+		request.once("end", () => {
+			if (accepted) response.end();
+			else request.socket.destroy();
+		});
+		request.resume();
+	});
+	await fixture.launch();
+	const { bridge, close, exited, stderr } = wireBridge();
+	bridge.stdout.resume();
+	try {
+		await deadline(seen.promise, "bridge request before EOF");
+		bridge.stdin.end();
+		await expect(deadline(exited, "bridge exit after EOF")).resolves.toEqual([
+			code,
+			null,
+		]);
+		if (!accepted)
+			expect(stderr()).toMatch(/lost the service|closed this connection/);
+	} finally {
+		await close();
+	}
+});

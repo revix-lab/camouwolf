@@ -1,5 +1,6 @@
 /** The built server as a client runs it: spawned, speaking MCP on stdio. */
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -188,6 +189,127 @@ it.each([
 		expect(result.stdout).toBe("");
 		expect(result.stderr).toMatch(message);
 		if (mode === 0o600) expect(result.stderr).not.toContain(content);
+	} finally {
+		await service.close();
+	}
+});
+
+function releaseFifo(file: string) {
+	let fd: number;
+	try {
+		fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENXIO") return;
+		throw error;
+	}
+	try {
+		fs.writeSync(fd, "{}");
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+it.each([
+	"FIFO",
+	"directory",
+	"oversized",
+] as const)("refuses a %s secrets path and still answers health", async (kind) => {
+	const service = await startMcpService(bundle);
+	const secrets = path.join(service.directory, "secrets");
+	try {
+		if (kind === "FIFO") execFileSync("mkfifo", ["-m", "600", secrets]);
+		else if (kind === "directory") fs.mkdirSync(secrets, { mode: 0o700 });
+		else
+			fs.writeFileSync(secrets, `${" ".repeat(64 * 1024)}{}`, { mode: 0o600 });
+		const options = service.bridgeOptions(["--secrets", secrets]);
+		const result = spawnSync(options.command, options.args, {
+			env: options.env,
+			timeout: 2500,
+			encoding: "utf8",
+		});
+		expect.soft(result.status, result.stderr).toBe(2);
+		expect
+			.soft(result.stderr)
+			.toMatch(kind === "oversized" ? /64|size|too large/i : /regular file/i);
+		const { serviceStatus } = await import(
+			"camouwolf/camouwolf/service-cli.js"
+		);
+		await expect(serviceStatus(service.root, 500)).resolves.toMatchObject({
+			state: "running",
+		});
+	} finally {
+		try {
+			if (kind === "FIFO") releaseFifo(secrets);
+		} finally {
+			await service.close();
+		}
+	}
+});
+
+it.each([
+	"DEBUG",
+	"NODE_DEBUG",
+])("refuses %s before reading stdin or starting a service", async (variable) => {
+	const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-debug-"));
+	const root = path.join(sandbox, "config");
+	const log = path.join(sandbox, "service.log");
+	const cli = fileURLToPath(
+		new URL("../../../dist/camouwolf/src/cli.js", import.meta.url),
+	);
+	try {
+		const child = spawn(
+			process.execPath,
+			[cli, "mcp", "--root", root, "--log", log],
+			{
+				env: {
+					PATH: process.env.PATH ?? "",
+					HOME: sandbox,
+					CAMOUWOLF_EXECUTABLE_PATH: path.join(sandbox, "no-browser"),
+					[variable]: "fixture",
+				},
+				stdio: ["pipe", "pipe", "pipe"],
+			},
+		);
+		let stderr = "";
+		child.stderr.on("data", (chunk: Buffer) => {
+			stderr += chunk.toString();
+		});
+		child.stdout.resume();
+		const exited = once(child, "close");
+		try {
+			await expect.poll(() => child.exitCode, { timeout: 3000 }).toBe(2);
+			expect(await exited).toEqual([2, null]);
+			expect(stderr).toContain(`Unset ${variable} to run camouwolf mcp`);
+			expect(fs.existsSync(root)).toBe(false);
+			expect(fs.existsSync(log)).toBe(false);
+		} finally {
+			if (child.exitCode === null && child.signalCode === null)
+				child.kill("SIGKILL");
+			await exited;
+		}
+	} finally {
+		fs.rmSync(sandbox, { recursive: true, force: true });
+	}
+});
+
+it("rejects oversized bridge arguments at the CLI before connecting", async () => {
+	const service = await startMcpService(bundle);
+	try {
+		const domains = Array.from(
+			{ length: 400 },
+			(_, i) => `https://fixture-${i}.invalid`,
+		).join(",");
+		const options = service.bridgeOptions(["--allowed-domains", domains]);
+		const result = spawnSync(options.command, options.args, {
+			env: options.env,
+			timeout: 2500,
+			encoding: "utf8",
+		});
+		expect.soft(result.status, result.stderr).toBe(2);
+		expect.soft(result.stderr).toMatch(/over the service's 8192/i);
+		expect(fs.readFileSync(service.log, "utf8")).not.toContain(
+			"an MCP bridge connected",
+		);
 	} finally {
 		await service.close();
 	}
