@@ -62,12 +62,31 @@ const decoded = (value: string) => {
 	}
 };
 
+type Scheme = Exclude<ProxyForm["scheme"], "direct">;
+
+/**
+ * `host:port[:username:password]`, the form proxy sellers hand out. It names
+ * no scheme, so the one the form already has is kept.
+ */
+function splitColons(address: string, scheme: Scheme) {
+	const match =
+		/^([a-z0-9-]+(?:\.[a-z0-9-]+)*):(\d{1,5})(?::([^:\s]+):(\S+))?$/i.exec(
+			address,
+		);
+	if (!match) return null;
+	const [, host, port, username = "", password = ""] = match;
+	if (Number(port) < 1 || Number(port) > 65535) return null;
+	return { scheme, host, port, username, password };
+}
+
 /**
  * `scheme://[account@]host[:port]` as the form's fields, read by the URL
- * parser so the host is the address's own authority, or null.
+ * parser so the host is the address's own authority, or the colon form
+ * with `scheme`; null for anything else.
  */
-export function splitProxy(text: string) {
+export function splitProxy(text: string, scheme: Scheme = "http") {
 	const address = text.trim();
+	if (!address.includes("://")) return splitColons(address, scheme);
 	// URL normalizes paths such as `/x/..` to `/`.
 	if (!/^(https?|socks5h?):\/\/[^/\\?#]+\/?$/i.test(address)) return null;
 	let url: URL;
@@ -81,15 +100,12 @@ export function splitProxy(text: string) {
 		: decoded(url.hostname);
 	if (!host || (!host.startsWith("[") && /[\s/\\?#@:%]/.test(host)))
 		return null;
-	const scheme = url.protocol.slice(0, -1);
+	const protocol = url.protocol.slice(0, -1);
 	return {
-		scheme: (scheme === "socks5h" ? "socks5" : scheme) as Exclude<
-			ProxyForm["scheme"],
-			"direct"
-		>,
+		scheme: (protocol === "socks5h" ? "socks5" : protocol) as Scheme,
 		host,
 		// The URL parser drops an http(s) address's default port.
-		port: url.port || ({ http: "80", https: "443" }[scheme] ?? ""),
+		port: url.port || ({ http: "80", https: "443" }[protocol] ?? ""),
 		username: decoded(url.username),
 		password: decoded(url.password),
 	};

@@ -69,10 +69,10 @@
 <label><input type="radio" name="scheme" value="socks5"><span>SOCKS5</span></label>
 </div>
 <div class="row">
-<div class="field"><label for="paste">粘贴代理地址</label><input id="paste" placeholder="socks5://用户名:密码@主机:端口" spellcheck="false" autocomplete="off"></div>
+<div class="field"><label for="paste">粘贴代理地址</label><input id="paste" placeholder="主机:端口:用户名:密码 或 socks5://用户名:密码@主机:端口" spellcheck="false" autocomplete="off"></div>
 <button id="system-proxy" type="button" class="btn">填入系统代理</button>
 </div>
-<div id="paste-error" class="note bad" role="alert" hidden><span>看不懂这个代理地址（要以 http://、https:// 或 socks5:// 开头），请在下面的字段里填写。</span><button id="paste-dismiss" type="button" class="btn">忽略</button></div>
+<div id="paste-error" class="note bad" role="alert" hidden><span>看不懂这个代理地址（写成 主机:端口:用户名:密码，或以 http://、https://、socks5:// 开头），请在下面的字段里填写。</span><button id="paste-dismiss" type="button" class="btn">忽略</button></div>
 <div id="system-proxies" class="row"></div>
 <div id="endpoint" class="stack">
 <div class="row">

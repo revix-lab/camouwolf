@@ -468,7 +468,8 @@ function checkExit() {
 function paste(text: string) {
 	input("paste").value = "";
 	if (!text.trim()) return;
-	const parts = splitProxy(text);
+	const { scheme } = proxyInputs();
+	const parts = splitProxy(text, scheme === "direct" ? "http" : scheme);
 	if (parts) fillProxy(parts);
 	else $("paste-error").hidden = false;
 }

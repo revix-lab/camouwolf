@@ -43,9 +43,38 @@ it.each([
 	expect(splitProxy(text)).toEqual(expected);
 });
 
+it("reads host:port:username:password with the scheme the form has", () => {
+	expect(splitProxy(" 192.0.2.10:40445:FIXTUSER:pa:ss ", "socks5")).toEqual({
+		scheme: "socks5",
+		host: "192.0.2.10",
+		port: "40445",
+		username: "FIXTUSER",
+		password: "pa:ss",
+	});
+	expect(splitProxy("proxy.invalid:8080")).toEqual({
+		scheme: "http",
+		host: "proxy.invalid",
+		port: "8080",
+		username: "",
+		password: "",
+	});
+	for (const input of [
+		"proxy.invalid",
+		"proxy.invalid:0",
+		"proxy.invalid:65536",
+		"proxy.invalid:8080:user",
+		"proxy.invalid:8080:user:",
+		"proxy.invalid:http",
+		"user:pass@proxy.invalid:8080",
+		"proxy invalid:8080",
+		"2001:db8::1:1080",
+	]) {
+		expect.soft(splitProxy(input), input).toBeNull();
+	}
+});
+
 it("accepts only a proxy authority with an explicit supported scheme", () => {
 	for (const input of [
-		"proxy.invalid:8080",
 		"http:proxy.invalid",
 		"http:///proxy.invalid",
 		"http://real.invalid/x@other.invalid:80",
