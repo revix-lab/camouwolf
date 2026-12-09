@@ -1,6 +1,6 @@
 /**
  * An fpgen Chrome fingerprint becomes the config the browser reads.
- * Twin of python/dcodebrowser/tests/test_fpgen_mapping.py.
+ * Twin of python/camouwolf/tests/test_fpgen_mapping.py.
  */
 import { describe, expect, it, vi } from "vitest";
 import "./fpgen-setup.js";

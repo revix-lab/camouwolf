@@ -24,7 +24,7 @@ export function loadDataFile<T = any>(file: string): T {
 	return (file.endsWith(".yml") ? parseYaml(text) : JSON.parse(text)) as T;
 }
 
-/** Values both launchers use, kept in one file (python/dcodebrowser/src/launcher-constants.json). */
+/** Values both launchers use, kept in one file (python/camouwolf/src/launcher-constants.json). */
 export interface LauncherConstants {
 	plausibleCoreCounts: number[];
 	appleSiliconCores: number[];

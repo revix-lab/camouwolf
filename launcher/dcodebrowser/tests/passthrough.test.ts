@@ -1,6 +1,6 @@
 /**
  * passthrough: true: the host's own fingerprint, with the behaviour options
- * kept. Twin of python/dcodebrowser/tests/test_passthrough.py.
+ * kept. Twin of python/camouwolf/tests/test_passthrough.py.
  */
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";

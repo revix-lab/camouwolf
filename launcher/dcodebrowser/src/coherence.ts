@@ -14,7 +14,7 @@
  * checked again afterwards. `validate()` reports what is still broken;
  * `apply()` repairs what it can.
  *
- * TypeScript twin of python/dcodebrowser/src/coherence.py.
+ * TypeScript twin of python/camouwolf/src/coherence.py.
  */
 import { inspect } from "node:util";
 import { hasValue } from "./values.js";

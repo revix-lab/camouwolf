@@ -15,7 +15,7 @@
  * (browser/patches/0007-webgl-spoofing.patch); an extension it lacks cannot be
  * added, only one the claimed device lacks hidden.
  *
- * TypeScript twin of python/dcodebrowser/src/webgl.py.
+ * TypeScript twin of python/camouwolf/src/webgl.py.
  */
 import { isPlainObject } from "./values.js";
 import { KeyError } from "./exceptions.js";

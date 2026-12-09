@@ -16,7 +16,7 @@
  * argv: argv is readable in /proc/<pid>/cmdline and `ps`, and Chromium copies
  * much of it to its renderers' command lines.
  *
- * TypeScript twin of python/dcodebrowser/src/switches.py.
+ * TypeScript twin of python/camouwolf/src/switches.py.
  */
 import { ValueError } from "./exceptions.js";
 

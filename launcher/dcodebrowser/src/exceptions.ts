@@ -1,5 +1,5 @@
 /**
- * TypeScript twin of python/dcodebrowser/src/exceptions.py.
+ * TypeScript twin of python/camouwolf/src/exceptions.py.
  *
  * The Python hierarchy leans on builtin bases (FileNotFoundError, ValueError,
  * ImportError) that have no JS analogue; those become plain Error subclasses

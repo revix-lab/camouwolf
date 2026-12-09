@@ -1,6 +1,6 @@
 /**
  * dcodebrowser.defaults.json: the defaults every launch starts from, and the
- * user's own. Twin of python/dcodebrowser/tests/test_defaults.py.
+ * user's own. Twin of python/camouwolf/tests/test_defaults.py.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";

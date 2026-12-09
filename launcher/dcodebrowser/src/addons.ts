@@ -6,7 +6,7 @@
  * part of the browser bundle: `dcodebrowser fetch` downloads the release pinned in
  * data/ubo.json (version, url, sha256) and unpacks it under the cache directory.
  *
- * TypeScript twin of python/dcodebrowser/src/addons.py.
+ * TypeScript twin of python/camouwolf/src/addons.py.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";

@@ -21,7 +21,7 @@ macOS arm64 only and publishes no packages or browser releases.
 **It claims Chromium, not Chrome.** The browser sends Chromium's own brand list
 (`Chromium` and one GREASE entry) and offers only local speech voices. Emulating
 Google Chrome itself (the `"Google Chrome"` brand, Google's network voices) is
-part of DCodeBrowser Pro.
+part of Camouwolf Pro.
 
 ## Quick start
 

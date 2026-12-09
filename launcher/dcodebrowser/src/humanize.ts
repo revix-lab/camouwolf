@@ -1,6 +1,6 @@
 /**
  * Per-channel humanized input, run by the driver, never by the browser.
- * The TypeScript twin of python/dcodebrowser/src/humanize.py.
+ * The TypeScript twin of python/camouwolf/src/humanize.py.
  *
  *     import { DCodeBrowser, myuri, raw } from "dcodebrowser";
  *

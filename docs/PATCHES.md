@@ -103,7 +103,7 @@ either blanks the client-hint metadata or leaves it describing the real host. So
 `--user-agent` produces a browser whose UA says Windows and whose
 `Sec-CH-UA-Platform` says Linux — checkable server-side, on the first request,
 before any JS runs. This patch drives the UA **and** the full hint set from one
-config, and `camoucore.dcodebrowser.switches` (camoucore) refuses `--user-agent` outright.
+config, and `camoucore.camouwolf.switches` (camoucore) refuses `--user-agent` outright.
 
 Covers the low-entropy hints (`platform`, `mobile`) before the command-line
 early-return, and the high-entropy ones (`architecture`, `bitness`, `model`,
@@ -112,7 +112,7 @@ early-return, and the high-entropy ones (`architecture`, `bitness`, `model`,
 **The brand lists** are Chromium's own: `Chromium` and one GREASE entry,
 which Chromium permutes for its version. The public build claims Chromium
 (ci/tribal-rules.yml, `public-build-claims-chromium`); the `"Google Chrome"`
-brand is part of DCodeBrowser Pro.
+brand is part of Camouwolf Pro.
 
 ### 0004 — screen
 
@@ -365,7 +365,7 @@ future upstream consumer of the flag landing unnoticed.
 
 **This only covers layer C.** The CDP-side tells (`Runtime.enable`'s
 `executionContextCreated` leak, init-script residue, the isolated-world seam)
-are the driver's responsibility, handled in `camoucore.dcodebrowser.switches` (camoucore) and verified by
+are the driver's responsibility, handled in `camoucore.camouwolf.switches` (camoucore) and verified by
 the [Build Tester](../tests/README.md). No browser patch can fix a driver that announces
 itself.
 
@@ -1062,7 +1062,7 @@ on the Mac, or acting only on a value that describes another OS or CPU.
 | --- | --- | --- |
 | 0022 system-ui font | removed | The `system-ui` hunk sits inside `#if !BUILDFLAG(IS_MAC)` in `font_cache.cc`. The CSS2 keyword hunk acts only when `navigator.platform` is `Win32`, which a macOS identity never claims. |
 | 0032 speech engine | removed | It changes only `content/browser/speech/tts_linux.cc`, which a Mac build does not compile. macOS speaks with its own engine. |
-| 0048 CPU arithmetic | removed, with `browser/additions/dcodebrowserskia/`, `dcodebrowseropus/`, `tests/cpu-estimates/`, `scripts/gen-cpu-estimate-tables.py` and the `cpu:identity` key | `DCodeBrowserConfig::EmulatedCpu()` answered `kHost` off x86, so `sk_cpu_estimates()` is null and `sk_cpu_emulates_arm64()` false. Every Skia hook is under `SK_CPU_X86` or `!SK_ARM_HAS_NEON`. The NEON blends moved to `SkBlitRow_D32_neon.inc` were byte-identical to upstream's. Opus on arm64 presumes NEON without run-time detection, so `celt_inner_prod` ignores the `arch` the patch passed. |
+| 0048 CPU arithmetic | removed, with `browser/additions/camouwolfskia/`, `camouwolfopus/`, `tests/cpu-estimates/`, `scripts/gen-cpu-estimate-tables.py` and the `cpu:identity` key | `CamouwolfConfig::EmulatedCpu()` answered `kHost` off x86, so `sk_cpu_estimates()` is null and `sk_cpu_emulates_arm64()` false. Every Skia hook is under `SK_CPU_X86` or `!SK_ARM_HAS_NEON`. The NEON blends moved to `SkBlitRow_D32_neon.inc` were byte-identical to upstream's. Opus on arm64 presumes NEON without run-time detection, so `celt_inner_prod` ignores the `arch` the patch passed. |
 | 0019 web features | kept | Web Bluetooth answers as a machine without an adapter (`web-bluetooth-has-no-adapter`). |
 | 0018, 0020, 0029, 0033 | kept, not audited | Windows-related patches, left as they are by the user's decision. |
 

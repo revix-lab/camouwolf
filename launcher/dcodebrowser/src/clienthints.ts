@@ -16,7 +16,7 @@
  * from one identity. The keys are read by
  * browser/patches/0003-user-agent-client-hints.patch.
  *
- * TypeScript twin of python/dcodebrowser/src/clienthints.py.
+ * TypeScript twin of python/camouwolf/src/clienthints.py.
  */
 
 import { hasValue } from "./values.js";

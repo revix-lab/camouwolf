@@ -7,7 +7,7 @@
  * milestone the binary really is, and the client hints that milestone and OS
  * imply (clienthints.ts).
  *
- * TypeScript twin of python/dcodebrowser/src/fingerprints.py.
+ * TypeScript twin of python/camouwolf/src/fingerprints.py.
  */
 
 import { hasValue, isPlainObject } from "./values.js";
