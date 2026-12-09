@@ -1,4 +1,5 @@
-// Copyright 2026 The DCodeBrowser Authors.
+// Copyright 2026 The Camouwolf Authors.
+// Modifications copyright 2026 The DCodeBrowser Authors.
 // Use of this source code is governed by a BSD-style license.
 
 #include "services/network/p2p/dcodebrowser_proxied_p2p.h"

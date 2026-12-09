@@ -404,3 +404,26 @@ rules:
         - "launcher/dcodebrowser/src/mcp-bridge.ts"
       except: ["launcher/core/src/permissions.ts"]
       pattern: '(?i)\.browser\(\)|wsEndpoint|CDPSession|connectOverCDP|remote-debugging|launchServer'
+
+  - id: upstream-copyright-stays
+    decision: >-
+      An upstream copyright line ("Copyright <year> The Camouwolf Authors") is
+      never rewritten. This fork's notice goes on the line directly under it,
+      as "Modifications copyright <year> The DCodeBrowser Authors.", and
+      DCodeBrowser is never the sole copyright holder of a line. A file this
+      fork adds needs no header: the LICENSE covers it.
+    why: >-
+      This repository is a public fork, so every push redistributes upstream's
+      source, and BSD-3 clause 1 requires its copyright notices to be kept. The
+      project rename once rewrote seven of these lines to the new name.
+    forbidden:
+      paths:
+        - "LICENSE.md"
+        - "launcher/LICENSE"
+        - "browser/additions/**/*"
+        - "browser/patches/*.patch"
+        - "browser/scripts/**/*"
+        - "launcher/*/src/**/*"
+        - "scripts/**/*"
+        - "tests/**/*.ts"
+      pattern: '^[^\w\n]*Copyright\b.*\bThe DCodeBrowser Authors|^(?!.*\bThe Camouwolf Authors\b).*\n[^\w\n]*Modifications copyright\b.*\bThe DCodeBrowser Authors'

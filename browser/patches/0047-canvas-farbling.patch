@@ -2,8 +2,9 @@ diff --git a/third_party/blink/renderer/core/canvas_interventions/dcodebrowser_f
 new file mode 100644
 --- /dev/null
 +++ b/third_party/blink/renderer/core/canvas_interventions/dcodebrowser_farbling.h
-@@ -0,0 +1,45 @@
-+// Copyright 2026 The DCodeBrowser Authors.
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Camouwolf Authors.
++// Modifications copyright 2026 The DCodeBrowser Authors.
 +// Use of this source code is governed by a BSD-style license.
 +
 +#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CANVAS_INTERVENTIONS_DCODEBROWSER_FARBLING_H_
@@ -52,8 +53,9 @@ diff --git a/third_party/blink/renderer/core/canvas_interventions/dcodebrowser_f
 new file mode 100644
 --- /dev/null
 +++ b/third_party/blink/renderer/core/canvas_interventions/dcodebrowser_farbling.cc
-@@ -0,0 +1,124 @@
-+// Copyright 2026 The DCodeBrowser Authors.
+@@ -0,0 +1,125 @@
++// Copyright 2026 The Camouwolf Authors.
++// Modifications copyright 2026 The DCodeBrowser Authors.
 +// Use of this source code is governed by a BSD-style license.
 +
 +#include "third_party/blink/renderer/core/canvas_interventions/dcodebrowser_farbling.h"

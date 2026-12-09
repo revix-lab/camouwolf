@@ -8,7 +8,8 @@
 #pragma allow_unsafe_buffers
 #endif
 
-// Copyright 2026 The DCodeBrowser Authors
+// Copyright 2026 The Camouwolf Authors
+// Modifications copyright 2026 The DCodeBrowser Authors.
 // Portions are MPL-2.0, as are the tables it reads.
 
 #ifndef BASE_DCODEBROWSER_DCODEBROWSER_UCRT_MATH_H_
