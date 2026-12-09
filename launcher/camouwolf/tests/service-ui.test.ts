@@ -112,6 +112,7 @@ const opened: Environment = {
 	os: "macos",
 	exit: { ip: "203.0.113.7", country: "FR", timezone: "Europe/Paris" },
 	state: "stopped",
+	canvasNoise: false,
 };
 const form: EnvironmentForm = {
 	name: opened.name,
@@ -121,7 +122,23 @@ const form: EnvironmentForm = {
 	locale: "",
 	width: "",
 	height: "",
+	canvasNoise: false,
 };
+
+it("sends the canvas switch only when checked at creation or changed in an edit", () => {
+	const off = { ...form, canvasNoise: false };
+	const on = { ...form, canvasNoise: true };
+	expect(createBody(off)).not.toHaveProperty("canvasNoise");
+	expect.soft(createBody(on)).toMatchObject({ canvasNoise: true });
+	expect(editBody({ ...opened, canvasNoise: false }, off)).toEqual({});
+	expect
+		.soft(editBody({ ...opened, canvasNoise: false }, on))
+		.toEqual({ canvasNoise: true });
+	expect(editBody({ ...opened, canvasNoise: true }, on)).toEqual({});
+	expect(editBody({ ...opened, canvasNoise: true }, off)).toEqual({
+		canvasNoise: false,
+	});
+});
 
 it("creates with separate proxy credentials and a complete numeric window size", () => {
 	expect(

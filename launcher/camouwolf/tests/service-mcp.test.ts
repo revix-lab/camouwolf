@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import * as http from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,10 +25,18 @@ import {
 	type EnvironmentState,
 } from "../src/environment-manager.js";
 import { EnvironmentStore } from "../src/environment-store.js";
+import * as localBrowser from "../src/local-browser.js";
 import { attachIdentityLaunch } from "../src/utils.js";
 import { sleepingProcess } from "./browser-process-fixture.js";
 import { exit, identity } from "./environment-fixture.js";
-import { BUNDLE_EXE } from "./launch-host.js";
+import {
+	BUNDLE_EXE,
+	BUNDLE_VERSION,
+	MACOS_RECORD,
+	restoreDeps,
+	stubHost,
+	utils,
+} from "./launch-host.js";
 import { ask, deadline, serviceFixture } from "./service-fixture.js";
 
 vi.mock("../../core/src/mcp/server.js", async (importActual) => {
@@ -373,6 +381,7 @@ async function storeFixtureEnvironment(id: ReturnType<typeof randomUUID>) {
 		memo: "",
 		proxy: false,
 		identity,
+		canvasNoise: false,
 	});
 	const manager = new EnvironmentManager({
 		store,
@@ -435,6 +444,84 @@ it("returns the exact validated environment id from stop and delete despite a se
 		isError: false,
 		json: { deleted: collidingId },
 	});
+});
+
+it.each([
+	"HTTP",
+	"MCP",
+] as const)("round-trips the canvas switch over %s without exposing the token", async (protocol) => {
+	stubHost();
+	vi.spyOn(localBrowser, "resolveVersion").mockReturnValue(BUNDLE_VERSION);
+	vi.spyOn(utils.utilsDeps, "ensureModel").mockResolvedValue(undefined);
+	vi.spyOn(utils.utilsDeps, "generateFingerprint").mockImplementation(() =>
+		structuredClone(MACOS_RECORD),
+	);
+	try {
+		const service = await fixture.launch({
+			manager: undefined,
+			executable_path: BUNDLE_EXE,
+		});
+		const { client } = await connect();
+		async function request(
+			method: string,
+			path: string,
+			status: number,
+			body?: object,
+		) {
+			const response = await ask(service, path, {
+				method,
+				chunks: body ? [Buffer.from(JSON.stringify(body))] : [],
+			});
+			expect(response.status, response.body).toBe(status);
+			return JSON.parse(response.body);
+		}
+		async function tool(name: string, body?: Record<string, unknown>) {
+			const response = await call(client, name, body);
+			expect(response.isError, response.text).toBe(false);
+			return response.json;
+		}
+		const body = {
+			name: "Canvas",
+			proxy: false,
+			os: "macos",
+			canvasNoise: true,
+		};
+		const created =
+			protocol === "HTTP"
+				? await request("POST", "/api/environments", 201, body)
+				: await tool("environment_create", body);
+		const path = `/api/environments/${created.id}`;
+		const record = JSON.parse(
+			await readFile(
+				join(fixture.root, "environments", created.id, "environment.json"),
+				"utf8",
+			),
+		);
+		expect(record.canvasToken).toMatch(/^[0-9a-f]{32}$/);
+		expect(created.canvasNoise).toBe(true);
+		const replies = [created];
+		for (const canvasNoise of [false, true]) {
+			const updated =
+				protocol === "HTTP"
+					? await request("PATCH", path, 200, { canvasNoise })
+					: await tool("environment_update", { id: created.id, canvasNoise });
+			expect(updated.canvasNoise).toBe(canvasNoise);
+			replies.push(updated);
+		}
+		const httpList = await request("GET", "/api/environments", 200);
+		const mcpList = await tool("environment_list");
+		for (const list of [httpList, mcpList]) {
+			expect(list.environments).toEqual([
+				expect.objectContaining({ id: created.id, canvasNoise: true }),
+			]);
+			replies.push(list);
+		}
+		const exposed = JSON.stringify([...replies, fixture.logger.mock.calls]);
+		expect(exposed).not.toContain(record.canvasToken);
+		expect(exposed).not.toMatch(/canvasToken|canvas:farblingToken/);
+	} finally {
+		restoreDeps();
+	}
 });
 
 function heldEnvironment() {
@@ -946,6 +1033,7 @@ it.each([
 		memo: "",
 		proxy: false,
 		identity,
+		canvasNoise: false,
 	});
 	const process = await sleepingProcess();
 	try {

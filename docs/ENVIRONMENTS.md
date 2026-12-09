@@ -26,6 +26,8 @@ else.
 | `createdAt`, `lastUsedAt` | ISO 8601; `lastUsedAt` is `null` until the first launch. |
 | `proxy` | A proxy with its password, or `false` for direct. `null` is refused: the defaults file fills an unset proxy, and `false` is the value it cannot override. |
 | `identity` | The `SavedIdentity`. |
+| `canvasNoise` | Farble the canvas on this host's OS too, Brave's way (patch 0047). `false` by default, and when the field is absent: off, a launch farbles only an identity on another OS than the host ([`no-readback-noise`](../ci/tribal-rules.yml)). |
+| `canvasToken` | The environment's own farbling token, 128 random bits, made the first time `canvasNoise` is turned on and kept when it is turned off and on again. Every launch with `canvasNoise` passes it as `canvas:farblingToken`, so one environment's canvas reads the same on every launch, as a real Chrome's does on one machine, while two environments differ. It never leaves the store: not in the summary, the API, MCP, events or logs. |
 
 - **Permissions.** On read, `environments/`, the environment's directory, its
   `environment.json` and its `user-data/` are refused when others can read
@@ -72,6 +74,7 @@ browser. Accepted operations run one at a time, in order.
 | `stop` | any | Closes gracefully, then SIGKILLs the browser's process group. A group that did not end leaves it `stopping`, and stop can be run again. |
 | `stopAll` | any | For shutting down: refuses every new operation but stop, stops every environment not stopped, and waits for every operation accepted before it, `create` included. |
 | `update` name, memo | any | |
+| `update` canvasNoise | stopped | Turned on, it makes the token if there is none. |
 | `update` proxy | stopped | A missing password keeps the saved one only for the same scheme, host, port and username. The new exit is checked first; `moved` is refused. |
 | `check` | any | `checkExit` through the environment's proxy. |
 | `delete` | stopped | Refused (`in-use`) while a browser holds the profile. |
@@ -99,7 +102,7 @@ browser is gone; the native tests prove none outlives a stop.
 
 **Events.** The manager emits `environment` events, `{type: "environment", id,
 state, exit?, warning?, change?}`; `change` is `created`, `updated` (name,
-memo or proxy) or `deleted`.
+memo, proxy or canvasNoise) or `deleted`.
 
 **Secrets.** No event, error or log line carries the proxy endpoint, username
 or password. Behind a proxy, a failure from below is reported with a fixed

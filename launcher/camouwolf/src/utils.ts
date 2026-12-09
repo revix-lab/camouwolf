@@ -106,6 +106,12 @@ export const SYSTEM_COLORS: Readonly<Record<string, Record<string, number>>> =
  */
 export const MAX_FINGERPRINT_DRAWS = 20;
 
+/**
+ * A canvas farbling token: 128 bits in lowercase hex. Patch 0047 CHECKs its
+ * 16-byte decode, so anything else would crash the renderer.
+ */
+export const FARBLING_TOKEN = /^[0-9a-f]{32}$/;
+
 /** What the launch reads from the host; the tests replace these. */
 export const utilsDeps = {
 	osName: (): TargetOS => OS_NAME,
@@ -127,7 +133,7 @@ export const utilsDeps = {
 	generateFingerprint,
 	chromeGpus,
 	hostGpu,
-	/** A launch's canvas farbling token: 128 random bits, like Brave's. */
+	/** A launch's canvas farbling token: 128 random bits, like Brave's (FARBLING_TOKEN). */
 	farblingToken: (): string => randomBytes(16).toString("hex"),
 	publicIp: publicIP,
 	/** The public IP past publicIp's cache, for a saved identity's exit. */
@@ -273,6 +279,12 @@ export function validateConfig(configMap: Config): void {
 		}
 		if (key === "webGl:parameters" || key === "webGl2:parameters") {
 			validateWebglParameters(key, value);
+		}
+		// Named, never quoted: the token is a secret of the environment's.
+		if (key === "canvas:farblingToken" && !FARBLING_TOKEN.test(value)) {
+			throw new InvalidPropertyType(
+				"Invalid canvas:farblingToken: it is 32 lowercase hex digits.",
+			);
 		}
 		if (key === "systemColors") {
 			const allInts = Object.values(value).every(
@@ -1323,16 +1335,23 @@ function browserProxyCredentials(parsed: ParsedProxy): Config | undefined {
 /** The config with proxy credentials masked, for printing. */
 export function maskedConfig(config: Config): Config {
 	const credentials = config["proxy:credentials"];
-	if (!hasValue(credentials)) return config;
 	return {
 		...config,
 		// The key is the proxy's endpoint, and a username is often its access token.
-		"proxy:credentials": Object.fromEntries(
-			Object.keys(credentials as Config).map((_, index) => [
-				`proxy ${index + 1}`,
-				{ username: "***", password: "***" },
-			]),
-		),
+		...(hasValue(credentials)
+			? {
+					"proxy:credentials": Object.fromEntries(
+						Object.keys(credentials as Config).map((_, index) => [
+							`proxy ${index + 1}`,
+							{ username: "***", password: "***" },
+						]),
+					),
+				}
+			: {}),
+		// An environment's token is its own and stable: shown, it names it.
+		...("canvas:farblingToken" in config
+			? { "canvas:farblingToken": "***" }
+			: {}),
 	};
 }
 
@@ -2589,11 +2608,16 @@ export const PER_LAUNCH_KEYS: readonly string[] = [
 	"network:ipv4Only",
 ];
 
-/** The keys `config` may still set beside `identity`: the browser's, not the machine's. */
+/**
+ * The keys `config` may still set beside `identity`: the browser's, not the
+ * machine's, and the canvas farbling token, which an environment that farbles
+ * on the host's OS keeps as its own and gives every launch.
+ */
 const IDENTITY_FREE_KEYS: ReadonlySet<string> = new Set([
 	...BROWSER_KEYS,
 	"certificates",
 	"certificatePaths",
+	"canvas:farblingToken",
 ]);
 
 function checkIdentityVersion(identity: SavedIdentity): void {

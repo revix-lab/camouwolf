@@ -140,10 +140,12 @@ rules:
     decision: >-
       Audio, WebGL readPixels and text metrics are what Chromium computes, and
       so is canvas readback on the identity's own OS, whatever GPU it claims.
-      Canvas readback is farbled, as Brave farbles it (0047), only when the
-      identity is on another OS than the host. The launcher decides that
-      (canvas_noise left unset); there is no seed, no audio noise and no
-      text-width rounding.
+      Canvas readback is farbled, as Brave farbles it (0047), when the
+      identity is on another OS than the host, and on the host's OS only for
+      an environment whose person turned canvasNoise on (off by default),
+      with that environment's own token, stable across its launches. The
+      launcher decides the rest (canvas_noise left unset); there is no seed,
+      no audio noise and no text-width rounding.
     why: >-
       Stock Chrome perturbs none of them, so noise is a tell: a page that draws
       the same thing twice, or in two APIs, and compares can see it, and a
@@ -158,7 +160,13 @@ rules:
       renderer) farbling was tried and measured: public client-side detectors
       flag a farbled canvas in dozens of independent checks with no database,
       while a hash that belongs to another GPU on the same OS needs a
-      server-side hash database to notice, so the host's OS stays unfarbled.
+      server-side hash database to notice, so the host's OS stays unfarbled
+      by default. The person chooses per environment (12-09): several
+      accounts on one site from one Mac all show the host's one canvas hash,
+      which a site that stores hashes links server-side, while a farbled
+      canvas can be detected client-side. The token is the environment's own
+      and kept, since a real canvas is stable on one machine and one that
+      changes every launch would itself be a tell.
     forbidden:
       paths:
         - browser/patches/*.patch

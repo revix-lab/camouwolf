@@ -321,6 +321,8 @@ function renderForm() {
 	const stopped = !opened || current?.state === "stopped";
 	$<HTMLFieldSetElement>("proxy-fields").disabled = !stopped;
 	$("proxy-locked").hidden = stopped;
+	input("canvas-noise").disabled = !stopped;
+	$("canvas-locked").hidden = stopped;
 	const saving = busy.has("save");
 	$<HTMLButtonElement>("save").disabled = saving;
 	// A save closes the form when it ends, so no other form is opened meanwhile.
@@ -364,6 +366,7 @@ function formValues(): EnvironmentForm {
 		locale: input("locale").value.trim(),
 		width: input("width").value,
 		height: input("height").value,
+		canvasNoise: input("canvas-noise").checked,
 	};
 }
 
@@ -393,6 +396,7 @@ function openForm(environment: Environment | null) {
 	$("exit").replaceChildren();
 	input("name").value = environment?.name ?? "";
 	input("memo").value = environment?.memo ?? "";
+	input("canvas-noise").checked = environment?.canvasNoise ?? false;
 	fillProxy(proxyForm(environment?.proxy ?? false));
 	if (environment) {
 		details("identity", [

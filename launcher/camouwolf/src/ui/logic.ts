@@ -24,6 +24,7 @@ export interface Environment {
 	os: string;
 	exit: Exit;
 	state: State;
+	canvasNoise: boolean;
 }
 
 export interface EnvironmentEvent {
@@ -51,6 +52,7 @@ export interface EnvironmentForm {
 	locale: string;
 	width: string;
 	height: string;
+	canvasNoise: boolean;
 }
 
 const decoded = (value: string) => {
@@ -165,6 +167,7 @@ export function createBody(form: EnvironmentForm) {
 			? { locale: locales.length === 1 ? locales[0] : locales }
 			: {}),
 		...(width ? { window: [Number(width), Number(height)] } : {}),
+		...(form.canvasNoise ? { canvasNoise: true } : {}),
 	};
 }
 
@@ -182,6 +185,9 @@ export function editBody(opened: Environment, form: EnvironmentForm) {
 		...(form.name === opened.name ? {} : { name: form.name }),
 		...(form.memo === opened.memo ? {} : { memo: form.memo }),
 		...(proxyChanged ? { proxy: proxyBody(form.proxy, bypass) } : {}),
+		...(form.canvasNoise === opened.canvasNoise
+			? {}
+			: { canvasNoise: form.canvasNoise }),
 	};
 }
 

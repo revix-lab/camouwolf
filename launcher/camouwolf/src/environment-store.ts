@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { userConfigDir } from "../../core/src/host.js";
 import { type ProxyConfig, parseProxy } from "../../core/src/ip.js";
 import { PRODUCT } from "./product.js";
-import type { SavedIdentity } from "./utils.js";
+import { FARBLING_TOKEN, type SavedIdentity } from "./utils.js";
 import { isPlainObject } from "./values.js";
 
 export interface Environment {
@@ -27,6 +27,17 @@ export interface Environment {
 	/** `false` is direct. The password is kept: the file is the owner's alone. */
 	proxy: ProxyConfig | false;
 	identity: SavedIdentity;
+	/**
+	 * Farble the canvas on the host's OS too (ci/tribal-rules.yml:
+	 * no-readback-noise). A record saved before the switch existed has it off.
+	 */
+	canvasNoise: boolean;
+	/**
+	 * The environment's own farbling token, 128 random bits, made when the
+	 * switch is first turned on and kept: every launch farbles the same way, as
+	 * a real canvas is stable on one machine. It never leaves the store.
+	 */
+	canvasToken?: string;
 }
 
 /** An environment that could not be read, reported on its own. */
@@ -131,7 +142,10 @@ export class EnvironmentStore {
 	 * no environment; the staging directory is removed.
 	 */
 	async create(
-		fields: Pick<Environment, "name" | "memo" | "proxy" | "identity">,
+		fields: Pick<
+			Environment,
+			"name" | "memo" | "proxy" | "identity" | "canvasNoise" | "canvasToken"
+		>,
 	): Promise<{ environment: Environment; warning?: string }> {
 		const environment: Environment = {
 			version: 1,
@@ -142,6 +156,10 @@ export class EnvironmentStore {
 			lastUsedAt: null,
 			proxy: fields.proxy,
 			identity: fields.identity,
+			canvasNoise: fields.canvasNoise,
+			...(fields.canvasToken === undefined
+				? {}
+				: { canvasToken: fields.canvasToken }),
 		};
 		checkEnvironment(environment, environment.id);
 		await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -363,6 +381,16 @@ function checkEnvironment(value: unknown, id: string): Environment {
 		if (typeof value[field] !== "string") throw invalid(field);
 	if (value.lastUsedAt !== null && typeof value.lastUsedAt !== "string")
 		throw invalid("lastUsedAt");
+	// Absent only: saved before the switch existed. `null` is no boolean.
+	if (!("canvasNoise" in value)) value.canvasNoise = false;
+	if (typeof value.canvasNoise !== "boolean") throw invalid("canvasNoise");
+	if (
+		value.canvasToken === undefined
+			? value.canvasNoise
+			: typeof value.canvasToken !== "string" ||
+				!FARBLING_TOKEN.test(value.canvasToken)
+	)
+		throw invalid("canvasToken");
 	if (value.proxy !== false) {
 		if (!isPlainObject(value.proxy)) throw invalid("proxy");
 		try {
