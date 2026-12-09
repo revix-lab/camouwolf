@@ -264,7 +264,18 @@ and keeps that holder's release: a `session_open` that finds it held by a
 holding being released, or whose release failed, first joins that release
 or retries it once (the same context-checked stop, which never stops a
 relaunch), then checks the hold again. `held` means a live session, an open
-under way, or a release that has just failed again.
+under way, or a release that has just failed again. A call cancelled before
+it starts, even in the same write as the open, opens nothing.
+
+A connection can always name the sessions it holds. A reply already on the
+stream when the cancel arrives is dropped by the client, so the session
+stands but its agent never learned its id; no acknowledgement closes that
+window, since the acknowledgement can be lost too. So a `session_open` on an
+environment held by a session this same connection published is refused
+with `held` and that session's `session_id`: the agent uses it, or
+`session_close`s it. Another bridge's `held` carries no id, since one bridge
+cannot name another's session, and a bridge disconnecting still releases
+everything it holds.
 
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium

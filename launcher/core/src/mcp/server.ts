@@ -205,14 +205,22 @@ export interface EnvironmentSession {
 	release(): Promise<void>;
 }
 
+/** Who asks for an environment's hold: a server instance, one per bridge. */
+export interface Holder {
+	server: object;
+	/** The session it published on the hold: its reply went out. */
+	session(): string | undefined;
+}
+
 /** Sessions on saved environments, which a launcher's service provides. */
 export interface EnvironmentSessions {
 	/**
 	 * Hold the environment for one agent session, across every bridge; refused
 	 * while another session holds it. The holder's release, once it begins, is
-	 * told to the hold, which keeps it until the release succeeds.
+	 * told to the hold, which keeps it until the release succeeds. The holder's
+	 * own server is told the session it published, so it can always name it.
 	 */
-	hold(id: string): Resource;
+	hold(id: string, holder: Holder): Resource;
 	/**
 	 * Settle a hold whose holder is being released, or whose release failed:
 	 * join that release, or retry it once.
@@ -266,6 +274,8 @@ interface Holding {
 	releasing?: Promise<void>;
 	/** Its session_open's steps, while they run: a release waits for them. */
 	setup?: Promise<void>;
+	/** Its session_open's reply went out, naming the session to its agent. */
+	published?: boolean;
 }
 
 /** A holding the agent was given an id for. */
@@ -405,11 +415,14 @@ export function createServer(
 		],
 	});
 	const refuse = (error: unknown): ToolResult => {
-		const failure = error as Error & { code?: unknown };
+		const failure = error as Error & { code?: unknown; session_id?: unknown };
 		const text = JSON.stringify(
 			{
 				error: failure.name,
 				...(typeof failure.code === "string" ? { code: failure.code } : {}),
+				...(typeof failure.session_id === "string"
+					? { session_id: failure.session_id }
+					: {}),
 				message: failure.message,
 			},
 			null,
@@ -433,6 +446,7 @@ export function createServer(
 
 	const closingError = () =>
 		new Error("The server is closing, so it opens no session.");
+	const cancelled = () => new Error("The call was cancelled.");
 
 	/** A session_open's holding, from its first step, which closeAll sees. */
 	function hold(label: string): Holding {
@@ -565,7 +579,8 @@ export function createServer(
 		try {
 			const result = await running;
 			// The reply is next, with no I/O between: a cancel cannot land after.
-			if (signal.aborted) throw new Error("The call was cancelled.");
+			if (signal.aborted) throw cancelled();
+			holding.published = true;
 			return result;
 		} catch (error) {
 			await release(holding).catch(() => undefined);
@@ -783,7 +798,7 @@ export function createServer(
 						"is refused unless `take_over` is true, which drives its running browser in a new " +
 						"tab and leaves it running afterwards; one this session launches stops when the " +
 						"session ends. One another agent session is using is refused as `held`: wait " +
-						"and open again. A launch refused for a changed host fact names the keys to pass in " +
+						"and open again; one this connection holds is refused with its `session_id`. A launch refused for a changed host fact names the keys to pass in " +
 						"`confirm_drift`."
 					: ""),
 			inputSchema: {
@@ -807,6 +822,8 @@ export function createServer(
 				return refuse(
 					new Error("The server is closing, so it opens no session."),
 				);
+			// Cancelled in the same write: its abort event has already fired.
+			if (signal.aborted) return refuse(cancelled());
 			const opened = (
 				args.environment === undefined ? openTemporary : openOnEnvironment
 			)(args, signal);
@@ -932,7 +949,15 @@ export function createServer(
 				// environment, so its tabs are never contended. A holder being
 				// released, or whose release failed, is given back first.
 				await service.free(args.environment as string);
-				acquire(holding, service.hold(args.environment as string));
+				acquire(
+					holding,
+					service.hold(args.environment as string, {
+						// One per server instance, so it stands for this one.
+						server: sessions,
+						session: () =>
+							holding.published ? (holding as Session).id : undefined,
+					}),
+				);
 				const held = await service.open(args.environment as string, {
 					visible: args.visible ?? false,
 					takeOver: args.take_over ?? false,

@@ -11,6 +11,7 @@ import { z } from "zod";
 import {
 	createServer,
 	type EnvironmentSessions,
+	type Holder,
 	loadLauncher,
 	type ServerOptions,
 	type ToolResult,
@@ -164,7 +165,10 @@ function environmentSessions(
 	// Two agent sessions on one context would contend for its tabs. A hold
 	// stays until its holder's release succeeds, keeping that release for the
 	// next open to join or retry: no hold is left without a way to end it.
-	const holds = new Map<string, { retry?: () => Promise<void> }>();
+	const holds = new Map<
+		string,
+		{ holder: Holder; retry?: () => Promise<void> }
+	>();
 	return {
 		explain: (error) => asApiError(error, logger),
 		async free(environmentId) {
@@ -173,13 +177,32 @@ function environmentSessions(
 				?.retry?.()
 				.catch(() => undefined);
 		},
-		hold(environmentId) {
-			if (holds.has(environmentId))
+		hold(environmentId, holder) {
+			const current = holds.get(environmentId);
+			if (current) {
+				// A reply lost to a late cancel leaves the bridge a session it
+				// cannot name; its own server names it. Another bridge's stays
+				// unnamed.
+				const own =
+					current.holder.server === holder.server
+						? current.holder.session()
+						: undefined;
+				if (own)
+					throw Object.assign(
+						new EnvironmentError(
+							`This connection already holds environment ${environmentId} as session ${own}: use it, or session_close it.`,
+							"held",
+						),
+						{ session_id: own },
+					);
 				throw new EnvironmentError(
 					`Another agent session is using environment ${environmentId}: wait until it closes, then open again.`,
 					"held",
 				);
-			const entry: { retry?: () => Promise<void> } = {};
+			}
+			const entry: { holder: Holder; retry?: () => Promise<void> } = {
+				holder,
+			};
 			holds.set(environmentId, entry);
 			return {
 				releasing: (retry) => {
