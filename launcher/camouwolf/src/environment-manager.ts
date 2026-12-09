@@ -44,6 +44,8 @@ export interface EnvironmentEvent {
 	state: EnvironmentState;
 	exit?: IdentityLaunch["exit"];
 	warning?: string;
+	/** Set when what `list()` shows changed, not only the state. */
+	change?: "created" | "updated" | "deleted";
 }
 
 /** An environment as it may be shown: its proxy without the password. */
@@ -60,7 +62,8 @@ export type LaunchResult =
 	| { needsConfirm: string[] };
 
 /**
- * `state`: the environment's state does not allow it. `moved`: its exit left
+ * `missing`: the store has no such environment. `state`: its state does not
+ * allow it. `moved`: its exit left
  * its region. `in-use`: a browser this manager did not launch holds its
  * profile. `invalid`: the proxy given is not one. `failed`: anything else;
  * behind a proxy, the message is fixed and names only the error's class.
@@ -69,7 +72,13 @@ export class EnvironmentError extends Error {
 	name = "EnvironmentError";
 	constructor(
 		message: string,
-		readonly code: "state" | "moved" | "in-use" | "invalid" | "failed",
+		readonly code:
+			| "missing"
+			| "state"
+			| "moved"
+			| "in-use"
+			| "invalid"
+			| "failed",
 		/** For stopAll: the environments that did not stop. */
 		readonly ids: string[] = [],
 	) {
@@ -194,7 +203,7 @@ export class EnvironmentManager extends EventEmitter {
 				proxy,
 				identity,
 			});
-			if (warning) this.announce(environment.id, "stopped", undefined, warning);
+			this.announce(environment.id, "stopped", undefined, warning, "created");
 			return this.summary(environment);
 		});
 	}
@@ -213,7 +222,7 @@ export class EnvironmentManager extends EventEmitter {
 			if (patch.proxy !== undefined)
 				this.requireStopped(id, lifecycle, "change its proxy");
 			return this.queue(id, lifecycle, async () => {
-				const environment = await this.store.read(id);
+				const environment = await this.read(id);
 				if (patch.name !== undefined) environment.name = patch.name;
 				if (patch.memo !== undefined) environment.memo = patch.memo;
 				if (patch.proxy !== undefined) {
@@ -232,6 +241,7 @@ export class EnvironmentManager extends EventEmitter {
 					environment.proxy = proxy;
 				}
 				await this.store.write(environment);
+				this.announce(id, this.state(id), undefined, undefined, "updated");
 				return this.summary(environment);
 			});
 		});
@@ -241,7 +251,7 @@ export class EnvironmentManager extends EventEmitter {
 	check(id: string): Promise<ExitCheck> {
 		return this.accept(async () =>
 			this.queue(id, this.lifecycle(id), async () => {
-				const { identity, proxy } = await this.store.read(id);
+				const { identity, proxy } = await this.read(id);
 				return guarded(proxy, "Could not look up the exit", () =>
 					checkExit(identity, proxy),
 				);
@@ -340,6 +350,7 @@ export class EnvironmentManager extends EventEmitter {
 			const lifecycle = this.lifecycle(id);
 			this.requireStopped(id, lifecycle, "delete it");
 			return this.queue(id, lifecycle, async () => {
+				await this.requirePresent(id);
 				await this.refuseHolder(this.store.profilePath(id));
 				let name = "environment";
 				try {
@@ -347,9 +358,21 @@ export class EnvironmentManager extends EventEmitter {
 				} catch {
 					// An unreadable environment is deleted under its id alone.
 				}
-				return this.store.moveToTrash(id, name);
+				const moved = await this.store.moveToTrash(id, name);
+				this.announce(id, "stopped", undefined, undefined, "deleted");
+				return moved;
 			});
 		});
+	}
+
+	private async requirePresent(id: string): Promise<void> {
+		if (!(await this.store.has(id)))
+			throw new EnvironmentError(`There is no environment ${id}.`, "missing");
+	}
+
+	private async read(id: string): Promise<Environment> {
+		await this.requirePresent(id);
+		return this.store.read(id);
 	}
 
 	/**
@@ -412,7 +435,7 @@ export class EnvironmentManager extends EventEmitter {
 		confirmDrift: string[] | undefined,
 		headless: boolean | undefined,
 	): Promise<LaunchResult> {
-		const environment = await this.store.read(id);
+		const environment = await this.read(id);
 		const userDataDir = await this.store.userDataDir(id);
 		await this.refuseHolder(userDataDir);
 		const launchOnce = () =>
@@ -609,10 +632,12 @@ export class EnvironmentManager extends EventEmitter {
 		state: EnvironmentState,
 		exit?: IdentityLaunch["exit"],
 		warning?: string,
+		change?: EnvironmentEvent["change"],
 	): void {
 		const event: EnvironmentEvent = { type: "environment", id, state };
 		if (exit) event.exit = exit;
 		if (warning) event.warning = warning;
+		if (change) event.change = change;
 		this.logger(`environment ${id}: ${state}${warning ? `; ${warning}` : ""}`);
 		this.emit("environment", event);
 	}

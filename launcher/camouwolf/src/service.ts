@@ -144,6 +144,7 @@ const CONTENT_TYPES: Record<string, string> = {
 
 const STATUS: Record<EnvironmentError["code"], number> = {
 	invalid: 400,
+	missing: 404,
 	state: 409,
 	"in-use": 409,
 	moved: 409,

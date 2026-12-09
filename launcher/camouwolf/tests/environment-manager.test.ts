@@ -127,15 +127,17 @@ it("emits the start and stop transitions and refuses destructive operations whil
 	await manager.stop(id);
 	await manager.stop(id);
 	expect(manager.state(id)).toBe("stopped");
-	expect(events).toEqual([
-		{ type: "environment", id, state: "starting" },
-		{ type: "environment", id, ...running },
-		{ type: "environment", id, state: "stopping" },
-		{ type: "environment", id, state: "stopped" },
-	]);
 	await expect(manager.delete(id)).resolves.toBe(
 		join(fixture.store.trash, `Example-${id}`),
 	);
+	expect(events).toEqual([
+		{ type: "environment", id, state: "starting" },
+		{ type: "environment", id, ...running },
+		{ type: "environment", id, state: "running", change: "updated" },
+		{ type: "environment", id, state: "stopping" },
+		{ type: "environment", id, state: "stopped" },
+		{ type: "environment", id, state: "stopped", change: "deleted" },
+	]);
 });
 
 it("serializes operations per environment and refuses a second concurrent launch", async () => {
@@ -995,6 +997,7 @@ it("keeps a published environment and announces a warning if the parent fsync fa
 			type: "environment",
 			id: environment.id,
 			state: "stopped",
+			change: "created",
 			warning: expect.stringContaining(failure.message),
 		},
 	]);

@@ -11,5 +11,6 @@
 		"strict": true,
 		"resolveJsonModule": true
 	},
-	"include": ["core/src/**/*.ts", "camouwolf/src/**/*.ts"]
+	"include": ["core/src/**/*.ts", "camouwolf/src/**/*.ts"],
+	"exclude": ["camouwolf/src/ui"]
 }

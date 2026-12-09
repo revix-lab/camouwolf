@@ -705,6 +705,41 @@ it("health and status leave an interrupted-creation notice for the actual list",
 	});
 });
 
+it("returns 404 for an unknown environment and still deletes an unreadable one", async () => {
+	const service = await fixture.launch({
+		manager: undefined,
+		executable_path: BUNDLE_EXE,
+	});
+	const id = randomUUID();
+	const path = `/api/environments/${id}`;
+	for (const [method, suffix] of [
+		["PATCH", ""],
+		["POST", "/check"],
+		["POST", "/launch"],
+		["DELETE", ""],
+	]) {
+		const response = await ask(service, path + suffix, {
+			method,
+			chunks: method === "DELETE" ? [] : [Buffer.from("{}")],
+		});
+		expect.soft(response.status, method + suffix).toBe(404);
+		expect
+			.soft(JSON.parse(response.body || "{}").error?.code, method + suffix)
+			.toBe("missing");
+	}
+
+	const directory = join(fixture.root, "environments", id);
+	await mkdir(directory, { recursive: true, mode: 0o700 });
+	const list = await ask(service, "/api/environments");
+	expect(list.status).toBe(200);
+	expect(JSON.parse(list.body)).toMatchObject({ unreadable: [{ id }] });
+	expect((await ask(service, path, { method: "DELETE" })).status).toBe(204);
+	await expect(lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+	await expect(
+		lstat(join(fixture.trash, `environment-${id}`)),
+	).resolves.toBeDefined();
+});
+
 it("finishes shutdown after the stop client disconnects during drain", async () => {
 	const entered = Promise.withResolvers<void>();
 	const drain = Promise.withResolvers<void>();
