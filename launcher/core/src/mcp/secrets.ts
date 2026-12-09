@@ -164,11 +164,22 @@ export class Secrets {
 				throw new Error(
 					`${file} can be read by other users. \`chmod 600 ${file}\` makes it the owner's alone.`,
 				);
+			// A read may return less than asked before the end: until 0, or past the cap.
 			const buffer = Buffer.alloc(SECRETS_LIMIT + 1);
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-			if (bytesRead > SECRETS_LIMIT)
-				throw new Error(`${file} is larger than ${SECRETS_LIMIT / 1024} KB.`);
-			text = buffer.subarray(0, bytesRead).toString("utf8");
+			let size = 0;
+			for (;;) {
+				const { bytesRead } = await handle.read(
+					buffer,
+					size,
+					buffer.length - size,
+					size,
+				);
+				if (bytesRead === 0) break;
+				size += bytesRead;
+				if (size > SECRETS_LIMIT)
+					throw new Error(`${file} is larger than ${SECRETS_LIMIT / 1024} KB.`);
+			}
+			text = buffer.subarray(0, size).toString("utf8");
 		} finally {
 			await handle.close();
 		}

@@ -123,6 +123,7 @@ export interface Service {
 }
 
 const BODY_LIMIT = 1024 * 1024;
+const TIMED_OUT = "The request did not arrive in time.";
 const HEARTBEAT_MS = 15_000;
 // A reader that stops reading is dropped once this much waits for it.
 const STREAM_LIMIT = 64 * 1024;
@@ -226,6 +227,8 @@ interface Route {
 		response: ServerResponse;
 		/** Lift the request's deadline: for a stream that lasts as long as its client. */
 		unbound(): void;
+		/** Aborted once the deadline passed: the request is over. */
+		expired: AbortSignal;
 	}): Promise<Reply> | Reply;
 }
 
@@ -490,7 +493,7 @@ export async function startService(
 			method: "POST",
 			path: /^\/mcp$/,
 			stream: true,
-			run: async ({ request, response, unbound }) => {
+			run: async ({ request, response, unbound, expired }) => {
 				const header = request.headers[MCP_HEADER];
 				if (typeof header !== "string" || !header)
 					throw new HttpError(
@@ -506,10 +509,12 @@ export async function startService(
 					);
 				let options: ServerOptions;
 				try {
+					// Canonical only: Node's decoder skips what it cannot read.
+					const decoded = Buffer.from(header, "base64url");
+					if (decoded.toString("base64url") !== header)
+						throw new SyntaxError("not base64url");
 					options = await serverOptions(
-						mcpArguments.parse(
-							JSON.parse(Buffer.from(header, "base64url").toString("utf8")),
-						),
+						mcpArguments.parse(JSON.parse(decoded.toString("utf8"))),
 					);
 				} catch (error) {
 					throw new HttpError(
@@ -520,6 +525,7 @@ export async function startService(
 							: (error as Error).message,
 					);
 				}
+				if (expired.aborted) throw new HttpError(408, "timeout", TIMED_OUT);
 				// Authenticated, with valid arguments: from here the wait is the
 				// service's own, the launcher's first load.
 				unbound();
@@ -549,6 +555,7 @@ export async function startService(
 		request: IncomingMessage,
 		response: ServerResponse,
 		unbound: () => void,
+		expired: AbortSignal,
 	): Promise<void> => {
 		response.setHeader(
 			"Content-Security-Policy",
@@ -596,9 +603,17 @@ export async function startService(
 			throw new HttpError(503, "stopping", "The service is stopping.");
 		const body = route.stream
 			? undefined
-			: parseBody(await readBody(request), route.body ?? empty);
+			: parseBody(await readBody(request, expired), route.body ?? empty);
+		if (expired.aborted) throw new HttpError(408, "timeout", TIMED_OUT);
 		const id = route.path.exec(url.pathname)?.[1] ?? "";
-		const reply = await route.run({ id, body, request, response, unbound });
+		const reply = await route.run({
+			id,
+			body,
+			request,
+			response,
+			unbound,
+			expired,
+		});
 		if (reply !== "streaming") send(response, reply.status, reply.body);
 	};
 
@@ -615,19 +630,27 @@ export async function startService(
 			connectionsCheckingInterval: Math.min(1000, Math.ceil(deadlineMs / 4)),
 		},
 		(request, response) => {
-			// Until the body has arrived, read or discarded after the answer.
+			// It covers the client's bytes only: a request with no body is
+			// complete with its headers, and one whose body has arrived is
+			// complete however long the answer takes. Expired, a request is
+			// over: its body read fails, and nothing dispatches it.
+			const expiry = new AbortController();
 			const deadline = setTimeout(() => {
+				if (request.complete) return;
+				expiry.abort();
 				if (response.headersSent) return void request.socket.destroy();
 				response.setHeader("Connection", "close");
-				send(
-					response,
-					408,
-					failure("timeout", "The request did not arrive in time."),
-				);
+				send(response, 408, failure("timeout", TIMED_OUT));
 			}, deadlineMs).unref();
 			const unbound = () => clearTimeout(deadline);
+			const length = request.headers["content-length"];
+			if (
+				request.headers["transfer-encoding"] === undefined &&
+				(length === undefined || Number(length) === 0)
+			)
+				unbound();
 			request.once("end", unbound);
-			handle(request, response, unbound).catch((error) => {
+			handle(request, response, unbound, expiry.signal).catch((error) => {
 				if (response.headersSent) {
 					response.destroy();
 					return;
@@ -758,8 +781,14 @@ function tokenMatches(given: unknown, expected: Buffer): boolean {
 	return bytes.length === expected.length && timingSafeEqual(bytes, expected);
 }
 
-function readBody(request: IncomingMessage): Promise<Buffer> {
+function readBody(
+	request: IncomingMessage,
+	expired: AbortSignal,
+): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
+		const timedOut = () => reject(new HttpError(408, "timeout", TIMED_OUT));
+		if (expired.aborted) return timedOut();
+		expired.addEventListener("abort", timedOut, { once: true });
 		const tooLarge = new HttpError(
 			413,
 			"too-large",
