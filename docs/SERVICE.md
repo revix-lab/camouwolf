@@ -150,9 +150,11 @@ connection is the session, and its end is the end of everything it opened.
 **One pipeline.** `/mcp` takes the path every `/api/` request does: duplicate
 headers, `Host`, `Origin`, `Sec-Fetch-Site`, the token, then 503 while the
 service starts or stops. It reads no body up front: the body is the stream.
-Its response headers go out at once; Node's `requestTimeout` does not end a
-request whose response has begun, so an idle session lasts (checked with a
-3 s timeout checked every 500 ms).
+The service's server has no `requestTimeout`: Node times a request until its
+body ends, even once the response has begun, and this body ends only when
+the agent leaves, so the default would cut every session idle for five
+minutes. `headersTimeout` still bounds a request's headers, and a stop closes
+every connection whatever it is doing.
 The bridge reads the token from `service.json` (0600) and sends it in
 `X-Camouwolf-Token`, as every client does; it is in no argument list, no
 child's environment and no log. The bridge follows the client rules above:

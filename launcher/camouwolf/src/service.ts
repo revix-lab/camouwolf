@@ -577,8 +577,10 @@ export async function startService(
 	};
 
 	// The pipeline's Host check answers a missing Host too, as any wrong one.
+	// No requestTimeout: Node times a request until its body ends, and an MCP
+	// bridge's body is its stdin, open for as long as the agent is.
 	const server = createServer(
-		{ requireHostHeader: false },
+		{ requireHostHeader: false, requestTimeout: 0 },
 		(request, response) => {
 			handle(request, response).catch((error) => {
 				if (response.headersSent) {
