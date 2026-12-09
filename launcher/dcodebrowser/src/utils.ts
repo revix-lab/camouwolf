@@ -62,6 +62,7 @@ import {
 	handleWindowSize,
 	OS_KEYS,
 	OS_NAMES,
+	packVoices,
 	raiseScreenToModernFloor,
 	Screen,
 	settleWindowPosition,
@@ -1546,6 +1547,9 @@ export async function drawFingerprint(
 		if (platform !== expected) continue;
 		if (drawnOs !== "mac" || !appleSilicon(fingerprint.gpu)) continue;
 		if (!readoutNames(fingerprint, fingerprint.gpu.renderer)) continue;
+		// macOS ships local voices; a record without one (taken before they
+		// loaded) would claim a Mac whose speechSynthesis lists none.
+		if (!packVoices(fingerprint.voices)) continue;
 		const drawnScreen = hasValue(fingerprint.screen) ? fingerprint.screen : {};
 		if (
 			coherence.machineMisfit(
@@ -1571,7 +1575,7 @@ export async function drawFingerprint(
 		return fingerprint;
 	}
 	throw new RuntimeError(
-		`fpgen drew no desktop Chrome fingerprint with a usable GPU for os=${inspect(os ?? null)} in ` +
+		`fpgen drew no desktop Chrome fingerprint with a usable GPU and local voices for os=${inspect(os ?? null)} in ` +
 			`${MAX_FINGERPRINT_DRAWS} draws`,
 	);
 }

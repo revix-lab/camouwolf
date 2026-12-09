@@ -325,8 +325,10 @@ OS ones.
 
 The list fails closed, as Camoufox's `voices:blockIfNotDefined` does: a present
 `voices` key replaces the host's list even when it is empty, and the launcher
-always sends one (the drawn record's list, or none). Some recorded devices have
-no voices, mostly Linux ones, so those identities report an empty list.
+always sends one (the drawn record's list, or none). macOS ships local voices,
+so the draw skips a record with none (fpgen has some, taken before the voices
+loaded); an empty list is left only for a fingerprint or user agent the caller
+passes.
 
 ### 0013 — media devices
 

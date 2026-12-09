@@ -8,12 +8,26 @@ const intelGpu = {
 };
 const appleGpu = {
 	vendor: "Google Inc. (Apple)",
-	renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
+	renderer:
+		"ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)",
 };
 
-function macRecord(gpu: typeof appleGpu, hardwareConcurrency: number) {
+const samantha = {
+	name: "Samantha",
+	lang: "en-US",
+	voiceURI: "Samantha",
+	localService: true,
+	default: true,
+};
+
+function macRecord(
+	gpu: typeof appleGpu,
+	hardwareConcurrency: number,
+	voices: unknown[] = [samantha],
+) {
 	// Both architectures report MacIntel; the GPU identifies the architecture.
 	return {
+		voices,
 		navigator: {
 			platform: "MacIntel",
 			userAgent:
@@ -68,4 +82,22 @@ it("redraws if fpgen returns an Intel Mac despite the GPU condition", async () =
 
 	expect(await drawFingerprint("macos", null, null, null)).toBe(appleRecord);
 	expect(generate).toHaveBeenCalledTimes(2);
+});
+
+it("redraws a Mac recorded with no local voice, since macOS ships them", async () => {
+	const appleRecord = macRecord(appleGpu, 8);
+	const network = {
+		name: "Google US English",
+		lang: "en-US",
+		voiceURI: "Google US English",
+		localService: false,
+	};
+	const generate = vi
+		.spyOn(utilsDeps, "generateFingerprint")
+		.mockReturnValue(appleRecord)
+		.mockReturnValueOnce(macRecord(appleGpu, 8, []))
+		.mockReturnValueOnce(macRecord(appleGpu, 8, [network]));
+
+	expect(await drawFingerprint("macos", null, null, null)).toBe(appleRecord);
+	expect(generate).toHaveBeenCalledTimes(3);
 });

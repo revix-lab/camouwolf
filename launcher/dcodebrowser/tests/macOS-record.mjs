@@ -23,4 +23,13 @@ export const MACOS_RECORD = {
 	gpu: { vendor: "Google Inc. (Apple)", renderer: M1 },
 	webgl: { renderer: M1 },
 	webgl2: { renderer: M1 },
+	voices: [
+		{
+			name: "Samantha",
+			lang: "en-US",
+			voiceURI: "Samantha",
+			localService: true,
+			default: true,
+		},
+	],
 };
