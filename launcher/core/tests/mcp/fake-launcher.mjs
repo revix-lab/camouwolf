@@ -65,7 +65,7 @@ function fakePage(context, opener) {
 	};
 	const locator = (selector) => {
 		const act = (action) => async (argument) => {
-			if (selector === "aria-ref=gone")
+			if (selector === "aria-ref=e999")
 				throw new Error("Element is not attached: stale ref");
 			if (action === "click" && page.beforeClick) await page.beforeClick();
 			note({ action, selector, argument });

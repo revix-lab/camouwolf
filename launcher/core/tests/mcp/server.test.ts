@@ -728,10 +728,30 @@ describe("camoucore-mcp tools", () => {
 		);
 
 		const session_id = await open(mcp);
-		const stale = await mcp.tool("click", { session_id, ref: "gone" });
+		const stale = await mcp.tool("click", { session_id, ref: "e999" });
 		expect(stale.isError).toBe(true);
 		expect(stale.json.message).toContain("stale ref");
 		expect((await mcp.tool("snapshot", { session_id })).isError).toBe(false);
+	});
+
+	it.each([
+		" e5",
+		"e5 ",
+		"f0-e5",
+	])("refuses noncanonical ref %j in click and snapshot", async (ref) => {
+		const mcp = await connect();
+		try {
+			const session_id = await open(mcp);
+			for (const name of ["click", "snapshot"]) {
+				const result = await mcp.tool(name, { session_id, ref });
+				expect.soft(result.isError, result.text).toBe(true);
+				expect.soft(result.text).toMatch(/invalid arguments/i);
+			}
+			expect.soft(pageCalls("click")).toHaveLength(0);
+			expect(pageCalls("ariaSnapshot")).toHaveLength(0);
+		} finally {
+			await mcp.closeAll();
+		}
 	});
 
 	it("refuses a launch that fails", async () => {

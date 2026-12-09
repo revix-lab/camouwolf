@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import * as http from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -360,6 +360,81 @@ it("preserves minted IDs and refs that contain a fixture secret while redacting 
 		session_id: opened.json.session_id,
 	});
 	expect(closed).toMatchObject({ isError: false, json: { closed: true } });
+});
+
+async function storeFixtureEnvironment(id: ReturnType<typeof randomUUID>) {
+	const store = new EnvironmentStore({
+		root: fixture.root,
+		trash: fixture.trash,
+	});
+	vi.mocked(randomUUID).mockReturnValueOnce(id);
+	const { environment } = await store.create({
+		name: "Fixture",
+		memo: "",
+		proxy: false,
+		identity,
+	});
+	const manager = new EnvironmentManager({
+		store,
+		executable_path: BUNDLE_EXE,
+	});
+	return { environment, manager };
+}
+
+it("redacts an unreadable directory name and excludes extra fields from MCP and HTTP lists", async () => {
+	const { environment, manager } = await storeFixtureEnvironment(
+		"5bca0000-1234-4abc-8def-0123456789ab",
+	);
+	const directories = join(fixture.root, "environments");
+	await mkdir(join(directories, `unreadable-${fixturePin}`), { mode: 0o700 });
+	const { identity: saved, ...fields } = environment;
+	await writeFile(
+		join(directories, environment.id, "environment.json"),
+		JSON.stringify({
+			...environment,
+			typed: fixturePin,
+			identity: {
+				...saved,
+				exit: { ...saved.exit, id: fixturePin, typed: fixturePin },
+			},
+		}),
+	);
+	const expected = {
+		...fields,
+		os: saved.os,
+		exit: saved.exit,
+		state: "stopped",
+	};
+	const service = await fixture.launch({ manager });
+	const { client } = await connect(await pinSecrets());
+
+	const mcpList = await call(client, "environment_list");
+	expect(mcpList.isError, mcpList.text).toBe(false);
+	expect.soft(mcpList.json.unreadable).toContainEqual({
+		id: "unreadable-<secret:pin>",
+		error: "The name is not an environment id",
+	});
+	expect.soft(mcpList.text).not.toContain(fixturePin);
+	expect.soft(mcpList.json.environments).toEqual([expected]);
+
+	const response = await ask(service, "/api/environments");
+	expect(response.status).toBe(200);
+	expect(JSON.parse(response.body).environments).toEqual([expected]);
+});
+
+it("returns the exact validated environment id from stop and delete despite a secret collision", async () => {
+	const { manager } = await storeFixtureEnvironment(collidingId);
+	await fixture.launch({ manager });
+	const { client } = await connect(await pinSecrets());
+	const stopped = await call(client, "environment_stop", { id: collidingId });
+	expect
+		.soft(stopped)
+		.toMatchObject({ isError: false, json: { stopped: collidingId } });
+	const deleted = await call(client, "environment_delete", { id: collidingId });
+	expect(deleted).toMatchObject({
+		isError: false,
+		json: { deleted: collidingId },
+	});
 });
 
 function heldEnvironment() {
