@@ -161,18 +161,34 @@ function environmentSessions(
 	logger: (line: string) => void,
 ): EnvironmentSessions {
 	const id = new RegExp(`^${ID}$`);
-	// Two agent sessions on one context would contend for its tabs.
-	const held = new Set<string>();
+	// Two agent sessions on one context would contend for its tabs. A hold
+	// stays until its holder's release succeeds, keeping that release for the
+	// next open to join or retry: no hold is left without a way to end it.
+	const holds = new Map<string, { retry?: () => Promise<void> }>();
 	return {
 		explain: (error) => asApiError(error, logger),
+		async free(environmentId) {
+			await holds
+				.get(environmentId)
+				?.retry?.()
+				.catch(() => undefined);
+		},
 		hold(environmentId) {
-			if (held.has(environmentId))
+			if (holds.has(environmentId))
 				throw new EnvironmentError(
 					`Another agent session is using environment ${environmentId}: wait until it closes, then open again.`,
 					"held",
 				);
-			held.add(environmentId);
-			return { release: () => void held.delete(environmentId) };
+			const entry: { retry?: () => Promise<void> } = {};
+			holds.set(environmentId, entry);
+			return {
+				releasing: (retry) => {
+					entry.retry = retry;
+				},
+				release: () => {
+					if (holds.get(environmentId) === entry) holds.delete(environmentId);
+				},
+			};
 		},
 		async open(environmentId, { visible, takeOver, confirmDrift }) {
 			if (!id.test(environmentId))

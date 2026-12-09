@@ -209,9 +209,15 @@ export interface EnvironmentSession {
 export interface EnvironmentSessions {
 	/**
 	 * Hold the environment for one agent session, across every bridge; refused
-	 * while another session holds it.
+	 * while another session holds it. The holder's release, once it begins, is
+	 * told to the hold, which keeps it until the release succeeds.
 	 */
-	hold(id: string): { release(): void };
+	hold(id: string): Resource;
+	/**
+	 * Settle a hold whose holder is being released, or whose release failed:
+	 * join that release, or retry it once.
+	 */
+	free(id: string): Promise<void>;
 	/**
 	 * Launch a stopped environment for a session, or with `takeOver` hold the
 	 * one running; one not stopped is refused otherwise.
@@ -236,8 +242,10 @@ interface OpenArgs {
 }
 
 /** Something a session holds, given back only by the session's release. */
-interface Resource {
+export interface Resource {
 	release(): Promise<void> | void;
+	/** Told, once its holding's release begins, how to join or retry it. */
+	releasing?(retry: () => Promise<void>): void;
 }
 
 /**
@@ -491,6 +499,8 @@ export function createServer(
 	function release(holding: Holding): Promise<void> {
 		holding.closing = true;
 		if (holding.releasing) return holding.releasing;
+		for (const resource of holding.resources)
+			resource.releasing?.(() => release(holding));
 		const busy = new Error("A tool call on this session is still running.");
 		// Recorded before anything runs: an event it fires joins this attempt.
 		const attempt = Promise.resolve().then(async () => {
@@ -536,25 +546,33 @@ export function createServer(
 	 * closing and waits for the steps, which are still using what they
 	 * acquired (a launch writes to its profile copy) and give up at their next
 	 * step; only then does it release, with everything acquired. A failure
-	 * rolls back through that same release.
+	 * rolls back through that same release, and so does a cancelled call,
+	 * whose reply never goes out to name the session to its agent.
 	 */
 	async function setUp(
 		holding: Holding,
+		signal: AbortSignal,
 		steps: () => Promise<ToolResult>,
 		explain: (error: unknown) => unknown = (error) => error,
 	): Promise<ToolResult> {
+		const cancel = () => void release(holding).catch(() => undefined);
+		signal.addEventListener("abort", cancel, { once: true });
 		const running = steps();
 		holding.setup = running.then(
 			() => undefined,
 			() => undefined,
 		);
 		try {
-			return await running;
+			const result = await running;
+			// The reply is next, with no I/O between: a cancel cannot land after.
+			if (signal.aborted) throw new Error("The call was cancelled.");
+			return result;
 		} catch (error) {
 			await release(holding).catch(() => undefined);
 			return refuse(explain(error));
 		} finally {
 			holding.setup = undefined;
+			signal.removeEventListener("abort", cancel);
 		}
 	}
 
@@ -784,21 +802,24 @@ export function createServer(
 			},
 			annotations: { title: "Open a browser session", openWorldHint: true },
 		},
-		(args: OpenArgs) => {
+		(args: OpenArgs, { signal }) => {
 			if (shuttingDown)
 				return refuse(
 					new Error("The server is closing, so it opens no session."),
 				);
 			const opened = (
 				args.environment === undefined ? openTemporary : openOnEnvironment
-			)(args);
+			)(args, signal);
 			opening.add(opened);
 			void opened.finally(() => opening.delete(opened));
 			return opened;
 		},
 	);
 
-	async function openTemporary(args: OpenArgs): Promise<ToolResult> {
+	async function openTemporary(
+		args: OpenArgs,
+		signal: AbortSignal,
+	): Promise<ToolResult> {
 		if (args.take_over !== undefined || args.confirm_drift !== undefined)
 			return refuse(
 				new Error(
@@ -813,7 +834,7 @@ export function createServer(
 				passthrough = false,
 			} = args;
 			const holding = hold("a temporary browser");
-			return setUp(holding, async () => {
+			return setUp(holding, signal, async () => {
 				if (passthrough && !launcher.PASSTHROUGH) {
 					throw new Error(
 						`This ${PRODUCT.title} launcher does not take passthrough, so it would launch ` +
@@ -886,7 +907,10 @@ export function createServer(
 	 * agent launch, or a take-over of the running one in a new tab, granted
 	 * nothing, whose other tabs are the person's and not the session's.
 	 */
-	async function openOnEnvironment(args: OpenArgs): Promise<ToolResult> {
+	async function openOnEnvironment(
+		args: OpenArgs,
+		signal: AbortSignal,
+	): Promise<ToolResult> {
 		if (
 			args.os !== undefined ||
 			args.passthrough ||
@@ -902,9 +926,12 @@ export function createServer(
 		const holding = hold(`environment ${args.environment}`);
 		return setUp(
 			holding,
+			signal,
 			async () => {
 				// Held, or refused, before anything else: one agent session per
-				// environment, so its tabs are never contended.
+				// environment, so its tabs are never contended. A holder being
+				// released, or whose release failed, is given back first.
+				await service.free(args.environment as string);
 				acquire(holding, service.hold(args.environment as string));
 				const held = await service.open(args.environment as string, {
 					visible: args.visible ?? false,

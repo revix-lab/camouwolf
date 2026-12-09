@@ -255,6 +255,17 @@ the same release, so a launch whose permission setup failed and whose stop
 then failed stays registered, is logged, and is stopped by the retry. An
 open checks again just before it launches whether the server is closing.
 
+Every holding is either named to its agent or being released by the
+server. A session is named only by `session_open`'s reply: a call the agent
+cancels, at any point before that reply, rolls back through the same
+release, so a cancelled open holds nothing. An environment's hold stays
+while its holder's cleanup is pending, so the environment stays exclusive,
+and keeps that holder's release: a `session_open` that finds it held by a
+holding being released, or whose release failed, first joins that release
+or retries it once (the same context-checked stop, which never stops a
+relaunch), then checks the hold again. `held` means a live session, an open
+under way, or a release that has just failed again.
+
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium
 map except `camera` and `microphone`, which stay `prompt`, so a page's
