@@ -13,10 +13,15 @@ import {
 	type EnvironmentSessions,
 	type Holder,
 	loadLauncher,
+	Minted,
 	type ServerOptions,
 	type ToolResult,
 } from "../../core/src/mcp/server.js";
-import { EnvironmentError, errorClass } from "./environment-manager.js";
+import {
+	EnvironmentError,
+	type EnvironmentSummary,
+	errorClass,
+} from "./environment-manager.js";
 import {
 	createBody,
 	ID,
@@ -193,7 +198,7 @@ function environmentSessions(
 							"This connection already holds the environment as this session: use it, or session_close it.",
 							"held",
 						),
-						{ session_id: own },
+						{ session_id: new Minted(own) },
 					);
 				throw new EnvironmentError(
 					"Another agent session is using the environment: wait until it closes, then open again.",
@@ -321,24 +326,34 @@ function registerEnvironmentTools(
 			},
 		);
 
+	// A readable record's id passed the store's check; an unreadable one's is
+	// only a directory's name, so it is text.
+	const shown = (environment: EnvironmentSummary) => ({
+		...environment,
+		id: new Minted(environment.id),
+	});
 	tool(
 		"environment_list",
 		"The saved environments, each with its state and exit, its proxy without the password, and any that cannot be read.",
 		{},
-		() => manager.list(),
+		async () => {
+			const { environments, unreadable } = await manager.list();
+			return { environments: environments.map(shown), unreadable };
+		},
 		{ readOnlyHint: true },
 	);
 	tool<z.infer<typeof createBody>>(
 		"environment_create",
 		"Save a new environment: a name, a proxy (or false for a direct connection) and optionally an OS, locale and window. Its identity is drawn at its proxy's exit.",
 		createBody.shape,
-		(body) => manager.create(body),
+		async (body) => shown(await manager.create(body)),
 	);
 	tool<{ id: string } & z.infer<typeof updateBody>>(
 		"environment_update",
 		"Change an environment's name or memo at any time, or its proxy while it is stopped. A proxy without a password keeps the saved one for the same account; an exit in another region is refused.",
 		{ id, ...updateBody.shape },
-		({ id: environment, ...patch }) => manager.update(environment, patch),
+		async ({ id: environment, ...patch }) =>
+			shown(await manager.update(environment, patch)),
 	);
 	tool<{ id: string }>(
 		"environment_delete",
@@ -346,7 +361,7 @@ function registerEnvironmentTools(
 		{ id },
 		async ({ id: environment }) => {
 			await manager.delete(environment);
-			return { deleted: environment };
+			return { deleted: new Minted(environment) };
 		},
 		{ destructiveHint: true },
 	);
@@ -370,7 +385,7 @@ function registerEnvironmentTools(
 		{ id },
 		async ({ id: environment }) => {
 			await manager.stop(environment);
-			return { stopped: environment };
+			return { stopped: new Minted(environment) };
 		},
 	);
 }

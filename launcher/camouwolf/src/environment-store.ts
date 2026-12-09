@@ -63,7 +63,7 @@ export class EnvironmentStore {
 	}
 
 	private dir(id: string): string {
-		if (!UUID.test(id)) throw new Error(`${id} is not an environment id`);
+		if (!UUID.test(id)) throw new Error("The name is not an environment id");
 		return path.join(this.environments, id);
 	}
 
@@ -353,8 +353,9 @@ async function ownersAlone(
 
 /** `value` as an environment, or an error naming the field that is wrong, never its value. */
 function checkEnvironment(value: unknown, id: string): Environment {
+	// The id travels beside the error, never in it.
 	const invalid = (field: string) =>
-		new Error(`Environment ${id}: ${field} is missing or invalid`);
+		new Error(`The record's ${field} is missing or invalid`);
 	if (!isPlainObject(value)) throw invalid("the record");
 	if (value.version !== 1) throw invalid("version");
 	if (value.id !== id) throw invalid("id");

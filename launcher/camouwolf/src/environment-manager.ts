@@ -677,14 +677,22 @@ export class EnvironmentManager extends EventEmitter {
 		this.emit("environment", event);
 	}
 
+	/** The declared fields only: a stored record's other properties stay in its file. */
 	private summary(environment: Environment): EnvironmentSummary {
-		const { identity, proxy, ...rest } = environment;
+		const { version, id, name, memo, createdAt, lastUsedAt, proxy, identity } =
+			environment;
+		const { ip, country, timezone, checkedAt } = identity.exit;
 		return {
-			...rest,
+			version,
+			id,
+			name,
+			memo,
+			createdAt,
+			lastUsedAt,
 			proxy: shownProxy(proxy),
 			os: identity.os,
-			exit: identity.exit,
-			state: this.state(environment.id),
+			exit: { ip, country, timezone, checkedAt },
+			state: this.state(id),
 		};
 	}
 }

@@ -279,14 +279,21 @@ still releases everything it holds. A temporary session has no hold, so
 nothing names it after a lost reply: a retry launches a second browser, and
 the first lasts until the bridge disconnects.
 
-**Ids are not redacted.** Every result's text is redacted for the configured
-secrets: page content, values read from the page, and error messages. An id
-the service minted is not: a session id, an environment id, a ref, under
-the result keys `MINTED` in `server.ts` lists, comes back exactly as minted,
-since a short secret such as a PIN can occur inside a random id. So no
-message names a minted id in its text; one that needs it carries it in a
-field (`held`'s `session_id`). A ref inside a snapshot's text is page
-content and is redacted with it.
+**Ids are not redacted.** Every string in a result is redacted for the
+configured secrets, whatever its key: page content, values read from the
+page, error messages, and any field a stored record or a caller supplied.
+The one exemption is an id the service minted or validated, marked as such
+(`Minted` in `server.ts`) where that happens, since a short secret such as a
+PIN can occur inside a random id: a session id the registry minted, a
+readable environment's id that passed the store's check, the id an
+operation just validated (`stopped`, `deleted`), a ref that matched
+Playwright's grammar (`e12`, `f2e12`; any other is refused). An unreadable
+environment's `id` is only a directory's name, so it is text. The service's
+own messages carry no ids; `held`'s `session_id` travels in its field. Text
+quoted from Playwright or a page, such as an old ref in a navigation error
+or a ref inside a snapshot, is ordinary text and is redacted. The
+environment summary is built from its declared fields only, so a stored
+record's other properties never reach an agent or the page.
 
 **Permissions.** A context an agent session launched, temporary or an
 environment, is granted at once every permission in Playwright's Chromium

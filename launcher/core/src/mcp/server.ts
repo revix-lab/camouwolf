@@ -206,35 +206,40 @@ export interface EnvironmentSession {
 }
 
 /**
- * A result's keys whose values are ids the service minted: they come back
- * exactly as minted, never redacted, since a short secret can occur inside a
- * random id. A message names no minted id; it travels under one of these.
+ * An id the service minted, or validated against its grammar, made only
+ * where that happens: it comes back exactly, never redacted, since a short
+ * secret can occur inside a random id. Every other string is text, whatever
+ * its key. A message names no minted id; one that needs it carries it so.
  */
-const MINTED = new Set([
-	"session_id",
-	"id",
-	"ref",
-	"clicked",
-	"typed",
-	"scrolled",
-	"hovered",
-]);
+export class Minted {
+	constructor(readonly id: string) {}
+	toJSON(): string {
+		return this.id;
+	}
+}
 
-/** `value` with every string redacted, but those under a MINTED key. */
+/** Playwright's ref grammar: `e12`, or `f2e12` in a frame. */
+export const REF = /^(?:f\d+)?e\d+$/;
+
+/** `value` as JSON, every string redacted but a Minted id. */
 function redactResult(
 	value: unknown,
 	redact: (text: string) => string,
 ): unknown {
+	if (value instanceof Minted) return value.id;
 	if (typeof value === "string") return redact(value);
 	if (Array.isArray(value))
 		return value.map((item) => redactResult(item, redact));
-	if (value !== null && typeof value === "object")
+	if (value !== null && typeof value === "object") {
+		if (typeof (value as { toJSON?: unknown }).toJSON === "function")
+			return redactResult(JSON.parse(JSON.stringify(value)), redact);
 		return Object.fromEntries(
 			Object.entries(value).map(([key, item]) => [
 				key,
-				MINTED.has(key) ? item : redactResult(item, redact),
+				redactResult(item, redact),
 			]),
 		);
+	}
 	return value;
 }
 
@@ -446,9 +451,7 @@ export function createServer(
 			{
 				type: "text",
 				text: JSON.stringify(
-					redactResult(JSON.parse(JSON.stringify(value)), (text) =>
-						secrets.redact(text),
-					),
+					redactResult(value, (text) => secrets.redact(text)),
 					null,
 					2,
 				),
@@ -456,13 +459,14 @@ export function createServer(
 			...extra,
 		],
 	});
+	// The error's class and code are the service's fixed words.
 	const refuse = (error: unknown): ToolResult => {
 		const failure = error as Error & { code?: unknown; session_id?: unknown };
 		const text = JSON.stringify(
 			{
 				error: failure.name,
 				...(typeof failure.code === "string" ? { code: failure.code } : {}),
-				...(typeof failure.session_id === "string"
+				...(failure.session_id instanceof Minted
 					? { session_id: failure.session_id }
 					: {}),
 				message: secrets.redact(failure.message),
@@ -787,8 +791,10 @@ export function createServer(
 		return target;
 	};
 	const sessionId = z.string().describe("From session_open.");
+	// The whole grammar, so the ref a result echoes is a canonical one.
 	const ref = z
 		.string()
+		.regex(REF, "an element ref, like e12")
 		.describe("An element ref, like e12, from the latest snapshot.");
 
 	const server = new McpServer(
@@ -953,7 +959,7 @@ export function createServer(
 						() => void release(session).catch(() => undefined),
 					),
 				);
-				return answer({ session_id: session.id });
+				return answer({ session_id: new Minted(session.id) });
 			});
 		}
 	}
@@ -1025,7 +1031,7 @@ export function createServer(
 					),
 				);
 				return answer({
-					session_id: session.id,
+					session_id: new Minted(session.id),
 					...(launched ? {} : { taken_over: true }),
 				});
 			},
@@ -1073,8 +1079,7 @@ export function createServer(
 				"named ancestors.",
 			inputSchema: {
 				session_id: sessionId,
-				ref: z
-					.string()
+				ref: ref
 					.optional()
 					.describe("Only this element and what is inside it."),
 				depth: z.number().int().min(1).optional(),
@@ -1128,7 +1133,10 @@ export function createServer(
 		},
 		onSession(async (session, args: { session_id: string; ref: string }) => {
 			await (await locate(session, args.ref)).click();
-			return answer({ clicked: args.ref, url: session.page.url() });
+			return answer({
+				clicked: new Minted(args.ref),
+				url: session.page.url(),
+			});
 		}),
 	);
 
@@ -1165,7 +1173,10 @@ export function createServer(
 				await target.click();
 				await target.pressSequentially(args.text);
 				if (args.submit) await target.press("Enter");
-				return answer({ typed: args.ref, url: session.page.url() });
+				return answer({
+					typed: new Minted(args.ref),
+					url: session.page.url(),
+				});
 			},
 		),
 	);
@@ -1210,7 +1221,10 @@ export function createServer(
 					await target.click();
 					await target.pressSequentially(value);
 					if (args.submit) await target.press("Enter");
-					return answer({ typed_secret: args.name, ref: args.ref });
+					return answer({
+						typed_secret: args.name,
+						ref: new Minted(args.ref),
+					});
 				},
 			),
 		);
@@ -1387,7 +1401,7 @@ export function createServer(
 					await target.hover();
 					await session.page.mouse.wheel(0, args.delta_y);
 				}
-				return answer({ scrolled: args.ref });
+				return answer({ scrolled: new Minted(args.ref) });
 			},
 		),
 	);
@@ -1402,7 +1416,7 @@ export function createServer(
 		},
 		onSession(async (session, args: { session_id: string; ref: string }) => {
 			await (await locate(session, args.ref)).hover();
-			return answer({ hovered: args.ref });
+			return answer({ hovered: new Minted(args.ref) });
 		}),
 	);
 
@@ -1480,7 +1494,7 @@ export function createServer(
 						]);
 						await chooser.setFiles(paths);
 					}
-					return answer({ uploaded: args.files, ref: args.ref });
+					return answer({ uploaded: args.files, ref: new Minted(args.ref) });
 				},
 			),
 		);
