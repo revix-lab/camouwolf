@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import * as fsSync from "node:fs";
@@ -6,8 +7,10 @@ import * as http from "node:http";
 import { createConnection } from "node:net";
 import { basename, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { type BrowserContext, chromium } from "playwright-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as mcp from "../../core/src/mcp/server.js";
 import {
 	EnvironmentError,
 	type EnvironmentEvent,
@@ -40,6 +43,10 @@ import {
 	withoutCors,
 } from "./service-fixture.js";
 
+vi.mock("../../core/src/mcp/server.js", async (importActual) => {
+	const actual = await importActual<typeof mcp>();
+	return { ...actual, loadLauncher: vi.fn(actual.loadLauncher) };
+});
 vi.mock("node:fs", { spy: true });
 vi.mock("node:http", async (importActual) => {
 	const http = await importActual<typeof import("node:http")>();
@@ -991,6 +998,9 @@ it.each([
 		expect(JSON.parse(health.body).error.code).toBe("starting");
 		const anonymous = await ask(staged, "/api/environments", { token: false });
 		expect(anonymous.status).toBe(401);
+		const bridge = await ask(staged, "/mcp", { method: "POST" });
+		expect(bridge.status).toBe(503);
+		expect(JSON.parse(bridge.body).error.code).toBe("starting");
 		const list = await ask(staged, "/api/environments");
 		expect.soft(list.status).toBe(503);
 		expect.soft(JSON.parse(list.body).error?.code).toBe("starting");
@@ -1173,7 +1183,8 @@ it("answers stopping on non-stop routes on an existing connection before parsing
 		await deadline(drainEntered.promise, "beginning shutdown");
 		socket.write(
 			`POST /api/session/code HTTP/1.1\r\n${headers}Content-Length: 1\r\n\r\n{` +
-				`GET /api/health HTTP/1.1\r\n${headers}Connection: close\r\n\r\n`,
+				`GET /api/health HTTP/1.1\r\n${headers}\r\n` +
+				`POST /mcp HTTP/1.1\r\n${headers}Content-Length: 0\r\nConnection: close\r\n\r\n`,
 		);
 		allowList.resolve({ environments: [], unreadable: [] });
 		await deadline(end, "responses on the retiring connection");
@@ -1182,8 +1193,9 @@ it("answers stopping on non-stop routes on an existing connection before parsing
 			"HTTP/1.1 200",
 			"HTTP/1.1 503",
 			"HTTP/1.1 503",
+			"HTTP/1.1 503",
 		]);
-		expect(wire.match(/"code":"stopping"/g)).toHaveLength(2);
+		expect(wire.match(/"code":"stopping"/g)).toHaveLength(3);
 		expect(fixture.manager.runningCount).not.toHaveBeenCalled();
 		allowStop.resolve();
 		expect((await stop).status).toBe(200);
@@ -1192,6 +1204,102 @@ it("answers stopping on non-stop routes on an existing connection before parsing
 		allowList.resolve({ environments: [], unreadable: [] });
 		allowStop.resolve();
 		socket.destroy();
+		await stop?.catch(() => undefined);
+	}
+});
+
+it("requires the service token and loopback Host on a bridge request", async () => {
+	const service = await fixture.launch();
+	const missing = await ask(service, "/mcp", { method: "POST", token: false });
+	expect(missing.status).toBe(401);
+	expect(JSON.parse(missing.body).error.code).toBe("token");
+	const hostile = await ask(service, "/mcp", {
+		method: "POST",
+		headers: { Host: "fixture.invalid" },
+	});
+	expect(hostile.status).toBe(403);
+	expect(JSON.parse(hostile.body).error.code).toBe("host");
+});
+
+it("refuses a bridge if shutdown starts while its launcher is loading", async () => {
+	const loading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const newBrowser = vi.fn<mcp.Launcher["NewBrowser"]>();
+	vi.spyOn(mcp, "loadLauncher").mockImplementationOnce(async () => {
+		loading.resolve();
+		await release.promise;
+		return {
+			launcher: {
+				PRODUCT: {
+					name: "fixture",
+					title: "Fixture",
+					engine: { name: "chromium" },
+				},
+				NewBrowser: newBrowser,
+			},
+			browserType: chromium,
+		};
+	});
+	let response: http.ServerResponse | undefined;
+	const actual = await vi.importActual<typeof http>("node:http");
+	vi.spyOn(http, "createServer").mockImplementationOnce((options, listener) => {
+		const server = actual.createServer(options, listener);
+		server.on("request", (request, candidate) => {
+			if (request.url === "/mcp") response = candidate;
+		});
+		return server;
+	});
+
+	const draining = Promise.withResolvers<void>();
+	const finishDrain = Promise.withResolvers<void>();
+	fixture.manager.stopAll.mockImplementationOnce(() => {
+		draining.resolve();
+		return finishDrain.promise;
+	});
+	const service = await fixture.launch();
+	const cli = fileURLToPath(
+		new URL("../../dist/camouwolf/src/cli.js", import.meta.url),
+	);
+	const bridge = spawn(
+		process.execPath,
+		[cli, "mcp", "--root", fixture.root, "--log", fixture.logFile],
+		{
+			env: {
+				...process.env,
+				HOME: fixture.sandbox,
+				CAMOUWOLF_EXECUTABLE_PATH: BUNDLE_EXE,
+			},
+			stdio: ["pipe", "pipe", "pipe"],
+		},
+	);
+	const exited = once(bridge, "close");
+	void exited.catch(() => undefined);
+	let stderr = "";
+	bridge.stderr.on("data", (chunk) => {
+		stderr += chunk.toString();
+	});
+	bridge.stdout.resume();
+	let stop: ReturnType<typeof ask> | undefined;
+	try {
+		await deadline(loading.promise, "bridge waiting for its launcher");
+		stop = ask(service, "/api/service/stop", { method: "POST" });
+		void stop.catch(() => undefined);
+		await deadline(draining.promise, "service beginning its drain");
+		release.resolve();
+		await expect
+			.poll(() => (response?.headersSent ? response.statusCode : undefined))
+			.toBe(503);
+		await expect(
+			deadline(exited, "bridge receiving the shutdown refusal"),
+		).resolves.toEqual([1, null]);
+		expect(stderr).toContain("The service is stopping.");
+		expect(newBrowser).not.toHaveBeenCalled();
+	} finally {
+		release.resolve();
+		finishDrain.resolve();
+		if (bridge.exitCode === null && bridge.signalCode === null)
+			bridge.kill("SIGKILL");
+		await exited;
 		await stop?.catch(() => undefined);
 	}
 });

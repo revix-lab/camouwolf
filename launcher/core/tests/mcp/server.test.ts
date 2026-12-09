@@ -21,6 +21,7 @@ const calls: any[] = fake.calls;
 const chromium = { name: () => "chromium" } as unknown as BrowserType;
 
 interface Connected {
+	closeAll(): Promise<void>;
 	tool(
 		name: string,
 		args?: Record<string, unknown>,
@@ -48,13 +49,14 @@ async function connect(
 		},
 		...overrides,
 	};
-	const { server } = createServer(launcher, chromium, options);
+	const { server, closeAll } = createServer(launcher, chromium, options);
 	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
 	await server.connect(serverSide);
 	client = new Client({ name: "test", version: "1.0.0" });
 	await client.connect(clientSide);
 	const connected = client;
 	return {
+		closeAll,
 		launched,
 		async toolNames() {
 			const { tools } = await connected.listTools();
@@ -746,4 +748,68 @@ describe("camoucore-mcp tools", () => {
 			);
 		expect(left).toEqual([]);
 	});
+});
+
+it("grants exactly the documented permissions through the browser CDP session", async () => {
+	calls.length = 0;
+	const mcp = await connect();
+	try {
+		await open(mcp);
+		expect(
+			pageCalls("Browser.setPermission").map(({ params }) => params),
+		).toEqual(
+			[
+				"geolocation",
+				"notifications",
+				"background-sync",
+				"accelerometer",
+				"gyroscope",
+				"magnetometer",
+				"ambient-light-sensor",
+				"clipboard-write",
+				"payment-handler",
+				"storage-access",
+				"screen-wake-lock",
+			].map((name) => ({
+				permission: { name },
+				setting: "granted",
+				browserContextId: "fixture-context",
+			})),
+		);
+		expect(pageCalls("detachBrowserCDP")).toHaveLength(0);
+	} finally {
+		await mcp.closeAll();
+		await client?.close();
+	}
+});
+
+it("closes a session whose launch completes during server closeAll", async () => {
+	calls.length = 0;
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const mcp = await connect({
+		NewBrowser: async (browserType, options) => {
+			entered.resolve();
+			await release.promise;
+			return fake.NewBrowser(browserType, options);
+		},
+	});
+	const pending = mcp.tool("session_open");
+	void pending.catch(() => undefined);
+	try {
+		await entered.promise;
+		const closing = mcp.closeAll();
+		const refusal = await mcp.tool("session_open");
+		expect(refusal.isError).toBe(true);
+		expect(refusal.json.message).toContain("closing");
+		release.resolve();
+		expect((await pending).isError).toBe(false);
+		await closing;
+		expect(pageCalls("close")).toHaveLength(1);
+	} finally {
+		release.resolve();
+		await pending.catch(() => undefined);
+		await mcp.closeAll();
+		await client?.close();
+	}
 });

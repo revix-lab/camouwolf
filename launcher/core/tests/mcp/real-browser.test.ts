@@ -1,22 +1,67 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-if (!process.env.CAMOUWOLF_EXECUTABLE_PATH)
+import { startMcpService } from "./service-fixture.js";
+
+const executable = process.env.CAMOUWOLF_EXECUTABLE_PATH;
+if (!executable)
 	throw new Error("Set CAMOUWOLF_EXECUTABLE_PATH for the browser smoke test");
+
+const GRANTS = [
+	"geolocation",
+	"notifications",
+	"background-sync",
+	"accelerometer",
+	"gyroscope",
+	"magnetometer",
+	"ambient-light-sensor",
+	"clipboard-write",
+	"payment-handler",
+	"storage-access",
+	"screen-wake-lock",
+];
+const EXCLUDED = [
+	"camera",
+	"microphone",
+	"local-fonts",
+	"clipboard-read",
+	"midi",
+	"local-network-access",
+];
 
 const PASSWORD = "correct-horse-battery";
 
 /** The pages by path; `{other}` is this server's origin under another host name. */
 const PAGES: Record<string, string> = {
+	"/permissions": `<!doctype html><title>Permission probe</title><p id="result">Pending</p>
+<script>
+(async () => {
+	const names = ${JSON.stringify([...GRANTS, ...EXCLUDED])};
+	const states = await Promise.all(names.map(async (name) => {
+		try { return name + "=" + (await navigator.permissions.query({name})).state; }
+		catch { return name + "=unqueryable"; }
+	}));
+	const probe = (name, read) => Promise.race([
+		Promise.resolve().then(read).then(() => name + "=resolved", () => name + "=rejected"),
+		new Promise((resolve) => setTimeout(() => resolve(name + "=pending"), 350)),
+	]);
+	states.push(...await Promise.all([
+		probe("fonts-read", () => window.queryLocalFonts()),
+		probe("clipboard-readText", () => navigator.clipboard.readText()),
+	]));
+	document.getElementById("result").textContent = states.join(" ") + " probe-complete";
+})();
+</script>`,
 	"/": `<!doctype html><title>Form</title>
 <label>Name <input id="name"></label>
 <label>PIN <input type="password"></label>
@@ -57,9 +102,11 @@ describe("camouwolf mcp against the local browser", () => {
 	let site: http.Server;
 	let url: string;
 	let client: Client;
+	let service: Awaited<ReturnType<typeof startMcpService>>;
 	let uploads: string;
 	let secretsDir: string;
 	const fetched = new Set<string>();
+	const newPids = () => service.newPids();
 
 	beforeAll(async () => {
 		site = http.createServer((request, response) => {
@@ -103,38 +150,24 @@ describe("camouwolf mcp against the local browser", () => {
 		uploads = fs.mkdtempSync(path.join(os.tmpdir(), "camoucore-mcp-uploads-"));
 		fs.writeFileSync(path.join(uploads, "letter.pdf"), "%PDF-1.4");
 		fs.writeFileSync(path.join(uploads, "invoice.pdf"), "%PDF-1.4");
-		client = new Client({ name: "test", version: "1.0.0" });
-		await client.connect(
-			new StdioClientTransport({
-				command: process.execPath,
-				args: [
-					path.join(
-						HERE,
-						"..",
-						"..",
-						"..",
-						"dist",
-						"camouwolf",
-						"src",
-						"cli.js",
-					),
-					"mcp",
-					"--secrets",
-					secrets,
-					"--allowed-domains",
-					origin,
-					"--uploads",
-					uploads,
-				],
-				env: process.env as Record<string, string>,
-				stderr: "inherit",
-			}),
-		);
+		service = await startMcpService(executable);
+		({ client } = await service.connect([
+			"--secrets",
+			secrets,
+			"--allowed-domains",
+			origin,
+			"--uploads",
+			uploads,
+		]));
 	});
 
 	afterAll(async () => {
 		try {
-			await client?.close();
+			try {
+				await client?.close();
+			} finally {
+				await service?.close();
+			}
 		} finally {
 			site?.close();
 			if (secretsDir) fs.rmSync(secretsDir, { recursive: true, force: true });
@@ -142,8 +175,12 @@ describe("camouwolf mcp against the local browser", () => {
 		}
 	});
 
-	const call = async (name: string, args: Record<string, unknown> = {}) => {
-		const raw: any = await client.callTool(
+	const call = async (
+		name: string,
+		args: Record<string, unknown> = {},
+		connection = client,
+	) => {
+		const raw: any = await connection.callTool(
 			{ name, arguments: args },
 			undefined,
 			{ timeout: 120_000 },
@@ -152,8 +189,12 @@ describe("camouwolf mcp against the local browser", () => {
 		expect(text).not.toContain(PASSWORD);
 		return { isError: Boolean(raw.isError), json: JSON.parse(text) };
 	};
-	const tool = async (name: string, args: Record<string, unknown> = {}) => {
-		const { isError, json } = await call(name, args);
+	const tool = async (
+		name: string,
+		args: Record<string, unknown> = {},
+		connection = client,
+	) => {
+		const { isError, json } = await call(name, args, connection);
 		expect(isError, JSON.stringify(json)).toBe(false);
 		return json;
 	};
@@ -192,7 +233,9 @@ describe("camouwolf mcp against the local browser", () => {
 		({ snapshot } = await tool("snapshot", { session_id }));
 		expect(snapshot).toContain("Hello Ada");
 		expect(
-			snapshot.split("\n").find((l) => l.includes('textbox "PIN"')),
+			snapshot
+				.split("\n")
+				.find((line: string) => line.includes('textbox "PIN"')),
 		).toMatch(/: <hidden password>$/);
 		expect(snapshot).not.toContain("typed-by-hand");
 		expect(await tool("session_close", { session_id })).toEqual({
@@ -331,5 +374,485 @@ describe("camouwolf mcp against the local browser", () => {
 		expect(JSON.stringify(results)).not.toContain('"url": "http://localhost');
 		expect((await tool("snapshot", { session_id })).url).toBe("about:blank");
 		await tool("session_close", { session_id });
+	});
+	async function createEnvironment(args: Record<string, unknown> = {}) {
+		return (
+			await tool("environment_create", {
+				name: "MCP fixture",
+				proxy: false,
+				...args,
+			})
+		).id as string;
+	}
+
+	async function stopEnvironment(id: string) {
+		expect(await tool("environment_stop", { id })).toEqual({ stopped: id });
+	}
+
+	async function permissionSnapshot(session_id: string) {
+		await tool("navigate", { session_id, url: `${url}permissions` });
+		let snapshot: string;
+		const deadline = performance.now() + 3000;
+		do {
+			({ snapshot } = await tool("snapshot", { session_id }));
+			if (snapshot.includes("probe-complete")) return snapshot;
+			await sleep(40);
+		} while (performance.now() < deadline);
+		throw new Error(`Permission probe did not finish: ${snapshot}`);
+	}
+
+	it("uses the manager for environment tools and does not return proxy passwords", async () => {
+		const password = "synthetic-proxy-credential";
+		const proxy = { server: "http://127.0.0.1:9", username: "fixture-user" };
+		const created = await tool("environment_create", {
+			name: "Proxied fixture",
+			proxy: { ...proxy, password },
+		});
+		const id = created.id;
+		try {
+			const listed = await tool("environment_list");
+			const updated = await tool("environment_update", {
+				id,
+				name: "Renamed",
+				proxy,
+			});
+			const checked = await tool("environment_check", { id });
+			expect(listed.environments).toContainEqual(
+				expect.objectContaining({ id, state: "stopped", proxy }),
+			);
+			expect(updated).toMatchObject({ id, name: "Renamed", proxy });
+			expect(checked).toMatchObject({ verdict: "same", country: "FR" });
+			for (const result of [created, listed, updated, checked]) {
+				expect(JSON.stringify(result)).not.toContain(password);
+				expect(JSON.stringify(result)).not.toContain('"password"');
+			}
+			fs.writeFileSync(path.join(service.directory, "moved"), "");
+			try {
+				expect(await tool("environment_check", { id })).toMatchObject({
+					verdict: "moved",
+					country: "US",
+				});
+				expect((await call("environment_launch", { id })).json).toMatchObject({
+					code: "moved",
+				});
+				expect(
+					(await call("environment_update", { id, proxy: false })).json,
+				).toMatchObject({ code: "moved" });
+			} finally {
+				fs.rmSync(path.join(service.directory, "moved"), { force: true });
+			}
+			const invalid = await call("session_open", { environment: "invalid-id" });
+			expect(invalid).toMatchObject({
+				isError: true,
+				json: { code: "invalid" },
+			});
+			const missingId = randomUUID();
+			for (const name of ["update", "check", "launch", "delete"]) {
+				expect(
+					await call(`environment_${name}`, { id: missingId }),
+				).toMatchObject({
+					isError: true,
+					json: { code: "missing" },
+				});
+			}
+			expect(
+				await call("session_open", { environment: missingId, take_over: true }),
+			).toMatchObject({
+				isError: true,
+				json: { code: "missing" },
+			});
+		} finally {
+			expect(await tool("environment_delete", { id })).toEqual({ deleted: id });
+		}
+	});
+
+	it.each([
+		"temporary",
+		"environment",
+	] as const)("grants only agent permissions in a %s session", async (mode) => {
+		const id = mode === "environment" ? await createEnvironment() : undefined;
+		const { session_id } = await tool(
+			"session_open",
+			id ? { environment: id } : {},
+		);
+		try {
+			const snapshot = await permissionSnapshot(session_id);
+			for (const name of GRANTS)
+				expect
+					.soft(snapshot)
+					.toContain(
+						`${name}=${name === "ambient-light-sensor" ? "unqueryable" : "granted"}`,
+					);
+			for (const name of EXCLUDED)
+				expect
+					.soft(snapshot)
+					.toContain(
+						name === "local-network-access" &&
+							snapshot.includes(`${name}=unqueryable`)
+							? `${name}=unqueryable`
+							: `${name}=prompt`,
+					);
+			expect(snapshot).toMatch(/fonts-read=(pending|rejected)/);
+			expect(snapshot).toMatch(/clipboard-readText=(pending|rejected)/);
+		} finally {
+			await tool("session_close", { session_id });
+		}
+		if (id) {
+			const preferences = JSON.parse(
+				fs.readFileSync(
+					path.join(
+						service.root,
+						"environments",
+						id,
+						"user-data",
+						"Default",
+						"Preferences",
+					),
+					"utf8",
+				),
+			);
+			expect(
+				preferences.profile?.content_settings?.exceptions?.geolocation ?? {},
+			).toEqual({});
+			await tool("environment_launch", { id });
+			try {
+				const taken = await tool("session_open", {
+					environment: id,
+					take_over: true,
+				});
+				expect(taken.taken_over).toBe(true);
+				expect(await permissionSnapshot(taken.session_id)).toContain(
+					"geolocation=prompt",
+				);
+				await tool("session_close", { session_id: taken.session_id });
+				expect((await tool("environment_list")).environments).toContainEqual(
+					expect.objectContaining({ id, state: "running" }),
+				);
+			} finally {
+				await stopEnvironment(id);
+				await tool("environment_delete", { id });
+			}
+		}
+	});
+
+	it("serializes environment operations across bridges and isolates session ids", async () => {
+		const id = await createEnvironment();
+		const peer = await service.connect();
+		const peerTool = (name: string, args: Record<string, unknown> = {}) =>
+			call(name, args, peer.client);
+		try {
+			expect(
+				(await peer.client.listTools()).tools.map(({ name }) => name),
+			).toContain("environment_launch");
+			expect(
+				(await call("session_open", { environment: id, take_over: true })).json,
+			).toMatchObject({ code: "state" });
+			const outcomes = await Promise.all([
+				call("environment_launch", { id }),
+				peerTool("environment_launch", { id }),
+			]);
+			expect(outcomes.filter(({ isError }) => !isError)).toHaveLength(1);
+			expect(outcomes.filter(({ isError }) => isError)[0].json).toMatchObject({
+				code: "state",
+			});
+			expect(
+				(await call("environment_update", { id, proxy: false })).json,
+			).toMatchObject({ code: "state" });
+			expect((await call("environment_delete", { id })).json).toMatchObject({
+				code: "state",
+			});
+			expect(
+				(await call("session_open", { environment: id })).json.message,
+			).toContain("take_over: true");
+			await tool("environment_update", { id, memo: "Updated while running" });
+			await expect
+				.poll(() => fs.readFileSync(service.log, "utf8"))
+				.toContain(`environment ${id}: updated`);
+			const taken = await tool("session_open", {
+				environment: id,
+				take_over: true,
+			});
+			expect(
+				await peerTool("snapshot", { session_id: taken.session_id }),
+			).toMatchObject({
+				isError: true,
+				json: { message: expect.stringContaining("No open session") },
+			});
+			const busy = await createEnvironment();
+			try {
+				const profile = (environment: string) =>
+					path.join(service.root, "environments", environment, "user-data");
+				fs.symlinkSync(
+					fs.readlinkSync(path.join(profile(id), "SingletonLock")),
+					path.join(profile(busy), "SingletonLock"),
+				);
+				expect(
+					(await call("environment_launch", { id: busy })).json,
+				).toMatchObject({ code: "in-use" });
+				expect(
+					(await call("environment_delete", { id: busy })).json,
+				).toMatchObject({ code: "in-use" });
+				fs.unlinkSync(path.join(profile(busy), "SingletonLock"));
+			} finally {
+				await tool("environment_delete", { id: busy });
+			}
+			await tool("session_close", { session_id: taken.session_id });
+		} finally {
+			await peer.client.close();
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+		}
+	});
+
+	it("keeps an initialized bridge usable beyond the server request timeout", async () => {
+		const timeout = 1000;
+		const timed = await startMcpService(executable, timeout);
+		try {
+			const peer = await timed.connect();
+			try {
+				await sleep(timeout * 2);
+				expect(
+					(await peer.client.listTools()).tools.map(({ name }) => name),
+				).toContain("session_open");
+			} finally {
+				await peer.client.close();
+			}
+		} finally {
+			await timed.close();
+		}
+	});
+
+	it("prompts for drift keys and opens the environment when they are confirmed", async () => {
+		const id = await createEnvironment();
+		const flag = path.join(service.directory, "cpu-drift");
+		fs.writeFileSync(flag, "");
+		try {
+			const refused = await call("session_open", { environment: id });
+			expect(refused).toMatchObject({
+				isError: true,
+				json: {
+					code: "state",
+					message: expect.stringContaining("navigator.hardwareConcurrency"),
+				},
+			});
+			const opened = await tool("session_open", {
+				environment: id,
+				confirm_drift: ["navigator.hardwareConcurrency"],
+			});
+			await tool("session_close", { session_id: opened.session_id });
+		} finally {
+			fs.rmSync(flag, { force: true });
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+		}
+	});
+
+	async function killBridge(
+		peer: Awaited<ReturnType<typeof service.connect>>,
+		waitForService = true,
+	) {
+		const disconnects = () =>
+			(
+				fs
+					.readFileSync(service.log, "utf8")
+					.match(/service: an MCP bridge disconnected/g) ?? []
+			).length;
+		const before = disconnects();
+		const pid = peer.transport.pid;
+		if (!pid) throw new Error("Expected a running MCP bridge");
+		const closed = Promise.withResolvers<void>();
+		peer.client.onclose = () => closed.resolve();
+		process.kill(pid, "SIGKILL");
+		await expect.poll(() => peer.transport.pid, { timeout: 5000 }).toBeNull();
+		await closed.promise;
+		if (waitForService)
+			await expect.poll(disconnects, { timeout: 5000 }).toBeGreaterThan(before);
+	}
+
+	it.each([
+		"owned",
+		"taken over",
+	] as const)("applies %s ownership when a bridge is killed", async (mode) => {
+		const id = await createEnvironment();
+		const peer = await service.connect();
+		try {
+			if (mode === "taken over") await tool("environment_launch", { id });
+			const open = await peer.client.callTool({
+				name: "session_open",
+				arguments: {
+					environment: id,
+					...(mode === "taken over" ? { take_over: true } : {}),
+				},
+			});
+			expect(open.isError).toBeFalsy();
+			await killBridge(peer);
+			const expected = mode === "owned" ? "stopped" : "running";
+			await expect
+				.poll(
+					async () =>
+						(await tool("environment_list")).environments.find(
+							(env: { id: string }) => env.id === id,
+						)?.state,
+				)
+				.toBe(expected);
+			if (mode === "owned") await expect.poll(newPids).toEqual([]);
+			else expect(newPids().length).toBeGreaterThan(0);
+		} finally {
+			await peer.client.close();
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+		}
+	});
+
+	it("keeps the person's replacement launch when the old owning bridge leaves", async () => {
+		const id = await createEnvironment();
+		const peer = await service.connect();
+		try {
+			const open = await peer.client.callTool({
+				name: "session_open",
+				arguments: { environment: id },
+			});
+			expect(open.isError).toBeFalsy();
+			await stopEnvironment(id);
+			await tool("environment_launch", { id });
+			await killBridge(peer);
+			expect((await tool("environment_list")).environments).toContainEqual(
+				expect.objectContaining({ id, state: "running" }),
+			);
+		} finally {
+			await peer.client.close();
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+		}
+	});
+
+	it("closes the environment whose session was launching when the bridge disconnected", async () => {
+		const id = await createEnvironment();
+		const peer = await service.connect();
+		const gate = (name: string) => path.join(service.directory, name);
+		fs.writeFileSync(gate("gate-launch"), "");
+		const opening = peer.client.callTool({
+			name: "session_open",
+			arguments: { environment: id },
+		});
+		void opening.catch(() => undefined);
+		try {
+			await expect.poll(() => fs.existsSync(gate("launch-entered"))).toBe(true);
+			await killBridge(peer, false);
+			await expect.poll(() => fs.existsSync(gate("bridge-closed"))).toBe(true);
+			fs.writeFileSync(gate("release-launch"), "");
+			await expect
+				.poll(
+					async () =>
+						(await tool("environment_list")).environments.find(
+							(env: { id: string }) => env.id === id,
+						)?.state,
+					{ timeout: 10000 },
+				)
+				.toBe("stopped");
+			await expect.poll(newPids).toEqual([]);
+		} finally {
+			fs.writeFileSync(gate("release-launch"), "");
+			await peer.client.close();
+			await opening.catch(() => undefined);
+			await stopEnvironment(id);
+			await tool("environment_delete", { id });
+			for (const name of [
+				"gate-launch",
+				"launch-entered",
+				"release-launch",
+				"bridge-closed",
+				"shutdown-order",
+			])
+				fs.rmSync(gate(name), { force: true });
+		}
+	});
+
+	it.each([
+		"connected",
+		"disconnected",
+	] as const)("joins an in-flight session during service stop when its bridge is %s", async (mode) => {
+		const daemon = await startMcpService(executable);
+		const gate = (name: string) => path.join(daemon.directory, name);
+		try {
+			const owner = await daemon.connect();
+			const id = await tool(
+				"environment_create",
+				{ name: "Drain fixture", proxy: false },
+				owner.client,
+			).then(({ id }) => id);
+			fs.writeFileSync(gate("gate-launch"), "");
+			const options = daemon.bridgeOptions();
+			const bridge = spawn(options.command, options.args, {
+				env: options.env,
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			const exited = once(bridge, "close");
+			void exited.catch(() => undefined);
+			let stderr = "";
+			bridge.stderr.on("data", (chunk) => {
+				stderr += chunk.toString();
+			});
+			const send = (message: object) =>
+				bridge.stdin.write(
+					`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`,
+				);
+			const reply = once(bridge.stdout, "data", {
+				signal: AbortSignal.timeout(5000),
+			});
+			let stopping: Promise<void> | undefined;
+			try {
+				send({
+					id: 1,
+					method: "initialize",
+					params: {
+						protocolVersion: "2024-11-05",
+						capabilities: {},
+						clientInfo: { name: "shutdown-fixture", version: "1" },
+					},
+				});
+				await reply;
+				bridge.stdout.resume();
+				send({ method: "notifications/initialized" });
+				send({
+					id: 2,
+					method: "tools/call",
+					params: { name: "session_open", arguments: { environment: id } },
+				});
+				await expect
+					.poll(() => fs.existsSync(gate("launch-entered")))
+					.toBe(true);
+				if (mode === "disconnected") {
+					bridge.kill("SIGKILL");
+					expect(await exited).toEqual([null, "SIGKILL"]);
+					await expect
+						.poll(() => fs.existsSync(gate("bridge-closed")))
+						.toBe(true);
+				}
+				stopping = daemon.stop();
+				await expect
+					.poll(() => fs.readFileSync(daemon.log, "utf8"))
+					.toContain("service: stopping");
+				fs.writeFileSync(gate("release-launch"), "");
+				await stopping;
+				if (mode === "connected") {
+					expect(await exited).toEqual([1, null]);
+					expect(stderr).toContain("the service closed this connection");
+				}
+				expect(fs.readFileSync(gate("shutdown-order"), "utf8")).toBe(
+					"launch\nmanager\n",
+				);
+				await expect.poll(daemon.newPids, { timeout: 5000 }).toEqual([]);
+			} finally {
+				fs.writeFileSync(gate("release-launch"), "");
+				if (bridge.exitCode === null && bridge.signalCode === null)
+					bridge.kill("SIGKILL");
+				await exited;
+				await stopping?.catch(() => undefined);
+				await owner.client.close();
+			}
+		} finally {
+			await daemon.close();
+		}
 	});
 });

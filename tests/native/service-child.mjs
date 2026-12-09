@@ -1,4 +1,12 @@
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Camouwolf } from "camouwolf";
+import { addonsDeps } from "camouwolf/camouwolf/addons.js";
+import { EnvironmentManager } from "camouwolf/camouwolf/environment-manager.js";
+import { MACOS_RECORD } from "../../launcher/camouwolf/tests/macOS-record.mjs";
 import { runService } from "camouwolf/camouwolf/service-cli.js";
 import { utilsDeps } from "camouwolf/camouwolf/utils.js";
 import { Geolocation, Locale } from "camouwolf/locales.js";
@@ -12,6 +20,44 @@ if (!root || !trash || !logFile || !launchOptions?.executable_path)
 		"Expected isolated service files and browser fixture options",
 	);
 
+const control = process.env.CAMOUWOLF_TEST_MCP_CONTROL;
+if (control) {
+	const createServer = http.createServer;
+	http.createServer = (options, listener) => {
+		const timeout = process.env.CAMOUWOLF_TEST_MCP_REQUEST_TIMEOUT;
+		const server = createServer(
+			timeout
+				? {
+						requestTimeout: Number(timeout),
+						connectionsCheckingInterval: 50,
+						...options,
+					}
+				: options,
+			listener,
+		);
+		server.on("request", (request, response) => {
+			if (request.url === "/mcp")
+				response.once("close", () => {
+					if (existsSync(join(control, "gate-launch")))
+						appendFileSync(join(control, "bridge-closed"), "");
+				});
+		});
+		return server;
+	};
+	syncBuiltinESMExports();
+	utilsDeps.hostCpu = () => ({
+		cpuCount: existsSync(join(control, "cpu-drift")) ? 4 : 8,
+	});
+	addonsDeps.addonsDir = join(control, "addons");
+	utilsDeps.ensureModel = async () => {};
+	utilsDeps.hostGpu = async () => null;
+	utilsDeps.generateFingerprint = () => structuredClone(MACOS_RECORD);
+	const stopAll = EnvironmentManager.prototype.stopAll;
+	EnvironmentManager.prototype.stopAll = function () {
+		appendFileSync(join(control, "shutdown-order"), "manager\n");
+		return stopAll.call(this);
+	};
+}
 const geo = new Geolocation(
 	new Locale("fr", "FR", "Latn"),
 	2.35,
@@ -20,7 +66,15 @@ const geo = new Geolocation(
 );
 Object.assign(utilsDeps, {
 	freshPublicIp: async () => "203.0.113.7",
-	getGeolocation: async () => geo,
+	getGeolocation: async () =>
+		control && existsSync(join(control, "moved"))
+			? new Geolocation(
+					new Locale("en", "US", "Latn"),
+					-73.98,
+					40.75,
+					"America/New_York",
+				)
+			: geo,
 	geoipAllowed: () => undefined,
 	publicIpv6: async () => null,
 });
@@ -41,12 +95,23 @@ process.exitCode = await runService({
 	trash,
 	logFile,
 	launch: async (options) => {
+		if (control && existsSync(join(control, "gate-launch"))) {
+			writeFileSync(join(control, "launch-entered"), "");
+			const deadline = performance.now() + 10000;
+			while (!existsSync(join(control, "release-launch"))) {
+				if (performance.now() >= deadline)
+					throw new Error("Timed out waiting for launch gate");
+				await sleep(20);
+			}
+		}
 		const context = await Camouwolf({
 			...launchOptions,
 			...options,
 			env: { ...process.env },
 		});
 		try {
+			if (control && existsSync(join(control, "gate-launch")))
+				appendFileSync(join(control, "shutdown-order"), "launch\n");
 			const pageUrl = process.env.CAMOUWOLF_TEST_SERVICE_PAGE;
 			if (pageUrl) await (await context.newPage()).goto(pageUrl);
 			return context;

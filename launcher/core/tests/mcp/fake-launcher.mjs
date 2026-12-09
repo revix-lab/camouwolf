@@ -137,6 +137,18 @@ export async function NewBrowser(browserType, options) {
 	const listeners = [];
 	const pageListeners = [];
 	const context = {
+		browser: () => ({
+			newBrowserCDPSession: async () => ({
+				send: async (method, params) => note({ action: method, params }),
+				detach: async () => note({ action: "detachBrowserCDP" }),
+			}),
+		}),
+		newCDPSession: async () => ({
+			send: async () => ({
+				targetInfo: { browserContextId: "fixture-context" },
+			}),
+			detach: async () => {},
+		}),
 		route: async () => note({ action: "route" }),
 		pages: () => [],
 		newPage: async () => fakePage(context),

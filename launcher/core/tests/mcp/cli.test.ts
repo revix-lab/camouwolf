@@ -9,6 +9,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { startMcpService } from "./service-fixture.js";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(
 	HERE,
@@ -86,30 +88,48 @@ describe("camoucore-mcp", () => {
 	});
 });
 
+const bundle = fileURLToPath(
+	new URL(
+		"../../../camouwolf/tests/fixtures/launch/bundle/camouwolf",
+		import.meta.url,
+	),
+);
+
 describe("<launcher> mcp, the launcher bin", () => {
 	const bin = (launcher: string) =>
 		path.join(HERE, "..", "..", "..", "dist", launcher, "src", "cli.js");
 
 	for (const launcher of ["camouwolf"]) {
 		it(`${launcher} mcp serves that launcher; anything else is its CLI`, () => {
-			// The launcher is fixed, so a positional is one too many, and the
-			// usage names the command the user typed.
-			const extra = spawnSync(process.execPath, [bin(launcher), "mcp", "zod"], {
-				encoding: "utf8",
-			});
-			expect(extra.status).toBe(2);
-			expect(extra.stderr).toContain(
-				`usage: ${launcher} mcp [--secrets <file>]`,
-			);
-			expect(extra.stderr).not.toContain("<launcher>");
+			const isolated = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-cli-flags-"));
+			try {
+				const bridge = [
+					bin(launcher),
+					"mcp",
+					"--root",
+					isolated,
+					"--log",
+					path.join(isolated, "service.log"),
+				];
+				const extra = spawnSync(process.execPath, [...bridge, "zod"], {
+					encoding: "utf8",
+				});
+				expect(extra.status).toBe(2);
+				expect(extra.stderr).toContain(
+					`usage: ${launcher} mcp [--secrets <file>]`,
+				);
+				expect(extra.stderr).not.toContain("<launcher>");
 
-			const badFlag = spawnSync(
-				process.execPath,
-				[bin(launcher), "mcp", "--no-such-flag"],
-				{ encoding: "utf8" },
-			);
-			expect(badFlag.status).toBe(2);
-			expect(badFlag.stderr).toContain(`usage: ${launcher} mcp`);
+				const badFlag = spawnSync(
+					process.execPath,
+					[...bridge, "--no-such-flag"],
+					{ encoding: "utf8" },
+				);
+				expect(badFlag.status).toBe(2);
+				expect(badFlag.stderr).toContain(`usage: ${launcher} mcp`);
+			} finally {
+				fs.rmSync(isolated, { recursive: true, force: true });
+			}
 
 			const help = spawnSync(process.execPath, [bin(launcher), "--help"], {
 				encoding: "utf8",
@@ -119,20 +139,56 @@ describe("<launcher> mcp, the launcher bin", () => {
 		});
 
 		it(`${launcher} mcp speaks MCP on a clean stdout`, async () => {
-			client = new Client({ name: "test", version: "1.0.0" });
-			const protocolErrors: Error[] = [];
-			client.onerror = (error) => protocolErrors.push(error);
-			await client.connect(
-				new StdioClientTransport({
-					command: process.execPath,
-					args: [bin(launcher), "mcp"],
-					env: { PATH: process.env.PATH ?? "" },
-					stderr: "ignore",
-				}),
-			);
-			const { tools } = await client.listTools();
-			expect(tools.map((tool) => tool.name)).toContain("session_open");
-			expect(protocolErrors).toEqual([]);
+			const service = await startMcpService(bundle);
+			try {
+				client = new Client({ name: "test", version: "1.0.0" });
+				const protocolErrors: Error[] = [];
+				client.onerror = (error) => protocolErrors.push(error);
+				await client.connect(new StdioClientTransport(service.bridgeOptions()));
+				const { tools } = await client.listTools();
+				expect(tools.map((tool) => tool.name)).toContain("environment_list");
+				expect(protocolErrors).toEqual([]);
+			} finally {
+				try {
+					await client?.close();
+				} finally {
+					await service.close();
+				}
+			}
 		});
+	}
+});
+
+it.each([
+	{ label: "0644", mode: 0o644, content: "{}", message: /0600|owner/ },
+	{
+		label: "malformed",
+		mode: 0o600,
+		content: "malformed-fixture-value",
+		message: /is not JSON/,
+	},
+])("prints a service refusal for a $label secrets file and exits 2", async ({
+	mode,
+	content,
+	message,
+}) => {
+	const service = await startMcpService(bundle);
+	try {
+		const secrets = path.join(service.directory, "secrets.json");
+		fs.writeFileSync(secrets, content, { mode });
+		fs.chmodSync(secrets, mode);
+		const args = service.bridgeOptions(["--secrets", "secrets.json"]);
+		const result = spawnSync(args.command, args.args, {
+			cwd: service.directory,
+			env: args.env,
+			timeout: 5000,
+			encoding: "utf8",
+		});
+		expect(result.status, result.stderr).toBe(2);
+		expect(result.stdout).toBe("");
+		expect(result.stderr).toMatch(message);
+		if (mode === 0o600) expect(result.stderr).not.toContain(content);
+	} finally {
+		await service.close();
 	}
 });
