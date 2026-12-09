@@ -220,9 +220,12 @@ such a session takes no `os`, `passthrough`, `profile` or `humanize`. A
 take-over can `hand_off` only when the running launch has a window, whoever
 launched it.
 
-**A session's pages.** A session owns the page it opened and every tab one
-of its pages opens, and nothing else: never the context's other tabs, which
-are the person's, or another agent's on the same environment. `tabs`, the
+**A session's pages.** A session that launched its browser, temporary or an
+environment, owns every tab in it, a tab opened with a modifier chord
+included, which has no opener. A take-over owns the page it opened and every
+tab one of its pages opens, and nothing else: never the context's other
+tabs, which are the person's. A tab belongs to one session, so a take-over's
+tab in an environment another session launched is the take-over's. `tabs`, the
 allowed-domains watcher and every tool act on those pages only. A tab's
 listeners are one group, removed when the tab closes or the session ends. A
 taken-over session's tabs stay open in the person's context when it ends,

@@ -390,6 +390,8 @@ export function createServer(
 		Page,
 		{ blocked?: string; disallowedCommits: number }
 	>();
+	/** How each tab leaves the one session it belongs to. */
+	const tabs = new WeakMap<Page, () => void>();
 
 	// Every result passes through redaction, so a secret the page shows back
 	// (a field's value in the snapshot, an echo in an error) reaches the model
@@ -557,7 +559,11 @@ export function createServer(
 		}
 	}
 
-	/** Give the holding an id and its first tab; one closing meanwhile is refused. */
+	/**
+	 * Give the holding an id and its first tab; one closing meanwhile is
+	 * refused. A session that owns its context owns every tab in it, since a
+	 * tab opened with a modifier chord has no opener and fires no popup.
+	 */
 	function admit(holding: Holding, page: Page, visible: boolean): Session {
 		const session = Object.assign(holding, {
 			id: randomUUID(),
@@ -566,38 +572,51 @@ export function createServer(
 			visible,
 		}) as Session;
 		sessions.set(session.id, session);
-		watch(session, page);
+		if (session.owned) {
+			const context = page.context();
+			session.resources.push(
+				listen(context, "page", (opened: Page) => watch(session, opened)),
+			);
+			for (const open of new Set([page, ...context.pages()]))
+				watch(session, open);
+		} else watch(session, page);
 		if (session.closing) throw closingError();
 		return session;
 	}
 
 	/**
-	 * A tab of the session's: the one it opened, or one its tabs opened, never
-	 * another of the context's. Its listeners are one resource, released when
-	 * the tab closes or the session does. The tool boundary applies to
-	 * committed documents, including subframes.
+	 * A tab of the session's: in a take-over, the one it opened or one its tabs
+	 * opened, never the person's. A tab belongs to one session, the last to
+	 * watch it: a take-over's tab in a context another session launched is
+	 * seen by that session first. Its listeners are one resource, released
+	 * when the tab closes, leaves, or the session ends. The tool boundary
+	 * applies to committed documents, including subframes.
 	 */
 	function watch(session: Session, page: Page): void {
 		if (session.closing) return;
+		tabs.get(page)?.();
 		const subscribed: Resource[] = [];
 		const group: Resource = {
 			release: () => {
+				if (tabs.get(page) === leave) tabs.delete(page);
 				for (const listener of subscribed.splice(0)) listener.release();
 			},
 		};
 		session.resources.push(group);
 		const on = (event: string, handler: (...args: never[]) => unknown) =>
 			subscribed.push(listen(page, event, handler));
-		on("popup", (opened: Page) => watch(session, opened));
+		if (!session.owned) on("popup", (opened: Page) => watch(session, opened));
 		session.pages.push(page);
-		on("close", () => {
+		const leave = () => {
 			session.pages = session.pages.filter((open) => open !== page);
 			if (session.page === page && session.pages.length) {
 				session.page = session.pages[session.pages.length - 1];
 			}
 			group.release();
 			forget(session, group);
-		});
+		};
+		tabs.set(page, leave);
+		on("close", leave);
 		const state: { blocked?: string; disallowedCommits: number } = {
 			disallowedCommits: 0,
 		};
