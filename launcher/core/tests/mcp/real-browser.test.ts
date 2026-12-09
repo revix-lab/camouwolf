@@ -585,46 +585,41 @@ describe("camouwolf mcp against the local browser", () => {
 		}
 	});
 
-	it("keeps the owner and takeover bridge tabs separate on the same environment", async () => {
+	it("refuses a second bridge on a held environment without changing its tabs", async () => {
 		const id = await createEnvironment();
 		const peer = await service.connect();
 		try {
 			const owner = await tool("session_open", { environment: id });
-			const takeover = await tool(
-				"session_open",
-				{ environment: id, take_over: true },
-				peer.client,
-			);
+			const args = { session_id: owner.session_id };
 			const ownerUrl = new URL("form", url).href;
-			const peerUrl = new URL("permissions", url);
-			peerUrl.hostname = "localhost";
-			await tool("navigate", { session_id: owner.session_id, url: ownerUrl });
-			const peerNavigation = await call(
-				"navigate",
-				{ session_id: takeover.session_id, url: peerUrl.href },
-				peer.client,
-			);
-			expect
-				.soft(peerNavigation)
-				.toMatchObject({ isError: false, json: { url: peerUrl.href } });
-			const ownerTabs = await tool("tabs", { session_id: owner.session_id });
-			const peerTabs = await tool(
-				"tabs",
-				{ session_id: takeover.session_id },
-				peer.client,
-			);
-			expect
-				.soft(ownerTabs.tabs.map(({ url }: { url: string }) => url))
-				.toEqual([ownerUrl]);
-			expect(peerTabs.tabs.map(({ url }: { url: string }) => url)).toEqual([
-				peerUrl.href,
+			await tool("navigate", { ...args, url: ownerUrl });
+			const before = await tool("tabs", args);
+			expect(before.tabs.map(({ url }: { url: string }) => url)).toEqual([
+				ownerUrl,
 			]);
+
+			expect
+				.soft(
+					await call(
+						"session_open",
+						{ environment: id, take_over: true },
+						peer.client,
+					),
+				)
+				.toMatchObject({ isError: true, json: { code: "held" } });
+			expect(await tool("tabs", args)).toEqual(before);
+			await tool("session_close", args);
+
+			const reopened = await tool(
+				"session_open",
+				{ environment: id },
+				peer.client,
+			);
 			await tool(
 				"session_close",
-				{ session_id: takeover.session_id },
+				{ session_id: reopened.session_id },
 				peer.client,
 			);
-			await tool("session_close", { session_id: owner.session_id });
 		} finally {
 			await peer.client.close();
 			await stopEnvironment(id);

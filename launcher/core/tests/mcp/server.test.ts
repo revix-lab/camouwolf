@@ -565,6 +565,7 @@ describe("camoucore-mcp tools", () => {
 				actionWaitMs: 130,
 				...(context && {
 					environments: {
+						hold: () => ({ release: () => undefined }),
 						open: async () => ({
 							context: context as unknown as BrowserContext,
 							visible: false,
@@ -614,15 +615,18 @@ describe("camoucore-mcp tools", () => {
 			expect(pageCalls("click")).toHaveLength(0);
 			releaseClick.resolve();
 			expect((await clicking).isError).toBe(false);
-			const closed =
-				mode === "takeover"
-					? await mcp.tool("session_close", args)
-					: await closing;
-			expect(closed).toMatchObject({ isError: false, json: { closed: true } });
 			expect(pageCalls("click")).toHaveLength(1);
-			if (tab) {
-				expect(tab.listenerCount("framenavigated")).toBe(0);
-				expect(tab.isClosed()).toBe(false);
+			if (mode === "takeover") {
+				await expect.poll(() => tab?.listenerCount("framenavigated")).toBe(0);
+				expect(tab?.isClosed()).toBe(false);
+				expect((await mcp.tool("tabs", args)).text).toContain(
+					"No open session",
+				);
+			} else {
+				expect(await closing).toMatchObject({
+					isError: false,
+					json: { closed: true },
+				});
 			}
 		} finally {
 			releaseClick.resolve();
@@ -912,6 +916,40 @@ describe("camoucore-mcp tools", () => {
 			expect(pageCalls("launch")).toEqual([]);
 		} finally {
 			cp.mockRestore();
+			if (copy) fs.rmSync(copy, { recursive: true, force: true });
+			fs.rmSync(source, { recursive: true, force: true });
+		}
+	});
+
+	it("retries removal through closeAll when preparing the profile and its rollback fail", async () => {
+		const source = makeProfile();
+		let copy: string | undefined;
+		const cp = vi
+			.spyOn(fs.promises, "cp")
+			.mockImplementationOnce(async (_, directory) => {
+				copy = String(directory);
+				await fs.promises.writeFile(path.join(copy, "Cookies"), "partial");
+				throw new Error("copy interrupted");
+			});
+		const rm = vi
+			.spyOn(fs.promises, "rm")
+			.mockRejectedValueOnce(new TypeError("fixture removal failure"));
+		const mcp = await connect({}, { profile: source, logger: vi.fn() });
+		try {
+			const result = await mcp.tool("session_open", { profile: true });
+			expect.soft(result).toMatchObject({
+				isError: true,
+				json: { message: "copy interrupted" },
+			});
+			if (!copy) throw new Error("Expected to have made a profile copy");
+			expect(fs.existsSync(copy)).toBe(true);
+			expect(pageCalls("launch")).toHaveLength(0);
+			await expect(mcp.closeAll()).resolves.toBe(true);
+			expect(fs.existsSync(copy)).toBe(false);
+		} finally {
+			cp.mockRestore();
+			rm.mockRestore();
+			await mcp.closeAll();
 			if (copy) fs.rmSync(copy, { recursive: true, force: true });
 			fs.rmSync(source, { recursive: true, force: true });
 		}

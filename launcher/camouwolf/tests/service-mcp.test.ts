@@ -27,7 +27,7 @@ import { attachIdentityLaunch } from "../src/utils.js";
 import { sleepingProcess } from "./browser-process-fixture.js";
 import { exit, identity } from "./environment-fixture.js";
 import { BUNDLE_EXE } from "./launch-host.js";
-import { deadline, serviceFixture } from "./service-fixture.js";
+import { ask, deadline, serviceFixture } from "./service-fixture.js";
 
 vi.mock("../../core/src/mcp/server.js", async (importActual) => {
 	const actual = await importActual<typeof mcp>();
@@ -277,37 +277,139 @@ it("retries a failed environment rollback on the service drain after permission 
 	expect(manager.state(id)).toBe("stopped");
 });
 
-it("moves ownership of the takeover tab and its domain watcher across bridges", async () => {
+function heldEnvironment(id: string) {
+	return {
+		isError: true,
+		json: {
+			code: "held",
+			message: `Another agent session is using environment ${id}: wait until it closes, then open again.`,
+		},
+	};
+}
+
+it("holds an environment across bridges and makes it available after release", async () => {
 	const { context, id } = await mockEnvironment();
 	await fixture.launch();
-	const { client: owner } = await connect([
-		"--allowed-domains",
-		"https://owner.invalid",
-	]);
-	const ownerSession = await call(owner, "session_open", { environment: id });
-	expect(ownerSession.isError, ownerSession.text).toBe(false);
+	const { client: owner } = await connect();
 	const { client: peer } = await connect();
-	const takeover = await call(peer, "session_open", {
+
+	const stopped = await call(peer, "session_open", {
 		environment: id,
 		take_over: true,
 	});
-	expect(takeover.isError, takeover.text).toBe(false);
+	expect(stopped).toMatchObject({ isError: true, json: { code: "state" } });
+	const ownerSession = await call(owner, "session_open", { environment: id });
+	expect(ownerSession.isError, ownerSession.text).toBe(false);
+	const args = { session_id: ownerSession.json.session_id };
+	const before = (await call(owner, "tabs", args)).json;
+	const pages = context.pages();
 
+	for (const take_over of [false, true]) {
+		const refused = await call(peer, "session_open", {
+			environment: id,
+			...(take_over && { take_over }),
+		});
+		expect.soft(refused).toMatchObject(heldEnvironment(id));
+	}
+	expect.soft((await call(owner, "tabs", args)).json).toEqual(before);
+	expect.soft(context.pages()).toEqual(pages);
+	expect((await call(owner, "session_close", args)).json).toEqual({
+		closed: true,
+	});
+
+	const reopened = await call(peer, "session_open", { environment: id });
+	expect(reopened.isError, reopened.text).toBe(false);
+});
+
+it("holds the environment before its permission grant has finished", async () => {
+	const { context, id } = await mockEnvironment();
+	const granting = Promise.withResolvers<void>();
+	const grant = Promise.withResolvers<void>();
+	const makeSession = context.newCDPSession.bind(context);
+	vi.spyOn(context, "newCDPSession").mockImplementationOnce(async () => {
+		granting.resolve();
+		await grant.promise;
+		return makeSession();
+	});
+	await fixture.launch();
+	const { client: owner } = await connect();
+	const { client: peer } = await connect();
+
+	const opening = call(owner, "session_open", { environment: id });
+	void opening.catch(() => undefined);
+	try {
+		await deadline(granting.promise, "the permission grant");
+		expect
+			.soft(
+				await call(peer, "session_open", { environment: id, take_over: true }),
+			)
+			.toMatchObject(heldEnvironment(id));
+		grant.resolve();
+		const opened = await opening;
+		expect(opened.isError, opened.text).toBe(false);
+		const tabs = await call(owner, "tabs", {
+			session_id: opened.json.session_id,
+		});
+		expect(tabs.json.tabs).toHaveLength(1);
+	} finally {
+		grant.resolve();
+		await opening.catch(() => undefined);
+	}
+});
+
+it("releases a busy takeover after its last action settles following disconnect", async () => {
+	const { context, id, manager } = await mockEnvironment("running");
+	const service = await fixture.launch();
+	const { client, transport } = await connect([
+		"--allowed-domains",
+		"https://fixture.invalid",
+	]);
+	const opened = await call(client, "session_open", {
+		environment: id,
+		take_over: true,
+	});
+	expect(opened.isError, opened.text).toBe(false);
 	const tab = context.pages().at(-1);
-	tab.commit("https://peer.invalid/");
-	const ownerTabs = await call(owner, "tabs", {
-		session_id: ownerSession.json.session_id,
+	const entered = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	fake.page.beforeClick = () => {
+		entered.resolve();
+		return finish.promise;
+	};
+	const clicking = call(client, "click", {
+		session_id: opened.json.session_id,
+		ref: "e2",
 	});
-	const peerTabs = await call(peer, "tabs", {
-		session_id: takeover.json.session_id,
-	});
-	expect
-		.soft(ownerTabs.json.tabs.map(({ url }: { url: string }) => url))
-		.toEqual(["about:blank"]);
-	expect
-		.soft(peerTabs.json.tabs.map(({ url }: { url: string }) => url))
-		.toEqual(["https://peer.invalid/"]);
-	expect(tab.url()).toBe("https://peer.invalid/");
+	void clicking.catch(() => undefined);
+	try {
+		await deadline(entered.promise, "the takeover click");
+		const pid = transport.pid;
+		if (!pid) throw new Error("Expected the bridge process to have a pid");
+		process.kill(pid, "SIGKILL");
+		await expect
+			.poll(() => fixture.logger.mock.calls.flat(), { timeout: 5000 })
+			.toContainEqual(
+				expect.stringContaining("a session it opened could not be released"),
+			);
+		expect(tab.listenerCount("framenavigated")).toBe(1);
+		finish.resolve();
+		await nextTurn();
+		expect(tab.listenerCount("framenavigated")).toBe(0);
+		expect(tab.isClosed()).toBe(false);
+		expect(manager.stop).not.toHaveBeenCalled();
+		expect(manager.stopAll).not.toHaveBeenCalled();
+		expect((await ask(service, "/api/health")).status).toBe(200);
+		const { client: peer } = await connect();
+		const reopened = await call(peer, "session_open", {
+			environment: id,
+			take_over: true,
+		});
+		expect(reopened.isError, reopened.text).toBe(false);
+	} finally {
+		finish.resolve();
+		await clicking.catch(() => undefined);
+		fake.page.beforeClick = undefined;
+	}
 });
 
 it("does not adopt a tab the person opens while a takeover is active", async () => {
@@ -421,11 +523,9 @@ it.each([
 			executable_path: BUNDLE_EXE,
 		});
 		await fixture.launch({ manager, headless: false });
-		const { client } = await connect();
-		expect(
-			(await call(client, "session_open", { environment: id, visible }))
-				.isError,
-		).toBe(false);
+		await expect(
+			manager.launch(id, { headless: !visible }),
+		).resolves.toMatchObject({ state: "running" });
 		expect(launch).toHaveBeenCalledWith(
 			expect.objectContaining({ headless: !visible }),
 		);
