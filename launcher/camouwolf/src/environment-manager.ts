@@ -77,6 +77,7 @@ export class EnvironmentError extends Error {
 			| "state"
 			| "moved"
 			| "in-use"
+			| "held"
 			| "invalid"
 			| "failed",
 		/** For stopAll: the environments that did not stop. */

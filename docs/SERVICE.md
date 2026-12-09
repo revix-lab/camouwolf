@@ -214,6 +214,10 @@ stopped environment through the manager and drives its context: the agent
 launched it, so the session owns it. If the environment is not stopped, the
 session is refused with its state, and the agent can wait, or open again with
 `take_over: true` to drive the context that runs, which it then does not own.
+An environment has at most one agent session at a time, across every bridge:
+a second `session_open` on it, with `take_over` or without, is refused with
+`held` (409), and the agent can wait and open again. The hold is the
+session's first resource, so nothing of a refused open is left behind.
 A changed host fact is refused with the keys to pass in `confirm_drift`, as
 the page's launch does. An environment has its own identity and launch, so
 such a session takes no `os`, `passthrough`, `profile` or `humanize`. A
@@ -224,22 +228,23 @@ launched it.
 environment, owns every tab in it, a tab opened with a modifier chord
 included, which has no opener. A take-over owns the page it opened and every
 tab one of its pages opens, and nothing else: never the context's other
-tabs, which are the person's. A tab belongs to one session, so a take-over's
-tab in an environment another session launched is the take-over's. `tabs`, the
+tabs, which are the person's. `tabs`, the
 allowed-domains watcher and every tool act on those pages only. A tab's
 listeners are one group, removed when the tab closes or the session ends. A
 taken-over session's tabs stay open in the person's context when it ends,
 with nothing of the session left on them.
 
 **What a session holds.** Every resource a session acquires is registered on
-it as it is acquired, from `session_open`'s first step: a profile copy, a
-browser, an environment's launch, the listeners on its context and on each
-tab. It is given back only by the session's one release, which:
+it as it is acquired, from `session_open`'s first step: an environment's
+hold, a profile copy's directory as soon as it is made, a browser, an
+environment's launch, the listeners on its context and on each tab. It is
+given back only by the session's one release, which:
 1. waits for a `session_open` still under way, which is using what it
    acquired (a launch writes to its profile copy) and gives up at its next
    step, then, up to 2.5 s, for the session's tool calls under way (a take-over
    whose call still runs releases nothing and fails, so its watcher stays on
-   the person's tab);
+   the person's tab; closing, it takes no new call, and its last call
+   settling finishes the release by itself);
 2. releases every resource, last acquired first, each forgotten only once
    released, until none is left, one acquired meanwhile included;
 3. waits again for the calls, which closing an owned browser ends;
@@ -295,8 +300,7 @@ context the agent took over is the person's, and is granted nothing.
   keeps their launch when the agent leaves.
 - An environment the person launched and an agent took over keeps running
   when the agent leaves. One the agent launched stops when its session ends,
-  as it does when the person stops it from the page: its sessions then end,
-  including another agent's take-over of it.
+  as it does when the person stops it from the page: its session then ends.
 - Closing a server instance's sessions refuses new `session_open` calls,
   releases every holding, opened or still opening, then waits for the opens
   under way, each of which then finds itself closing and releases what it
@@ -406,7 +410,7 @@ An error is `{error: {code, message}}`:
 | 404 | `route`; `missing`: no environment has that id. Stopping an unknown id does nothing. |
 | 405 | `method` |
 | 408 | `timeout`: the headers or body did not arrive within the deadline. |
-| 409 | `state`, `in-use`, `moved` |
+| 409 | `state`, `in-use`, `moved`, `held` |
 | 413 | `too-large` |
 | 500 | `failed`, with the manager's message; `internal`, fixed. |
 

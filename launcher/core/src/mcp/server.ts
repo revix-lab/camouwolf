@@ -99,33 +99,24 @@ const PROFILE_SKIP = new Set([
  */
 async function copyProfile(
 	source: string,
+	copy: string,
 	closing: () => boolean,
-): Promise<string> {
+): Promise<void> {
 	const marker = "Local State";
 	if (!(await fs.promises.stat(path.join(source, marker)).catch(() => null))) {
 		throw new Error(
 			`${source} has no ${marker}, so it is not a Chromium profile directory.`,
 		);
 	}
-	// mkdtemp makes the directory 0700: the copy holds the person's cookies.
-	const copy = await fs.promises.mkdtemp(
-		path.join(os.tmpdir(), "camoucore-mcp-profile-"),
-	);
-	try {
-		// Asynchronous, so a large profile holds no one else up; stopped by a
-		// shutdown, which must not wait on it, nor leave it behind.
-		await fs.promises.cp(source, copy, {
-			recursive: true,
-			filter: (from) => {
-				if (closing()) throw new Error("The server is closing.");
-				return !PROFILE_SKIP.has(path.basename(from));
-			},
-		});
-		return copy;
-	} catch (error) {
-		await fs.promises.rm(copy, { recursive: true, force: true });
-		throw error;
-	}
+	// Asynchronous, so a large profile holds no one else up; stopped by a
+	// shutdown, which must not wait on it.
+	await fs.promises.cp(source, copy, {
+		recursive: true,
+		filter: (from) => {
+			if (closing()) throw new Error("The server is closing.");
+			return !PROFILE_SKIP.has(path.basename(from));
+		},
+	});
 }
 
 /**
@@ -216,6 +207,11 @@ export interface EnvironmentSession {
 
 /** Sessions on saved environments, which a launcher's service provides. */
 export interface EnvironmentSessions {
+	/**
+	 * Hold the environment for one agent session, across every bridge; refused
+	 * while another session holds it.
+	 */
+	hold(id: string): { release(): void };
 	/**
 	 * Launch a stopped environment for a session, or with `takeOver` hold the
 	 * one running; one not stopped is refused otherwise.
@@ -335,13 +331,6 @@ type Content =
 	| { type: "text"; text: string }
 	| { type: "image"; data: string; mimeType: string };
 export type ToolResult = { content: Content[]; isError?: boolean };
-
-/**
- * How each tab leaves the one session it belongs to. Process-wide: the
- * service runs a server per bridge, and two bridges' sessions see the same
- * tabs of a shared environment.
- */
-const tabs = new WeakMap<Page, () => void>();
 
 export function createServer(
 	launcher: Launcher,
@@ -497,17 +486,16 @@ export function createServer(
 	 * last-first, each forgotten only once released, until none is left: one
 	 * acquired meanwhile is released too. It is done, and forgotten, only once
 	 * all that settled; a failure is logged and kept for session_close or the
-	 * next closeAll to retry.
+	 * next closeAll to retry, and a busy one finishes when its calls do.
 	 */
 	function release(holding: Holding): Promise<void> {
 		holding.closing = true;
 		if (holding.releasing) return holding.releasing;
-		const busy = () =>
-			new Error("A tool call on this session is still running.");
+		const busy = new Error("A tool call on this session is still running.");
 		// Recorded before anything runs: an event it fires joins this attempt.
 		const attempt = Promise.resolve().then(async () => {
 			await holding.setup;
-			if (!(await settled(holding)) && !holding.owned) throw busy();
+			if (!(await settled(holding)) && !holding.owned) throw busy;
 			for (
 				let resource = holding.resources.at(-1);
 				resource;
@@ -517,7 +505,7 @@ export function createServer(
 				forget(holding, resource);
 			}
 			// An owned browser's close ended its calls.
-			if (!(await settled(holding))) throw busy();
+			if (!(await settled(holding))) throw busy;
 			holdings.delete(holding);
 			if ("id" in holding) sessions.delete((holding as Session).id);
 		});
@@ -532,6 +520,12 @@ export function createServer(
 				logger(
 					`${holding.label}:${id} could not be released: ${error instanceof Error ? error.name : typeof error}`,
 				);
+				// Closing, it admits no new call, so its last one settling
+				// finishes the release, with no other trigger needed.
+				if (error === busy)
+					void Promise.allSettled([...holding.actions])
+						.then(() => release(holding))
+						.catch(() => undefined);
 			},
 		);
 		return attempt;
@@ -591,19 +585,15 @@ export function createServer(
 
 	/**
 	 * A tab of the session's: in a take-over, the one it opened or one its tabs
-	 * opened, never the person's. A tab belongs to one session, the last to
-	 * watch it: a take-over's tab in a context another session launched is
-	 * seen by that session first. Its listeners are one resource, released
-	 * when the tab closes, leaves, or the session ends. The tool boundary
-	 * applies to committed documents, including subframes.
+	 * opened, never the person's. Its listeners are one resource, released
+	 * when the tab closes or the session ends. The tool boundary applies to
+	 * committed documents, including subframes.
 	 */
 	function watch(session: Session, page: Page): void {
 		if (session.closing) return;
-		tabs.get(page)?.();
 		const subscribed: Resource[] = [];
 		const group: Resource = {
 			release: () => {
-				if (tabs.get(page) === leave) tabs.delete(page);
 				for (const listener of subscribed.splice(0)) listener.release();
 			},
 		};
@@ -612,16 +602,14 @@ export function createServer(
 			subscribed.push(listen(page, event, handler));
 		if (!session.owned) on("popup", (opened: Page) => watch(session, opened));
 		session.pages.push(page);
-		const leave = () => {
+		on("close", () => {
 			session.pages = session.pages.filter((open) => open !== page);
 			if (session.page === page && session.pages.length) {
 				session.page = session.pages[session.pages.length - 1];
 			}
 			group.release();
 			forget(session, group);
-		};
-		tabs.set(page, leave);
-		on("close", leave);
+		});
 		const state: { blocked?: string; disallowedCommits: number } = {
 			disallowedCommits: 0,
 		};
@@ -776,7 +764,8 @@ export function createServer(
 						"`passthrough`, `profile` or `humanize`. One that is not stopped " +
 						"is refused unless `take_over` is true, which drives its running browser in a new " +
 						"tab and leaves it running afterwards; one this session launches stops when the " +
-						"session ends. A launch refused for a changed host fact names the keys to pass in " +
+						"session ends. One another agent session is using is refused as `held`: wait " +
+						"and open again. A launch refused for a changed host fact names the keys to pass in " +
 						"`confirm_drift`."
 					: ""),
 			inputSchema: {
@@ -839,10 +828,12 @@ export function createServer(
 				let copy: string | undefined;
 				if (args.profile) {
 					if (!profile) throw new Error("No profile is configured.");
-					copy = await copyProfile(profile, () => holding.closing);
-					const dir = copy;
-					// It holds the person's cookies: a failed removal keeps the
-					// session, for a retry.
+					// mkdtemp makes the directory 0700: the copy holds the person's
+					// cookies. Registered as made, so a failed copy or removal
+					// keeps it for a retry.
+					const dir = await fs.promises.mkdtemp(
+						path.join(os.tmpdir(), "camoucore-mcp-profile-"),
+					);
 					acquire(holding, {
 						release: () =>
 							fs.promises.rm(dir, {
@@ -852,6 +843,8 @@ export function createServer(
 								retryDelay: 200,
 							}),
 					});
+					await copyProfile(profile, dir, () => holding.closing);
+					copy = dir;
 				}
 				if (holding.closing) throw closingError();
 				const launched = await launcher.NewBrowser(browserType, {
@@ -910,6 +903,9 @@ export function createServer(
 		return setUp(
 			holding,
 			async () => {
+				// Held, or refused, before anything else: one agent session per
+				// environment, so its tabs are never contended.
+				acquire(holding, service.hold(args.environment as string));
 				const held = await service.open(args.environment as string, {
 					visible: args.visible ?? false,
 					takeOver: args.take_over ?? false,

@@ -161,8 +161,19 @@ function environmentSessions(
 	logger: (line: string) => void,
 ): EnvironmentSessions {
 	const id = new RegExp(`^${ID}$`);
+	// Two agent sessions on one context would contend for its tabs.
+	const held = new Set<string>();
 	return {
 		explain: (error) => asApiError(error, logger),
+		hold(environmentId) {
+			if (held.has(environmentId))
+				throw new EnvironmentError(
+					`Another agent session is using environment ${environmentId}: wait until it closes, then open again.`,
+					"held",
+				);
+			held.add(environmentId);
+			return { release: () => void held.delete(environmentId) };
+		},
 		async open(environmentId, { visible, takeOver, confirmDrift }) {
 			if (!id.test(environmentId))
 				throw new EnvironmentError(

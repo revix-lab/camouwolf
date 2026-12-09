@@ -160,6 +160,7 @@ const STATUS: Record<EnvironmentError["code"], number> = {
 	missing: 404,
 	state: 409,
 	"in-use": 409,
+	held: 409,
 	moved: 409,
 	failed: 500,
 };
