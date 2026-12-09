@@ -15,8 +15,10 @@ GPU, fonts, locale, timezone -- from a model of real-world traffic, checks that
 its parts agree, and hands it to the browser. The browser answers with it from
 C++, so a page sees one consistent machine and no injected script.
 
-This repository is a hard fork for local use on an Apple Silicon Mac. It builds
-macOS arm64 only and publishes no packages or browser releases.
+This repository is a hard fork of
+[CamouBrowser/camouwolf](https://github.com/CamouBrowser/camouwolf), for local
+use on an Apple Silicon Mac. It builds macOS arm64 only and publishes no
+packages or browser releases.
 
 **It claims Chromium, not Chrome.** The browser sends Chromium's own brand list
 (`Chromium` and one GREASE entry) and offers only local speech voices. Emulating

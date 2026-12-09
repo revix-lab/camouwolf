@@ -3,7 +3,7 @@
 
 Single source of truth:
 
-    browser/assets/DCodeBrowserLogo.svg     (traced from the chosen artwork; cropped to it)
+    browser/assets/DCodeBrowserLogo.svg     (the mark, plate included; its viewBox is the plate)
 
 Destination, committed:
 
@@ -24,8 +24,8 @@ verified against the pinned tag's theme_resources.grd, chrome_unscaled_resources
     non-linux paths are kept in sync anyway so a future macOS/Windows target
     does not ship a half-rebranded tree.
   * product_logo_name_22*.png are deliberately NOT generated: they are the
-    horizontal "Chromium" wordmark, not the mark, and squeezing a portrait
-    silhouette into a 22px-tall name plate produces mush. See the README note.
+    horizontal "Chromium" wordmark, not the mark, and squeezing the mark into
+    a 22px-tall name plate produces mush. See the README note.
 
 Usage:
     python3 browser/scripts/generate-branding.py           # write everything
@@ -49,9 +49,13 @@ BROWSER_DIR = SCRIPT_DIR.parent
 SOURCE_SVG = BROWSER_DIR / "assets" / "DCodeBrowserLogo.svg"
 BRANDING_DIR = BROWSER_DIR / "branding"
 
-# Fraction of each edge left empty. None: the mark's viewBox is cropped to the
-# art, and every pixel of an icon is better spent on the wolf than on padding.
+# Fraction of each edge left empty. None by default: the plate is the mark's
+# whole viewBox, and every pixel of an icon is better spent on the mark.
 MARGIN = 0.0
+
+# macOS draws app icons on Apple's grid: the plate is 824 of 1024 px, centred
+# in transparent padding. Without it the icon looks oversized in the Dock.
+ICNS_MARGIN = (1024 - 824) / 2 / 1024
 
 # Sizes packed into the Windows .ico and the macOS .icns.
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -60,10 +64,8 @@ ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 # the tree still #includes it, but a drop-in replacement should stay drop-in.
 XPM_SYMBOL = "linux_icon_chromium_32_xpm"
 
-# The silhouette's fill, the colour the one-colour XPM uses. Asserted against the
-# SVG at run time rather than trusted, so a recoloured logo cannot leave the XPM
-# behind.
-FLAT_FILL = "#7B8DE4"
+# One character per XPM palette entry, after the transparent " ".
+XPM_KEYS = ".+@#$%&*=-;:>,<"
 
 # Every PNG in the branding tree, as {path relative to chrome/app/theme/: size}.
 BRANDING_PNGS = {
@@ -74,8 +76,8 @@ BRANDING_PNGS = {
     "chromium/product_logo_64.png": 64,
     "chromium/product_logo_128.png": 128,
     "chromium/product_logo_256.png": 256,
-    # IDR_STATUS_TRAY_ICON (macOS only). The camo tints are too close to the
-    # base to show at 22px, so the mark reads as one colour there as-is.
+    # IDR_STATUS_TRAY_ICON (macOS only). Background mode does not set it as a
+    # template image, so the full-colour mark shows as drawn.
     "chromium/product_logo_22_mono.png": 22,
     # is_linux takes these for IDR_PRODUCT_LOGO_{64,128,256} and the installer.
     "chromium/linux/product_logo_24.png": 24,
@@ -102,12 +104,12 @@ BRANDING_PNGS = {
 # --------------------------------------------------------------- rendering
 
 
-def _square_png(size: int) -> bytes:
+def _square_png(size: int, margin: float = MARGIN) -> bytes:
     """Render the mark centred on a transparent `size`x`size` RGBA canvas."""
     import cairosvg
     from PIL import Image
 
-    box = max(1, int(round(size * (1 - 2 * MARGIN))))
+    box = max(1, int(round(size * (1 - 2 * margin))))
     # Fit the longer side of the viewBox to the box; cairosvg keeps the aspect.
     src_w, src_h = _viewbox()
     fit = {"output_height": box} if src_h >= src_w else {"output_width": box}
@@ -129,10 +131,10 @@ def _square_png(size: int) -> bytes:
     return buf.getvalue()
 
 
-def _square_image(size: int):
+def _square_image(size: int, margin: float = MARGIN):
     from PIL import Image
 
-    return Image.open(io.BytesIO(_square_png(size))).convert("RGBA")
+    return Image.open(io.BytesIO(_square_png(size, margin))).convert("RGBA")
 
 
 def _viewbox() -> tuple[float, float]:
@@ -155,16 +157,14 @@ def _square_svg(extent: int) -> bytes:
     source = SOURCE_SVG.read_text()
     src_w, src_h = _viewbox()
 
-    if FLAT_FILL.lower() not in source.lower():
-        raise SystemExit(
-            f"ERROR: {SOURCE_SVG.name} is not filled with {FLAT_FILL}. "
-            "Set FLAT_FILL in generate-branding.py to the logo's fill."
-        )
-
-    # Every layer: the silhouette and the camo paths over it.
-    body = re.findall(r"<path\b.*?/>", source, re.S)
+    # Every element of the mark, in order, without its comments.
+    inner = re.search(r"<svg\b[^>]*>(.*)</svg>", source, re.S)
+    if not inner:
+        raise SystemExit(f"ERROR: no <svg> element in {SOURCE_SVG}")
+    content = re.sub(r"<!--.*?-->", "", inner.group(1), flags=re.S)
+    body = [line.strip() for line in content.splitlines() if line.strip()]
     if not body:
-        raise SystemExit(f"ERROR: no <path> in {SOURCE_SVG}")
+        raise SystemExit(f"ERROR: nothing drawn in {SOURCE_SVG}")
 
     box = extent * (1 - 2 * MARGIN)
     scale = min(box / src_w, box / src_h)
@@ -180,24 +180,43 @@ def _square_svg(extent: int) -> bytes:
     ).encode()
 
 
-def _xpm(size: int) -> bytes:
-    """Two-colour XPM: transparent plus the flat fill, alpha thresholded at 50%.
+def _fills() -> list[str]:
+    """The mark's fill colours, in the order the SVG first uses them."""
+    import re
 
-    XPM is an indexed format with a single fully-transparent entry and no
-    partial alpha, so a hard edge is the only faithful option -- there is no
-    background here to pre-blend the anti-aliased pixels against.
+    fills = re.findall(r'fill="(#[0-9A-Fa-f]{6})"', SOURCE_SVG.read_text())
+    palette = list(dict.fromkeys(f.upper() for f in fills))
+    if not palette:
+        raise SystemExit(f"ERROR: no #RRGGBB fill in {SOURCE_SVG}")
+    if len(palette) > len(XPM_KEYS):
+        raise SystemExit(f"ERROR: {len(palette)} fills; the XPM has keys for {len(XPM_KEYS)}")
+    return palette
+
+
+def _xpm(size: int) -> bytes:
+    """Indexed XPM: transparent plus the mark's own fills, nearest colour per pixel.
+
+    XPM has a single fully-transparent entry and no partial alpha, so alpha is
+    thresholded at 50% and each anti-aliased pixel takes the nearest fill --
+    there is no background here to pre-blend it against.
     """
     import numpy as np
 
-    alpha = np.asarray(_square_image(size))[..., 3]
+    palette = _fills()
+    rgb = np.array([[int(c[i : i + 2], 16) for i in (1, 3, 5)] for c in palette])
+    image = np.asarray(_square_image(size)).astype(int)
+    nearest = np.abs(image[..., None, :3] - rgb).sum(axis=-1).argmin(axis=-1)
     lines = [
         "/* XPM */",
         f"static char * {XPM_SYMBOL}[] = {{",
-        f'"{size} {size} 2 1",',
+        f'"{size} {size} {len(palette) + 1} 1",',
         '" \tc None",',
-        f'".\tc {FLAT_FILL}",',
+        *(f'"{key}\tc {colour}",' for key, colour in zip(XPM_KEYS, palette)),
     ]
-    rows = ["".join("." if px >= 128 else " " for px in row) for row in alpha]
+    rows = [
+        "".join(XPM_KEYS[k] if a >= 128 else " " for k, a in zip(keys, alpha))
+        for keys, alpha in zip(nearest, image[..., 3])
+    ]
     for i, row in enumerate(rows):
         end = "};" if i == len(rows) - 1 else ","
         lines.append(f'"{row}"{end}')
@@ -219,7 +238,7 @@ def _icns() -> bytes:
 
     buf = io.BytesIO()
     # Pillow's ICNS writer derives the whole ladder from a 1024px master.
-    _square_image(1024).save(buf, format="ICNS")
+    _square_image(1024, ICNS_MARGIN).save(buf, format="ICNS")
     return buf.getvalue()
 
 

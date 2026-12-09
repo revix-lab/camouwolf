@@ -45,8 +45,13 @@ not ship Chromium's icon. The macOS `Assets.car` / `AppIcon.icon`
 bundle is **not** generated — it needs Xcode's `actool` — so a real macOS
 release still needs that step added.
 
+`app.icns` follows Apple's icon grid: the plate is 824 of 1024 px, centred in
+transparent padding, so it sits at the size of other Dock icons. Every other
+icon is the plate edge to edge. The XPM is indexed: each pixel takes the
+nearest of the mark's own fills.
+
 ## Deliberately absent
 
 `product_logo_name_22.png` and `product_logo_name_22_white.png` — the horizontal
-"Chromium" *wordmark*, not the mark. A portrait silhouette scaled into a 22px
-name plate is unreadable, and on Linux nothing references them.
+"Chromium" *wordmark*, not the mark. The mark scaled into a 22px name plate
+is unreadable, and on Linux nothing references them.
