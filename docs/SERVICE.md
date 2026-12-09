@@ -198,7 +198,9 @@ has ended; any failure before the 200 is exit 1.
 as the page does, with the same body shapes and refusals (`state`, `moved`,
 `in-use`, `invalid`, an unknown id). An environment is shown as the page
 shows it, its proxy without the password: an agent can set a password and
-never read one. `environment_launch` launches for the person, as the page's
+never read one. `canvasNoise` (off by default) is set at create, or by
+update while stopped, and shown as a boolean; the environment's farbling
+token never leaves the store ([ENVIRONMENTS.md](ENVIRONMENTS.md)). `environment_launch` launches for the person, as the page's
 button does; a session on an environment is `session_open` with
 `environment`. Errors follow the API's rule: a manager refusal keeps its
 message and code (`state`, `moved`, `in-use`, `invalid`, `failed`), and
@@ -432,8 +434,8 @@ Every endpoint but `POST /api/session` needs the token. Bodies are JSON.
 | `POST /api/session/code` | | `{code}`: a one-time code for the token. |
 | `POST /api/session` | | Body `{code}`. `{token}` once per code; 401 `code` otherwise. No token needed. |
 | `GET /api/environments` | `list()` | `{environments, unreadable}` |
-| `POST /api/environments` | `create` | 201, the environment. Body `{name, proxy, memo?, os?, locale?, window?}`; `proxy` is a proxy or `false`. |
-| `PATCH /api/environments/:id` | `update` | The environment. Body `{name?, memo?, proxy?}`. |
+| `POST /api/environments` | `create` | 201, the environment. Body `{name, proxy, memo?, os?, locale?, window?, canvasNoise?}`; `proxy` is a proxy or `false`. |
+| `PATCH /api/environments/:id` | `update` | The environment. Body `{name?, memo?, proxy?, canvasNoise?}`; `proxy` and `canvasNoise` only while stopped. |
 | `DELETE /api/environments/:id` | `delete` | 204 |
 | `POST /api/environments/:id/check` | `check` | The exit check. |
 | `POST /api/environments/:id/launch` | `launch` | `{state, exit}`, or `{needsConfirm: keys}`. Body `{confirmDrift?}`. |

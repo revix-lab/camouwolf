@@ -344,13 +344,13 @@ function registerEnvironmentTools(
 	);
 	tool<z.infer<typeof createBody>>(
 		"environment_create",
-		"Save a new environment: a name, a proxy (or false for a direct connection) and optionally an OS, locale and window. Its identity is drawn at its proxy's exit.",
+		"Save a new environment: a name, a proxy (or false for a direct connection) and optionally an OS, locale, window and canvasNoise. Its identity is drawn at its proxy's exit. canvasNoise (default false) farbles the canvas on this Mac's OS too: environments on one Mac then differ, but a page may see the farbling.",
 		createBody.shape,
 		async (body) => shown(await manager.create(body)),
 	);
 	tool<{ id: string } & z.infer<typeof updateBody>>(
 		"environment_update",
-		"Change an environment's name or memo at any time, or its proxy while it is stopped. A proxy without a password keeps the saved one for the same account; an exit in another region is refused.",
+		"Change an environment's name or memo at any time, or its proxy or canvasNoise while it is stopped. A proxy without a password keeps the saved one for the same account; an exit in another region is refused.",
 		{ id, ...updateBody.shape },
 		async ({ id: environment, ...patch }) =>
 			shown(await manager.update(environment, patch)),

@@ -185,6 +185,7 @@ export const createBody = z
 		os: z.union([z.string(), z.array(z.string())]).optional(),
 		locale: z.union([z.string(), z.array(z.string())]).optional(),
 		window: z.tuple([z.number().int(), z.number().int()]).optional(),
+		canvasNoise: z.boolean().optional(),
 	})
 	.strict();
 export const updateBody = z
@@ -192,6 +193,7 @@ export const updateBody = z
 		name: z.string().optional(),
 		memo: z.string().optional(),
 		proxy: proxyBody.optional(),
+		canvasNoise: z.boolean().optional(),
 	})
 	.strict();
 export const launchBody = z

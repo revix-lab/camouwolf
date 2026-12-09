@@ -27,6 +27,17 @@ export interface Environment {
 	/** `false` is direct. The password is kept: the file is the owner's alone. */
 	proxy: ProxyConfig | false;
 	identity: SavedIdentity;
+	/**
+	 * Farble the canvas on the host's OS too (ci/tribal-rules.yml:
+	 * no-readback-noise). A record saved before the switch existed has it off.
+	 */
+	canvasNoise: boolean;
+	/**
+	 * The environment's own farbling token, 128 random bits, made when the
+	 * switch is first turned on and kept: every launch farbles the same way, as
+	 * a real canvas is stable on one machine. It never leaves the store.
+	 */
+	canvasToken?: string;
 }
 
 /** An environment that could not be read, reported on its own. */
@@ -40,6 +51,8 @@ export const storeDeps = { rename: fs.rename };
 
 const ENVIRONMENT_FILE = "environment.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** farblingToken()'s shape: 128 bits in hex. */
+const FARBLING_TOKEN = /^[0-9a-f]{32}$/;
 const STAGING =
 	/^\.new-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -131,7 +144,10 @@ export class EnvironmentStore {
 	 * no environment; the staging directory is removed.
 	 */
 	async create(
-		fields: Pick<Environment, "name" | "memo" | "proxy" | "identity">,
+		fields: Pick<
+			Environment,
+			"name" | "memo" | "proxy" | "identity" | "canvasNoise" | "canvasToken"
+		>,
 	): Promise<{ environment: Environment; warning?: string }> {
 		const environment: Environment = {
 			version: 1,
@@ -142,6 +158,10 @@ export class EnvironmentStore {
 			lastUsedAt: null,
 			proxy: fields.proxy,
 			identity: fields.identity,
+			canvasNoise: fields.canvasNoise,
+			...(fields.canvasToken === undefined
+				? {}
+				: { canvasToken: fields.canvasToken }),
 		};
 		checkEnvironment(environment, environment.id);
 		await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
@@ -363,6 +383,15 @@ function checkEnvironment(value: unknown, id: string): Environment {
 		if (typeof value[field] !== "string") throw invalid(field);
 	if (value.lastUsedAt !== null && typeof value.lastUsedAt !== "string")
 		throw invalid("lastUsedAt");
+	value.canvasNoise ??= false;
+	if (typeof value.canvasNoise !== "boolean") throw invalid("canvasNoise");
+	if (
+		value.canvasToken === undefined
+			? value.canvasNoise
+			: typeof value.canvasToken !== "string" ||
+				!FARBLING_TOKEN.test(value.canvasToken)
+	)
+		throw invalid("canvasToken");
 	if (value.proxy !== false) {
 		if (!isPlainObject(value.proxy)) throw invalid("proxy");
 		try {

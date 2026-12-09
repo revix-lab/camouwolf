@@ -33,6 +33,7 @@ import {
 	type ExitCheck,
 	type IdentityLaunch,
 	identityLaunchOf,
+	utilsDeps,
 } from "./utils.js";
 import { isPlainObject } from "./values.js";
 
@@ -48,9 +49,9 @@ export interface EnvironmentEvent {
 	change?: "created" | "updated" | "deleted";
 }
 
-/** An environment as it may be shown: its proxy without the password. */
+/** An environment as it may be shown: its proxy without the password, no canvas token. */
 export interface EnvironmentSummary
-	extends Omit<Environment, "proxy" | "identity"> {
+	extends Omit<Environment, "proxy" | "identity" | "canvasToken"> {
 	proxy: Omit<ProxyConfig, "password"> | false;
 	os: string;
 	exit: Environment["identity"]["exit"];
@@ -183,8 +184,14 @@ export class EnvironmentManager extends EventEmitter {
 		name,
 		memo = "",
 		proxy: given,
+		canvasNoise = false,
 		...identityOptions
-	}: { name: string; memo?: string; proxy: ProxyConfig | false } & Omit<
+	}: {
+		name: string;
+		memo?: string;
+		proxy: ProxyConfig | false;
+		canvasNoise?: boolean;
+	} & Omit<
 		CreateIdentityOptions,
 		"proxy" | "executable_path"
 	>): Promise<EnvironmentSummary> {
@@ -205,6 +212,8 @@ export class EnvironmentManager extends EventEmitter {
 				memo,
 				proxy,
 				identity,
+				canvasNoise,
+				...(canvasNoise ? { canvasToken: utilsDeps.farblingToken() } : {}),
 			});
 			this.announce(environment.id, "stopped", undefined, warning, "created");
 			return this.summary(environment);
@@ -212,22 +221,35 @@ export class EnvironmentManager extends EventEmitter {
 	}
 
 	/**
-	 * Change the name or memo at any time, and the proxy only when stopped: a
-	 * missing password keeps the saved one for the same account, `false` is
-	 * direct, and an exit in another region is refused.
+	 * Change the name or memo at any time, and the proxy or canvas switch only
+	 * when stopped: a missing password keeps the saved one for the same
+	 * account, `false` is direct, and an exit in another region is refused.
+	 * The canvas token, once made, is kept across turning the switch off and on.
 	 */
 	update(
 		id: string,
-		patch: { name?: string; memo?: string; proxy?: ProxyConfig | false },
+		patch: {
+			name?: string;
+			memo?: string;
+			proxy?: ProxyConfig | false;
+			canvasNoise?: boolean;
+		},
 	): Promise<EnvironmentSummary> {
 		return this.accept(async () => {
 			const lifecycle = this.lifecycle(id);
 			if (patch.proxy !== undefined)
 				this.requireStopped(id, lifecycle, "change its proxy");
+			if (patch.canvasNoise !== undefined)
+				this.requireStopped(id, lifecycle, "change its canvas");
 			return this.queue(id, lifecycle, async () => {
 				const environment = await this.read(id);
 				if (patch.name !== undefined) environment.name = patch.name;
 				if (patch.memo !== undefined) environment.memo = patch.memo;
+				if (patch.canvasNoise !== undefined) {
+					environment.canvasNoise = patch.canvasNoise;
+					if (patch.canvasNoise)
+						environment.canvasToken ??= utilsDeps.farblingToken();
+				}
 				if (patch.proxy !== undefined) {
 					const proxy = acceptedProxy(patch.proxy, environment.proxy);
 					const exit = await guarded(proxy, "Could not look up the exit", () =>
@@ -473,6 +495,9 @@ export class EnvironmentManager extends EventEmitter {
 			guarded(environment.proxy, "The browser did not start", () =>
 				this.launchEnvironment({
 					identity: environment.identity,
+					...(environment.canvasNoise
+						? { config: { "canvas:farblingToken": environment.canvasToken } }
+						: {}),
 					proxy: environment.proxy,
 					persistent_context: true,
 					user_data_dir: userDataDir,
@@ -679,8 +704,17 @@ export class EnvironmentManager extends EventEmitter {
 
 	/** The declared fields only: a stored record's other properties stay in its file. */
 	private summary(environment: Environment): EnvironmentSummary {
-		const { version, id, name, memo, createdAt, lastUsedAt, proxy, identity } =
-			environment;
+		const {
+			version,
+			id,
+			name,
+			memo,
+			createdAt,
+			lastUsedAt,
+			proxy,
+			identity,
+			canvasNoise,
+		} = environment;
 		const { ip, country, timezone, checkedAt } = identity.exit;
 		return {
 			version,
@@ -689,6 +723,7 @@ export class EnvironmentManager extends EventEmitter {
 			memo,
 			createdAt,
 			lastUsedAt,
+			canvasNoise,
 			proxy: shownProxy(proxy),
 			os: identity.os,
 			exit: { ip, country, timezone, checkedAt },

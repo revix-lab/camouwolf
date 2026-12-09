@@ -2589,11 +2589,16 @@ export const PER_LAUNCH_KEYS: readonly string[] = [
 	"network:ipv4Only",
 ];
 
-/** The keys `config` may still set beside `identity`: the browser's, not the machine's. */
+/**
+ * The keys `config` may still set beside `identity`: the browser's, not the
+ * machine's, and the canvas farbling token, which an environment that farbles
+ * on the host's OS keeps as its own and gives every launch.
+ */
 const IDENTITY_FREE_KEYS: ReadonlySet<string> = new Set([
 	...BROWSER_KEYS,
 	"certificates",
 	"certificatePaths",
+	"canvas:farblingToken",
 ]);
 
 function checkIdentityVersion(identity: SavedIdentity): void {
