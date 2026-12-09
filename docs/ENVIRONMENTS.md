@@ -76,6 +76,9 @@ browser. Accepted operations run one at a time, in order.
 | `check` | any | `checkExit` through the environment's proxy. |
 | `delete` | stopped | Refused (`in-use`) while a browser holds the profile. |
 
+An id the store does not hold is `missing`; stopping one does nothing. An
+unreadable environment is still held, so it can be deleted.
+
 **Processes.** The browser is the manager process's child: it is the pid in
 the profile's `SingletonLock`, and it leads a process group holding its helpers.
 The launch fails when that does not hold. Stop kills that group and nothing
