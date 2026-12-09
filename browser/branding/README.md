@@ -38,17 +38,24 @@ Two traps worth writing down:
 
 ## Carried for the other targets
 
-`chromium/win/chromium.ico`, `chromium/mac/app.icns` and
-`chromium/linux/product_logo_32.xpm` are used, if at all, only by a build for
-their own OS (browser/args/); they exist so that a Windows or macOS build does
-not ship Chromium's icon. The macOS `Assets.car` / `AppIcon.icon`
-bundle is **not** generated — it needs Xcode's `actool` — so a real macOS
-release still needs that step added.
+`chromium/win/chromium.ico` and `chromium/linux/product_logo_32.xpm` are used,
+if at all, only by a build for their own OS; they exist so that such a build
+does not ship Chromium's icon.
 
-`app.icns` follows Apple's icon grid: the plate is 824 of 1024 px, centred in
-transparent padding, so it sits at the size of other Dock icons. Every other
-icon is the plate edge to edge. The XPM is indexed: each pixel takes the
-nearest of the mark's own fills.
+## The macOS app icon
+
+The Dock and Finder show the `AppIcon` in the bundle's `Assets.car`, because
+the app's Info.plist names it in `CFBundleIconName`; `app.icns` is the fallback.
+Upstream ships `Assets.car` prebuilt, so `chromium/mac/Assets.xcassets` is
+generated here (PNGs and JSON, checked by `--check` on any OS), and
+`apply-patches.sh` compiles it into `Assets.car` with `xcrun actool` after the
+overlay. Upstream's `AppIcon.icon` (Icon Composer layers) is no longer an input
+to anything the build ships.
+
+`app.icns` and the asset catalog follow Apple's icon grid: the plate is 824 of
+1024 px, centred in transparent padding, so it sits at the size of other Dock
+icons. Every other icon is the plate edge to edge. The XPM is indexed: each
+pixel takes the nearest of the mark's own fills.
 
 ## Deliberately absent
 

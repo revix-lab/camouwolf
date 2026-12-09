@@ -98,6 +98,21 @@ while IFS= read -r -d '' src; do
 done < <(find "$REPO/browser/branding" -type f ! -name README.md -print0)
 echo "    $branded branding files installed"
 
+# Upstream ships Assets.car prebuilt, and its AppIcon is what the Dock and
+# Finder show (Info.plist names it in CFBundleIconName), so it is compiled
+# here from the Assets.xcassets the overlay just installed.
+CATALOG="$SRC/chrome/app/theme/chromium/mac"
+DEPLOYMENT_TARGET="$(sed -n 's/^ *mac_deployment_target = "\(.*\)"$/\1/p' "$SRC/build/config/mac/mac_sdk.gni")"
+[ -n "$DEPLOYMENT_TARGET" ] || { echo "!! no mac_deployment_target in build/config/mac/mac_sdk.gni" >&2; exit 1; }
+CAR="$(mktemp -d)"
+xcrun actool "$CATALOG/Assets.xcassets" --compile "$CAR" --platform macosx \
+  --minimum-deployment-target "$DEPLOYMENT_TARGET" --app-icon AppIcon \
+  --output-partial-info-plist "$CAR/partial.plist" --errors --warnings \
+  --output-format human-readable-text
+install_if_changed "$CAR/Assets.car" "$CATALOG/Assets.car"
+rm -rf "$CAR"
+echo "    Assets.car compiled from the branding asset catalog"
+
 # 3. patch series
 echo "--> patches"
 applied=0

@@ -55,7 +55,14 @@ MARGIN = 0.0
 
 # macOS draws app icons on Apple's grid: the plate is 824 of 1024 px, centred
 # in transparent padding. Without it the icon looks oversized in the Dock.
-ICNS_MARGIN = (1024 - 824) / 2 / 1024
+MAC_ICON_MARGIN = (1024 - 824) / 2 / 1024
+
+# The asset catalog apply-patches.sh compiles into Assets.car with actool. Its
+# AppIcon is the icon the Dock and Finder show, because Info.plist names it in
+# CFBundleIconName. File names are upstream's, so each lands on the file it
+# replaces, and upstream's second set, "Icon", is redrawn too.
+XCASSETS = "chromium/mac/Assets.xcassets"
+APPICON_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 
 # Sizes packed into the Windows .ico and the macOS .icns.
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -238,8 +245,38 @@ def _icns() -> bytes:
 
     buf = io.BytesIO()
     # Pillow's ICNS writer derives the whole ladder from a 1024px master.
-    _square_image(1024, ICNS_MARGIN).save(buf, format="ICNS")
+    _square_image(1024, MAC_ICON_MARGIN).save(buf, format="ICNS")
     return buf.getvalue()
+
+
+def _json(value) -> bytes:
+    import json
+
+    return (json.dumps(value, indent=2) + "\n").encode()
+
+
+def _xcassets() -> dict[str, bytes]:
+    """The asset catalog's files, as {path relative to the branding tree: bytes}."""
+    info = {"author": "xcode", "version": 1}
+    images = [
+        {
+            "filename": f"appicon_{points * scale}.png",
+            "idiom": "mac",
+            "scale": f"{scale}x",
+            "size": f"{points}x{points}",
+        }
+        for points in (16, 32, 128, 256, 512)
+        for scale in (1, 2)
+    ]
+    files = {
+        f"{XCASSETS}/Contents.json": _json({"info": info}),
+        f"{XCASSETS}/AppIcon.appiconset/Contents.json": _json({"images": images, "info": info}),
+        f"{XCASSETS}/Icon.iconset/icon_256x256.png": _square_png(256, MAC_ICON_MARGIN),
+        f"{XCASSETS}/Icon.iconset/icon_256x256@2x.png": _square_png(512, MAC_ICON_MARGIN),
+    }
+    for size in APPICON_SIZES:
+        files[f"{XCASSETS}/AppIcon.appiconset/appicon_{size}.png"] = _square_png(size, MAC_ICON_MARGIN)
+    return files
 
 
 def build() -> dict:
@@ -260,6 +297,8 @@ def build() -> dict:
     desired[BRANDING_DIR / "chromium/linux/product_logo_32.xpm"] = _xpm(32)
     desired[BRANDING_DIR / "chromium/win/chromium.ico"] = _ico()
     desired[BRANDING_DIR / "chromium/mac/app.icns"] = _icns()
+    for rel, data in _xcassets().items():
+        desired[BRANDING_DIR / rel] = data
 
     return desired
 
@@ -303,7 +342,7 @@ def _matches(path: Path, want: bytes) -> bool:
     except FileNotFoundError:
         return False
     suffix = path.suffix.lower()
-    if suffix in (".svg", ".xpm"):
+    if suffix in (".svg", ".xpm", ".json"):
         return have == want
     if suffix == ".ico":
         return _same_raster(have, want, "ICO")
