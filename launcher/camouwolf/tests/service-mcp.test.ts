@@ -20,6 +20,7 @@ import * as mcp from "../../core/src/mcp/server.js";
 import * as fake from "../../core/tests/mcp/fake-launcher.mjs";
 import { attachBrowserPid } from "../src/browser-process.js";
 import {
+	EnvironmentError,
 	EnvironmentManager,
 	type EnvironmentState,
 } from "../src/environment-manager.js";
@@ -37,6 +38,10 @@ vi.mock("../../core/src/mcp/server.js", async (importActual) => {
 		loadLauncher: vi.fn(),
 		createServer: vi.fn(actual.createServer),
 	};
+});
+vi.mock("node:crypto", async (importActual) => {
+	const crypto = await importActual<typeof import("node:crypto")>();
+	return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
 });
 vi.mock("node:http", async (importActual) => {
 	const actual = await importActual<typeof http>();
@@ -278,12 +283,92 @@ it("retries a failed environment rollback on the service drain after permission 
 	expect(manager.state(id)).toBe("stopped");
 });
 
-function heldEnvironment(id: string) {
+const fixturePin = "7394";
+const collidingId = `${fixturePin}abcd-1234-4abc-8def-0123456789ab` as const;
+
+async function pinSecrets() {
+	const file = join(fixture.sandbox, "secrets.json");
+	await writeFile(
+		file,
+		JSON.stringify({ "https://fixture.invalid": { pin: fixturePin } }),
+		{ mode: 0o600 },
+	);
+	return ["--secrets", file];
+}
+
+it("preserves minted IDs and refs that contain a fixture secret while redacting content", async () => {
+	const { manager } = await mockEnvironment();
+	await fixture.launch();
+	const { client } = await connect(await pinSecrets());
+	vi.mocked(randomUUID).mockReturnValueOnce(collidingId);
+	const opened = await call(client, "session_open");
+	expect(opened.isError, opened.text).toBe(false);
+	expect.soft(opened.json.session_id).toBe(collidingId);
+
+	manager.list.mockResolvedValueOnce({
+		environments: [
+			{
+				version: 1,
+				id: collidingId,
+				name: "Fixture",
+				memo: `Fixture PIN ${fixturePin}`,
+				createdAt: "2000-01-01T00:00:00.000Z",
+				lastUsedAt: null,
+				proxy: false,
+				os: identity.os,
+				exit: identity.exit,
+				state: "stopped",
+			},
+		],
+		unreadable: [],
+	});
+	const listed = await call(client, "environment_list");
+	expect.soft(listed.json.environments).toMatchObject([
+		{
+			id: collidingId,
+			memo: "Fixture PIN <secret:pin>",
+		},
+	]);
+
+	const args = { session_id: collidingId };
+	const previousTree = fake.page.tree;
+	fake.page.tree = `- button "Fixture ${fixturePin}" [ref=e${fixturePin}]`;
+	try {
+		const snapshot = await call(client, "snapshot", args);
+		expect(snapshot.isError, snapshot.text).toBe(false);
+		expect(snapshot.json.snapshot).toContain("[ref=e<secret:pin>]");
+		expect(snapshot.json.snapshot).toContain("Fixture <secret:pin>");
+		expect(snapshot.text).not.toContain(fixturePin);
+		const clicked = await call(client, "click", {
+			...args,
+			ref: `e${fixturePin}`,
+		});
+		expect.soft(clicked.json).toMatchObject({ clicked: `e${fixturePin}` });
+	} finally {
+		fake.page.tree = previousTree;
+	}
+
+	manager.list.mockRejectedValueOnce(
+		new EnvironmentError(`Fixture PIN ${fixturePin}`, "state"),
+	);
+	expect(await call(client, "environment_list")).toMatchObject({
+		isError: true,
+		json: { code: "state", message: "Fixture PIN <secret:pin>" },
+	});
+
+	const closed = await call(client, "session_close", {
+		session_id: opened.json.session_id,
+	});
+	expect(closed).toMatchObject({ isError: false, json: { closed: true } });
+});
+
+function heldEnvironment() {
 	return {
 		isError: true,
 		json: {
 			code: "held",
-			message: `Another agent session is using environment ${id}: wait until it closes, then open again.`,
+			message:
+				"Another agent session is using the environment: wait until it closes, then open again.",
 		},
 	};
 }
@@ -310,7 +395,7 @@ it("holds an environment across bridges and makes it available after release", a
 			environment: id,
 			...(take_over && { take_over }),
 		});
-		expect.soft(refused).toMatchObject(heldEnvironment(id));
+		expect.soft(refused).toMatchObject(heldEnvironment());
 	}
 	expect.soft((await call(owner, "tabs", args)).json).toEqual(before);
 	expect.soft(context.pages()).toEqual(pages);
@@ -344,7 +429,7 @@ it("holds the environment before its permission grant has finished", async () =>
 			.soft(
 				await call(peer, "session_open", { environment: id, take_over: true }),
 			)
-			.toMatchObject(heldEnvironment(id));
+			.toMatchObject(heldEnvironment());
 		grant.resolve();
 		const opened = await opening;
 		expect(opened.isError, opened.text).toBe(false);
@@ -408,7 +493,7 @@ it.each([
 	}
 });
 
-it("recovers the owner session id after its queued open reply is cancelled", async () => {
+it("recovers the exact owner session id after its queued open reply is cancelled", async () => {
 	const { id, context } = await mockEnvironment();
 	const granting = Promise.withResolvers<void>();
 	const grant = Promise.withResolvers<void>();
@@ -446,8 +531,9 @@ it("recovers the owner session id after its queued open reply is cancelled", asy
 		handler(request, response);
 	});
 	await fixture.launch();
-	const { client: owner } = await connect();
+	const { client: owner } = await connect(await pinSecrets());
 	const { client: peer } = await connect();
+	vi.mocked(randomUUID).mockReturnValueOnce(collidingId);
 	const abort = new AbortController();
 	const open = { environment: id };
 	const opening = owner.callTool(
@@ -462,7 +548,7 @@ it("recovers the owner session id after its queued open reply is cancelled", asy
 	try {
 		await deadline(granting.promise, "the permission grant before publication");
 		const pending = await call(owner, "session_open", open);
-		expect(pending).toMatchObject(heldEnvironment(id));
+		expect(pending).toMatchObject(heldEnvironment());
 		expect(pending.json).not.toHaveProperty("session_id");
 
 		grant.resolve();
@@ -484,15 +570,17 @@ it("recovers the owner session id after its queued open reply is cancelled", asy
 		).toContain("unknown message ID");
 
 		const other = await call(peer, "session_open", open);
-		expect(other).toMatchObject(heldEnvironment(id));
+		expect(other).toMatchObject(heldEnvironment());
 		expect(other.json).not.toHaveProperty("session_id");
 		const own = await call(owner, "session_open", open);
+		expect.soft(reply.sessionId).toBe(collidingId);
 		expect(own).toMatchObject({
 			isError: true,
 			json: {
 				code: "held",
-				session_id: reply.sessionId,
-				message: `This connection already holds environment ${id} as session ${reply.sessionId}: use it, or session_close it.`,
+				session_id: collidingId,
+				message:
+					"This connection already holds the environment as this session: use it, or session_close it.",
 			},
 		});
 		expect(
@@ -603,7 +691,7 @@ it.each([
 	if (mode === "still failing") {
 		manager.stop.mockRejectedValueOnce(stopFailed);
 		const refused = await call(peer, "session_open", { environment: id });
-		expect(refused).toMatchObject(heldEnvironment(id));
+		expect(refused).toMatchObject(heldEnvironment());
 		expect(manager.stop).toHaveBeenCalledTimes(2);
 		expect(manager.stop).toHaveBeenNthCalledWith(2, id, { context: original });
 		expect(manager.launch).toHaveBeenCalledTimes(1);

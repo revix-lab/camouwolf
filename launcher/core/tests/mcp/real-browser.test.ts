@@ -557,7 +557,9 @@ describe("camouwolf mcp against the local browser", () => {
 				await peerTool("snapshot", { session_id: taken.session_id }),
 			).toMatchObject({
 				isError: true,
-				json: { message: expect.stringContaining("No open session") },
+				json: {
+					message: expect.stringContaining("no open session with that id"),
+				},
 			});
 			const busy = await createEnvironment();
 			try {

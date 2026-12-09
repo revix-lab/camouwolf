@@ -621,7 +621,7 @@ describe("camoucore-mcp tools", () => {
 				await expect.poll(() => tab?.listenerCount("framenavigated")).toBe(0);
 				expect(tab?.isClosed()).toBe(false);
 				expect((await mcp.tool("tabs", args)).text).toContain(
-					"No open session",
+					"no open session with that id",
 				);
 			} else {
 				expect(await closing).toMatchObject({
@@ -723,7 +723,9 @@ describe("camoucore-mcp tools", () => {
 		const mcp = await connect();
 		const unknown = await mcp.tool("snapshot", { session_id: "nope" });
 		expect(unknown.isError).toBe(true);
-		expect(unknown.json.message).toContain("No open session nope");
+		expect(unknown.json.message).toBe(
+			"There is no open session with that id. session_open starts one.",
+		);
 
 		const session_id = await open(mcp);
 		const stale = await mcp.tool("click", { session_id, ref: "gone" });
