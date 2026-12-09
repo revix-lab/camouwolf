@@ -35,7 +35,7 @@ export class FallbackWarning extends Error {
 
 	/**
 	 * Warns that `what` failed with `error` and the identity uses `instead`,
-	 * with a block of versions and the error for the user to paste into an issue.
+	 * with a block of versions and the error.
 	 */
 	static warn(
 		what: string,
