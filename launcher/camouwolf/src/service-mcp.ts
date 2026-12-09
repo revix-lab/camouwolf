@@ -169,11 +169,18 @@ function environmentSessions(
 						release: async () => undefined,
 					};
 				}
-				if (takeOver)
+				if (takeOver) {
+					const { environments } = await manager.list();
+					if (!environments.some((saved) => saved.id === environmentId))
+						throw new EnvironmentError(
+							`There is no environment ${environmentId}.`,
+							"missing",
+						);
 					throw new EnvironmentError(
 						`Environment ${environmentId} is not running, so there is nothing to take over.`,
 						"state",
 					);
+				}
 				const windowless = headless || !visible;
 				const result = await manager.launch(environmentId, {
 					confirmDrift,

@@ -655,7 +655,9 @@ export class EnvironmentManager extends EventEmitter {
 		if (exit) event.exit = exit;
 		if (warning) event.warning = warning;
 		if (change) event.change = change;
-		this.logger(`environment ${id}: ${state}${warning ? `; ${warning}` : ""}`);
+		this.logger(
+			`environment ${id}: ${change ?? state}${warning ? `; ${warning}` : ""}`,
+		);
 		this.emit("environment", event);
 	}
 
