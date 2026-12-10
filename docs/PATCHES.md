@@ -110,7 +110,9 @@ config, and `camoucore.camouwolf.switches` (camoucore) refuses `--user-agent` ou
 
 Covers the low-entropy hints (`platform`, `mobile`) before the command-line
 early-return, and the high-entropy ones (`architecture`, `bitness`, `model`,
-`platformVersion`, `uaFullVersion`, `wow64`) after.
+`platformVersion`, `uaFullVersion`, `wow64`) after. A key the config omits
+keeps Chrome's own value: the launcher omits `platformVersion` on a Mac, which
+then reports the host's macOS, the version its fonts and emoji render as.
 
 **The brand lists** are Chromium's own: `Chromium` and one GREASE entry,
 which Chromium permutes for its version. The public build claims Chromium

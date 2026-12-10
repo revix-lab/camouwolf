@@ -443,3 +443,17 @@ rules:
     required:
       paths: [launcher/dcodebrowser/src/utils.ts]
       pattern: 'else if \(!hasValue\(config\["navigator\.hardwareConcurrency"\]\)\) \{\s*fixHardwareConcurrency'
+
+  - id: mac-version-is-the-hosts
+    decision: >-
+      A Mac identity sends no userAgentData.platformVersion, so Chrome reports
+      the host's macOS version, and a caller's version for macOS is refused as
+      contradicting the client hints.
+    why: >-
+      Every identity claimed macOS 15.3.1 while the page rendered with the
+      host's fonts and emoji: a glyph from Emoji 16, which macOS 15.4 added,
+      drew in colour, so any page could tell the claim was false. The host's
+      fonts cannot be swapped per identity, so the version follows them.
+    forbidden:
+      paths: [launcher/dcodebrowser/src/clienthints.ts]
+      pattern: '\bmac:\s*\[?"\d+\.\d+\.\d+"'

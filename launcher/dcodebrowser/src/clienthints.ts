@@ -55,19 +55,22 @@ export const UA_PLATFORM_TOKEN: Readonly<Record<OsKey, string>> = {
  *        Windows 10 reports 10.0.0, Windows 11 21H2/22H2 13.0.0/14.0.0/15.0.0,
  *        and 19.0.0 was measured on build 26200. 16-18 have not been seen on a
  *        shipping build, so they are absent.
- *   mac: macOS Sonoma and Sequoia point releases.
  *   lin: the kernel version.
+ * A Mac claims none: Chrome reports the host's macOS, whose fonts and emoji
+ * the page renders with, so any other version contradicts them.
  */
-export const PLATFORM_VERSIONS: Readonly<Record<OsKey, readonly string[]>> = {
+export const PLATFORM_VERSIONS: Readonly<
+	Record<Exclude<OsKey, "mac">, readonly string[]>
+> = {
 	win: ["10.0.0", "13.0.0", "14.0.0", "15.0.0", "19.0.0"],
-	mac: ["14.5.0", "14.6.1", "15.1.0", "15.2.0", "15.3.1"],
 	lin: ["6.8.0", "6.11.0", "6.12.0"],
 };
 
 /** The version a generated identity claims when nothing names one. */
-export const DEFAULT_PLATFORM_VERSION: Readonly<Record<OsKey, string>> = {
+export const DEFAULT_PLATFORM_VERSION: Readonly<
+	Record<Exclude<OsKey, "mac">, string>
+> = {
 	win: "15.0.0",
-	mac: "15.3.1",
 	lin: "6.12.0",
 };
 
@@ -126,8 +129,12 @@ export function clientHintConfig(
 		"navigator.userAgent": buildUserAgent(identity),
 		"navigator.platform": NAV_PLATFORM[identity.os],
 		"userAgentData.platform": CH_PLATFORM[identity.os],
-		"userAgentData.platformVersion":
-			identity.platformVersion || DEFAULT_PLATFORM_VERSION[identity.os],
+		...(identity.os === "mac"
+			? {}
+			: {
+					"userAgentData.platformVersion":
+						identity.platformVersion || DEFAULT_PLATFORM_VERSION[identity.os],
+				}),
 		"userAgentData.architecture":
 			identity.arch || (identity.os === "mac" ? "arm" : "x86"),
 		"userAgentData.bitness": identity.bitness ?? "64",
@@ -188,8 +195,14 @@ export function assertCoherent(config: Record<string, any>): string[] {
 	}
 
 	const platformVersion = config["userAgentData.platformVersion"];
-	if (
+	if (osKey === "mac" && hasValue(platformVersion)) {
+		problems.push(
+			`Sec-CH-UA-Platform-Version "${String(platformVersion)}" on macOS: Chrome reports the ` +
+				"host's version, which the fonts and emoji it renders show.",
+		);
+	} else if (
 		osKey &&
+		osKey !== "mac" &&
 		hasValue(platformVersion) &&
 		!PLATFORM_VERSIONS[osKey].includes(platformVersion)
 	) {

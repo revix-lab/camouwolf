@@ -25,9 +25,13 @@ describe("client hints", () => {
 		expect(config["navigator.platform"]).toBe(platform);
 		expect(config["userAgentData.platform"]).toBe(chPlatform);
 		expect(config["userAgentData.uaFullVersion"]).toBe("152.0.7977.42");
-		expect(ch.PLATFORM_VERSIONS[osKey]).toContain(
-			config["userAgentData.platformVersion"],
-		);
+		if (osKey === "mac") {
+			expect(config).not.toHaveProperty(["userAgentData.platformVersion"]);
+		} else {
+			expect(ch.PLATFORM_VERSIONS[osKey]).toContain(
+				config["userAgentData.platformVersion"],
+			);
+		}
 		expect(config["userAgentData.architecture"]).toBe(
 			osKey === "mac" ? "arm" : "x86",
 		);
@@ -60,6 +64,20 @@ describe("client hints", () => {
 		expect(config["navigator.userAgent"]).toBe("x");
 		expect(config["userAgentData.platformVersion"]).toBe("19.0.0");
 		expect(config["userAgentData.platform"]).toBe("Windows");
+	});
+
+	it("leaves a Mac's version to the host, whose fonts and emoji show it", () => {
+		// Emoji 16 renders on any macOS from 15.4, so no fixed version holds.
+		const config: Record<string, any> = {};
+		ch.fillClientHints(config, "mac", "158.0.8127.36");
+		expect(config).not.toHaveProperty(["userAgentData.platformVersion"]);
+		const mac = ch.clientHintConfig(identity("mac"));
+		const problems = ch.assertCoherent({
+			...mac,
+			"userAgentData.platformVersion": "15.3.1",
+		});
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("Platform-Version");
 	});
 
 	it("leaves the brand list to Chromium", () => {
