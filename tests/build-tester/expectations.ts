@@ -1,6 +1,19 @@
+import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual as equal } from "node:util";
 
 export type Fields = Record<string, any>;
+
+// A Mac identity claims no platformVersion: Chrome reports the host's macOS,
+// as major.minor.patch, which its fonts and emoji agree with.
+const hostMacVersion = [
+	...execFileSync("sw_vers", ["-productVersion"], { encoding: "utf8" })
+		.trim()
+		.split("."),
+	"0",
+	"0",
+]
+	.slice(0, 3)
+	.join(".");
 export type Check = { passed: boolean; detail: string };
 export type Report = Record<string, Record<string, Check>>;
 const label = (value: unknown) => JSON.stringify(value) ?? String(value);
@@ -152,8 +165,10 @@ export function compare(
 		check("userAgentData", got.uad, "navigator.userAgentData is missing");
 		for (const prop of ["platform", "mobile"])
 			claim(prop, uad[prop], `userAgentData.${prop}`);
+		if (Object.hasOwn(claimed, "userAgentData.platformVersion"))
+			claim("platformVersion", high.platformVersion, "userAgentData.platformVersion");
+		else same("platformVersion", high.platformVersion, hostMacVersion);
 		for (const prop of [
-			"platformVersion",
 			"architecture",
 			"bitness",
 			"model",
