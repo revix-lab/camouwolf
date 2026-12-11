@@ -431,8 +431,8 @@ linux→linux and macos→macos keep the real host palette.
 
 ### 0021 — font list
 
-`css_font_selector_base.{h,cc}`, `css_font_selector.cc`,
-`offscreen_font_selector.cc`.
+`font_selector.{h,cc}`, `font_fallback_list.cc`, `css_font_selector_base.cc`,
+`css_font_selector.cc`, `offscreen_font_selector.cc`.
 
 The installed-font set is the highest-entropy signal a page can read with no
 permission prompt, and the launcher has always drawn a per-identity subset into
@@ -441,20 +441,26 @@ what the *build* can render, per OS; it cannot vary per identity. So every DCode
 browser claiming Windows reported a byte-identical font list, which turns the
 highest-entropy axis there is into a fleet-wide clone marker.
 
-Gated on the **selector**, not on `FontCache`, and this placement is the whole
-design. A page reads the font set two ways — by measuring text in a named family
-and comparing the advance against a fallback, and by asking outright through
-`document.fonts.check()` or `@font-face src:local()` — and both must give the
-same answer, or a page can find a font it cannot render. `CSSFontSelectorBase`
-is where both paths still meet *and* where the `FontFamily` still knows whether
-it came from a CSS generic keyword or from a name the page chose:
+Gated where a `FontFamily` is resolved, not inside `FontCache`, and this
+placement is the whole design. A page reads the font set two ways — by measuring
+text in a named family and comparing the advance against a fallback, and by
+asking outright through `@font-face src:local()` — and both must give the same
+answer, or a page can find a font it cannot render. The one gate,
+`FontSelector::DCodeBrowserFamilyInstalled`, guards the CSS selectors' lookups,
+`src:local()` matching, and `FontFallbackList`'s lookup of a named family the
+selector misses. That last one is how every installed family a page names is
+found: a gate on the selectors alone left the whole host font set measurable.
+At each of these the `FontFamily` still knows whether it came from a CSS
+generic keyword or from a name the page chose:
 
 - **Generics fall through.** `serif`, `sans-serif`, `monospace`, `cursive`,
   `fantasy`, `system-ui`, `math` are requests for whatever the platform maps the
   keyword to, not claims about installed faces. Blocking one would leave a
   document with no usable font rather than making it look like another machine.
   By `FontCache` they have already been resolved to a concrete name, which is
-  exactly why the gate cannot live there.
+  exactly why the gate cannot live there. `BlinkMacSystemFont` falls through
+  too: CSS rewrites it to a `system-ui` family name, the system font every Mac
+  renders.
 - **Web fonts fall through.** The check sits *after* the `@font-face` lookup: a
   downloaded font is something the page shipped, not evidence about this host.
 - **`FontFallbackList`'s no-selector branch is untouched.** It serves fonts

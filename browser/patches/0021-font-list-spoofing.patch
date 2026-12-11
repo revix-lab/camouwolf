@@ -1,29 +1,10 @@
 diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.h b/third_party/blink/renderer/core/css/css_font_selector_base.h
 --- a/third_party/blink/renderer/core/css/css_font_selector_base.h
 +++ b/third_party/blink/renderer/core/css/css_font_selector_base.h
-@@ -46,6 +46,26 @@
+@@ -46,6 +46,7 @@
  
    AtomicString FamilyNameFromSettings(const FontDescription&,
                                        const FontFamily& generic_family_name);
-+
-+  // DCODEBROWSER: whether the identity claims this family is installed.
-+  //
-+  // The installed-font SET is the highest-entropy fingerprint a page can read
-+  // without a permission prompt, and it is read two ways: by MEASURING text in
-+  // a named family and comparing the advance against a fallback, and by asking
-+  // directly through document.fonts.check() or an @font-face src:local()
-+  // match. Both must give the same answer as `config.fonts`, or the identity
-+  // reports one font set and renders another.
-+  //
-+  // This is the Chromium equivalent of Camoufox's font-hijacker.patch, which
-+  // prunes Firefox's platform font list. Chromium has no single list to
-+  // prune, so the gate goes on the selector instead — which is
-+  // better placed anyway, because the FontFamily here still knows whether it
-+  // came from a CSS generic keyword or from a name the page chose.
-+  //
-+  // Returns true (allow) when the launch carried no font list, so an
-+  // unconfigured build behaves exactly like upstream Chromium.
-+  static bool DCodeBrowserFamilyInstalled(const FontFamily& family);
 +
    Member<FontFaceCache> font_face_cache_;
    GenericFontFamilySettings generic_font_family_settings_;
@@ -31,81 +12,7 @@ diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.h b/thir
 diff --git a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/third_party/blink/renderer/core/css/css_font_selector_base.cc
 --- a/third_party/blink/renderer/core/css/css_font_selector_base.cc
 +++ b/third_party/blink/renderer/core/css/css_font_selector_base.cc
-@@ -4,6 +4,14 @@
- 
- #include "third_party/blink/renderer/core/css/css_font_selector_base.h"
- 
-+#include <algorithm>  // DCODEBROWSER
-+#include <cctype>     // DCODEBROWSER
-+#include <string>     // DCODEBROWSER
-+#include <vector>     // DCODEBROWSER
-+
-+#include "base/containers/flat_set.h"  // DCODEBROWSER
-+#include "base/dcodebrowser_config.h"         // DCODEBROWSER
-+#include "base/no_destructor.h"        // DCODEBROWSER
- #include "build/build_config.h"
- #include "third_party/blink/renderer/core/css/css_segmented_font_face.h"
- #include "third_party/blink/renderer/core/frame/web_feature.h"
-@@ -13,6 +21,58 @@
- #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
- 
- namespace blink {
-+
-+namespace {
-+
-+// DCODEBROWSER: the identity's installed-font set, parsed once per process.
-+//
-+// Hoisted into a NoDestructor because this is consulted on every font lookup —
-+// once per family per FontDescription — and re-walking the config there would
-+// show up in layout. Null when the launch carried no "fonts" key, which is the
-+// signal to leave upstream behavior alone.
-+//
-+// Names are compared ASCII-lowercased, matching DCodeBrowserConfig::GetStringListLower
-+// byte for byte, because CSS family matching is case-insensitive: a page asking
-+// for "segoe ui" must get the same answer as one asking for "Segoe UI".
-+const base::flat_set<std::string>* DCodeBrowserInstalledFonts() {
-+  static const base::NoDestructor<base::flat_set<std::string>> kInstalled([] {
-+    const std::vector<std::string> fonts =
-+        base::DCodeBrowserConfig::Get().GetStringListLower("fonts");
-+    return base::flat_set<std::string>(fonts.begin(), fonts.end());
-+  }());
-+  return kInstalled->empty() ? nullptr : kInstalled.get();
-+}
-+
-+std::string DCodeBrowserAsciiLower(const AtomicString& name) {
-+  std::string utf8 = name.Utf8();
-+  std::transform(utf8.begin(), utf8.end(), utf8.begin(), [](unsigned char c) {
-+    return static_cast<char>(std::tolower(c));
-+  });
-+  return utf8;
-+}
-+
-+}  // namespace
-+
-+// static
-+bool CSSFontSelectorBase::DCodeBrowserFamilyInstalled(const FontFamily& family) {
-+  // A CSS generic keyword (serif, sans-serif, monospace, cursive, fantasy,
-+  // system-ui, math) is not an installed face — it is a request for whatever
-+  // the platform maps that keyword to. Blocking one would leave a document with
-+  // no usable font at all rather than making it look like a different machine,
-+  // so generics always fall through and the last-resort fallback keeps working.
-+  if (family.FamilyIsGeneric()) {
-+    return true;
-+  }
-+  const base::flat_set<std::string>* installed = DCodeBrowserInstalledFonts();
-+  if (!installed) {
-+    return true;
-+  }
-+  const AtomicString& name = family.FamilyName();
-+  if (name.empty()) {
-+    return true;
-+  }
-+  return installed->contains(DCodeBrowserAsciiLower(name));
-+}
- 
- AtomicString CSSFontSelectorBase::FamilyNameFromSettings(
-     const FontDescription& font_description,
-@@ -25,6 +85,13 @@
+@@ -25,6 +25,13 @@
  bool CSSFontSelectorBase::IsPlatformFamilyMatchAvailable(
      const FontDescription& font_description,
      const FontFamily& passed_family) {
@@ -165,3 +72,127 @@ diff --git a/third_party/blink/renderer/core/css/offscreen_font_selector.cc b/th
    // Try to return the correct font based off our settings, in case we were
    // handed the generic font family name.
    AtomicString settings_family_name =
+diff --git a/third_party/blink/renderer/platform/fonts/font_selector.h b/third_party/blink/renderer/platform/fonts/font_selector.h
+--- a/third_party/blink/renderer/platform/fonts/font_selector.h
++++ b/third_party/blink/renderer/platform/fonts/font_selector.h
+@@ -78,6 +78,22 @@
+       const FontDescription&,
+       const FontFamily& passed_family) = 0;
+ 
++  // DCODEBROWSER: whether the identity claims this family is installed.
++  //
++  // The installed-font SET is the highest-entropy fingerprint a page can read
++  // without a permission prompt, and it is read two ways: by MEASURING text in
++  // a named family and comparing the advance against a fallback, and by asking
++  // directly through @font-face src:local(). Both must give the same answer as
++  // `config.fonts`, or the identity reports one font set and renders another.
++  //
++  // It lives on the platform's selector because FontFallbackList resolves a
++  // named family the CSS selector misses straight from FontCache, and that
++  // lookup is how every installed family a page names is found.
++  //
++  // Returns true (allow) when the launch carried no font list, so an
++  // unconfigured build behaves exactly like upstream Chromium.
++  static bool DCodeBrowserFamilyInstalled(const FontFamily& family);
++
+   FontFallbackMap& GetFontFallbackMap();
+ 
+   void Trace(Visitor* visitor) const override;
+diff --git a/third_party/blink/renderer/platform/fonts/font_selector.cc b/third_party/blink/renderer/platform/fonts/font_selector.cc
+--- a/third_party/blink/renderer/platform/fonts/font_selector.cc
++++ b/third_party/blink/renderer/platform/fonts/font_selector.cc
+@@ -4,6 +4,14 @@
+ 
+ #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+ 
++#include <algorithm>  // DCODEBROWSER
++#include <cctype>     // DCODEBROWSER
++#include <string>     // DCODEBROWSER
++#include <vector>     // DCODEBROWSER
++
++#include "base/containers/flat_set.h"  // DCODEBROWSER
++#include "base/dcodebrowser_config.h"  // DCODEBROWSER
++#include "base/no_destructor.h"        // DCODEBROWSER
+ #include "build/build_config.h"
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/platform/fonts/alternate_font_family.h"
+@@ -16,6 +24,64 @@
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
+ 
+ namespace blink {
++
++namespace {
++
++// DCODEBROWSER: the identity's installed-font set, parsed once per process.
++//
++// Hoisted into a NoDestructor because this is consulted on every font lookup —
++// once per family per FontDescription — and re-walking the config there would
++// show up in layout. Null when the launch carried no "fonts" key, which is the
++// signal to leave upstream behavior alone.
++//
++// Names are compared ASCII-lowercased, matching DCodeBrowserConfig::GetStringListLower
++// byte for byte, because CSS family matching is case-insensitive: a page asking
++// for "segoe ui" must get the same answer as one asking for "Segoe UI".
++const base::flat_set<std::string>* DCodeBrowserInstalledFonts() {
++  static const base::NoDestructor<base::flat_set<std::string>> kInstalled([] {
++    const std::vector<std::string> fonts =
++        base::DCodeBrowserConfig::Get().GetStringListLower("fonts");
++    return base::flat_set<std::string>(fonts.begin(), fonts.end());
++  }());
++  return kInstalled->empty() ? nullptr : kInstalled.get();
++}
++
++std::string DCodeBrowserAsciiLower(const AtomicString& name) {
++  std::string utf8 = name.Utf8();
++  std::transform(utf8.begin(), utf8.end(), utf8.begin(), [](unsigned char c) {
++    return static_cast<char>(std::tolower(c));
++  });
++  return utf8;
++}
++
++}  // namespace
++
++// static
++bool FontSelector::DCodeBrowserFamilyInstalled(const FontFamily& family) {
++  // A CSS generic keyword (serif, sans-serif, monospace, cursive, fantasy,
++  // system-ui, math) is not an installed face — it is a request for whatever
++  // the platform maps that keyword to. Blocking one would leave a document with
++  // no usable font at all rather than making it look like a different machine,
++  // so generics always fall through and the last-resort fallback keeps working.
++  if (family.FamilyIsGeneric()) {
++    return true;
++  }
++  // CSS turns BlinkMacSystemFont into a "system-ui" family name, which the
++  // platform resolves to its system font: no installed family, and every Mac
++  // renders it.
++  if (family.FamilyName() == font_family_names::kSystemUi) {
++    return true;
++  }
++  const base::flat_set<std::string>* installed = DCodeBrowserInstalledFonts();
++  if (!installed) {
++    return true;
++  }
++  const AtomicString& name = family.FamilyName();
++  if (name.empty()) {
++    return true;
++  }
++  return installed->contains(DCodeBrowserAsciiLower(name));
++}
+ 
+ AtomicString FontSelector::FamilyNameFromSettings(
+     const GenericFontFamilySettings& settings,
+diff --git a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
+@@ -166,7 +166,10 @@
+     const FontData* result =
+         font_selector_->GetFontData(font_description, *curr_family);
+     // Don't query system fonts for empty font family name.
+-    if (!result && !curr_family->FamilyName().empty()) {
++    // DCODEBROWSER: nor for a family the identity does not list; this is the
++    // lookup that finds an installed family the page names.
++    if (!result && !curr_family->FamilyName().empty() &&
++        FontSelector::DCodeBrowserFamilyInstalled(*curr_family)) {
+       result = FontCache::Get().GetFontData(font_description,
+                                             curr_family->FamilyName());
+     }

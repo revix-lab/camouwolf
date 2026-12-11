@@ -77,6 +77,9 @@ third_party/blink/renderer/core/css/css_font_selector_base.h
 third_party/blink/renderer/core/css/css_font_selector_base.cc
 third_party/blink/renderer/core/css/css_font_selector.cc
 third_party/blink/renderer/core/css/offscreen_font_selector.cc
+third_party/blink/renderer/platform/fonts/font_selector.h
+third_party/blink/renderer/platform/fonts/font_selector.cc
+third_party/blink/renderer/platform/fonts/font_fallback_list.cc
 
 # --- the product name --------------------------------------------------------
 chrome/app/theme/chromium/BRANDING

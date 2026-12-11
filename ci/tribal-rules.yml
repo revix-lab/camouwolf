@@ -457,3 +457,16 @@ rules:
     forbidden:
       paths: [launcher/dcodebrowser/src/clienthints.ts]
       pattern: '\bmac:\s*\[?"\d+\.\d+\.\d+"'
+
+  - id: font-gate-covers-the-platform-lookup
+    decision: >-
+      The font gate also guards FontFallbackList's FontCache lookup of a named
+      family the selector misses, not only the CSS selectors.
+    why: >-
+      That lookup is how Blink finds an installed family a page names. With the
+      gate on the selectors alone, every installed font on the host rendered in
+      every identity, whatever config.fonts listed, so all of them showed the
+      same font set.
+    required:
+      paths: [browser/patches/0021-font-list-spoofing.patch]
+      pattern: 'FontSelector::DCodeBrowserFamilyInstalled\(\*curr_family\)'
